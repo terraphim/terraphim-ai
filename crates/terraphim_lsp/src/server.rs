@@ -17,8 +17,9 @@ use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
 use terraphim_lsp_core::{
-    CutId, KgEngine, LabAction, LabConfig, LabFinding, LineIndex, TextRange, TrimLevel, TrimPlan,
-    TrimView, add_alternative, lab_findings, trim_cuts, trim_plan_for, trim_view,
+    CutId, GhostEdited, GhostError, KgEngine, LabAction, LabConfig, LabFinding, LineIndex,
+    TextRange, TrimLevel, TrimPlan, TrimView, add_alternative, ghost_availability, ghost_range,
+    lab_findings, revive_range, trim_cuts, trim_plan_for, trim_view,
 };
 use terraphim_types::Thesaurus;
 
@@ -286,6 +287,14 @@ const REPLACE_KIND: CodeActionKind = CodeActionKind::REFACTOR_REWRITE;
 /// palette commands (Zed) reach the `terraphim.trim.*` commands through
 /// these command-only actions.
 const TRIM_KIND: CodeActionKind = CodeActionKind::new("refactor.terraphim.trim");
+
+/// The code-action kind of "Ghost it" and "Revive" (R-5.1, R-5.2).
+///
+/// Not `refactor.rewrite`: the body text never changes, only the annotation
+/// block does, so these are not rewrites of the writer's words. A kind of
+/// their own, beside [`TRIM_KIND`], lets a client ask for or hide them with
+/// `only`, and `refactor` still includes them.
+const GHOST_KIND: CodeActionKind = CodeActionKind::new("refactor.terraphim.ghost");
 
 /// The status card's buttons (R-8.4).
 const CARD_MAKE_CUTS: &str = "Make the cuts";
@@ -948,6 +957,40 @@ impl TerraphimLspServer {
         Ok(Some(value))
     }
 
+    /// "Ghost it" and "Revive" for the selection `range` (R-5.1, R-5.2): each
+    /// is a versioned workspace edit that rewrites only the annotation block.
+    /// A malformed block, or one with anchors that no longer match the body,
+    /// offers neither, as [`Self::add_alternative`] refuses to rewrite it.
+    fn ghost_actions(&self, uri: &Url, document: &OpenDocument, range: Range) -> Vec<CodeAction> {
+        let text = document.text.as_str();
+        let index = LineIndex::new(text);
+        let bytes = convert::byte_range_of(&index, range);
+        let selection = TextRange::from_bytes(text, bytes.start, bytes.end.max(bytes.start));
+        let available = ghost_availability(text, selection);
+        let action = |title: &str, edited: std::result::Result<GhostEdited, GhostError>| {
+            let edited = edited.ok()?;
+            Some(CodeAction {
+                title: title.to_string(),
+                kind: Some(GHOST_KIND),
+                edit: Some(self.workspace_edit(
+                    uri,
+                    document.version,
+                    vec![convert::text_edit(&index, &edited.edit)],
+                )),
+                ..CodeAction::default()
+            })
+        };
+        let ghost = available
+            .can_ghost
+            .then(|| action("Ghost it", ghost_range(text, selection)))
+            .flatten();
+        let revive = available
+            .can_revive
+            .then(|| action("Revive", revive_range(text, selection)))
+            .flatten();
+        ghost.into_iter().chain(revive).collect()
+    }
+
     /// [`commands::LAB_MARK`]: run one Lab action and publish its marks.
     async fn lab_mark(&self, args: LabMarkArgs) -> Result<Option<Value>> {
         let action = args.action;
@@ -1335,7 +1378,12 @@ impl LanguageServer for TerraphimLspServer {
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 code_action_provider: Some(CodeActionProviderCapability::Options(
                     CodeActionOptions {
-                        code_action_kinds: Some(vec![REPLACE_KIND, FIX_KIND, TRIM_KIND]),
+                        code_action_kinds: Some(vec![
+                            REPLACE_KIND,
+                            FIX_KIND,
+                            TRIM_KIND,
+                            GHOST_KIND,
+                        ]),
                         resolve_provider: Some(false),
                         work_done_progress_options: WorkDoneProgressOptions::default(),
                     },
@@ -1536,7 +1584,8 @@ impl LanguageServer for TerraphimLspServer {
         };
         let (fixes, replacements, trims) =
             (wants(&FIX_KIND), wants(&REPLACE_KIND), wants(&TRIM_KIND));
-        if !fixes && !replacements && !trims {
+        let ghosts = wants(&GHOST_KIND);
+        if !fixes && !replacements && !trims && !ghosts {
             return Ok(None);
         }
         let uri = params.text_document.uri;
@@ -1552,6 +1601,9 @@ impl LanguageServer for TerraphimLspServer {
         }
         if trims {
             actions.extend(self.trim_actions(&uri, &document, params.range.start));
+        }
+        if ghosts {
+            actions.extend(self.ghost_actions(&uri, &document, params.range));
         }
         let actions: Vec<CodeActionOrCommand> = actions
             .into_iter()

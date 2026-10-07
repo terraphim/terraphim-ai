@@ -35,6 +35,11 @@ concept's id, so the synonyms are the alternatives for a matched word.
   range with terraphim-editor's span model and writer, returned as one edit
   that rewrites only the trailing block. Refuses rather than lose data: a
   malformed block, or stored anchors that cannot be re-anchored.
+- `ghost_range(text, range)` / `revive_range(text, range)` /
+  `ghost_availability(text, range)`: dim or restore a body range (R-5.1,
+  R-5.2) as one edit of the trailing block, using the editor's `Document::ghost`
+  and `Document::revive` (merge, trim, split). Same refusals as
+  `add_alternative`.
 - `lab_findings(text, &LabConfig, &[LabAction])` and
   `trim_preview(text, &LabConfig, TrimLevel)`: terraphim-editor's Lab engine
   (`terraphim_lab`) on the body only. One `DiagnosticCode` per mark kind,

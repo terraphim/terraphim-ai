@@ -28,6 +28,9 @@
 //! - [`add_alternative`]: record a human-written alternative for a body
 //!   range, as one edit that rewrites the trailing block with the editor's
 //!   own writer.
+//! - [`ghost_range`] / [`revive_range`]: dim or restore a body range (R-5.1,
+//!   R-5.2) as one edit of the same block, with the editor's own merge,
+//!   split and trim rules.
 //!
 //! Matching and the concept -> synonyms index come from
 //! [`terraphim_automata`] ([`terraphim_automata::CompiledMatcher`] and
@@ -68,6 +71,7 @@ mod block;
 mod case;
 mod diagnostic;
 mod engine;
+mod ghost;
 mod lab;
 mod offset;
 
@@ -80,6 +84,9 @@ pub use diagnostic::{Diagnostic, DiagnosticCode, DiagnosticTag, Severity};
 pub use engine::{
     AlternativeSet, Analysis, CoreError, KgEngine, Replacement, SynonymPosition, TermMatch,
     TextEdit, apply_edits,
+};
+pub use ghost::{
+    GhostAvailability, GhostEdited, GhostError, ghost_availability, ghost_range, revive_range,
 };
 pub use lab::{
     LabAction, LabFinding, LabFix, TrimCutRange, TrimCuts, TrimPreview, TrimView, code_for_mark,

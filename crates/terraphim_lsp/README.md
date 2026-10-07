@@ -48,6 +48,16 @@ offers:
   moves): every level and review action is always listed and reads the trim
   state when it runs, so "Make the cuts" is a command, not a cached edit that
   would ignore a later Keep.
+  On a non-empty selection that is not wholly ghosted, "Ghost it"; with the
+  cursor in a ghost or a selection overlapping one, "Revive"
+  (`refactor.terraphim.ghost`, R-5.1 and R-5.2). Each carries a versioned
+  `WorkspaceEdit` that rewrites only the trailing annotation block, creating
+  it on a plain document, with the editor's own merge (overlapping or
+  touching ghosts become one), trim and split rules. Spans, alternatives and
+  overflow are kept, and a malformed block offers neither. The new ghost
+  renders through the existing `ghosted` hints once the edit is applied.
+  A kind of its own rather than `refactor.rewrite`, because the body text
+  never changes.
 - **Trim review** (R-8.4, R-8.5) - after a preview or a Keep the server
   shows the status card with `window/showMessageRequest`, without waiting
   for it: `Slight trim: 479 → 433 words · −10%. Faded words would go. Keep

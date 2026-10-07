@@ -213,6 +213,7 @@ async fn initialize_advertises_code_actions() {
                     CodeActionKind::REFACTOR_REWRITE,
                     CodeActionKind::QUICKFIX,
                     trim_kind(),
+                    CodeActionKind::new("refactor.terraphim.ghost"),
                 ])
             );
         }
