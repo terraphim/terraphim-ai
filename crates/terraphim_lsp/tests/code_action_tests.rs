@@ -98,8 +98,8 @@ async fn request_all_actions(
     )
 }
 
-/// The synonym and fix actions at `position`: the trim previews, offered
-/// everywhere, are covered by their own tests below.
+/// The synonym and fix actions at `position`: the trim previews and Lab
+/// actions, offered everywhere, are covered by their own tests.
 async fn request_actions(
     server: &TerraphimLspServer,
     position: Position,
@@ -108,7 +108,10 @@ async fn request_actions(
     let actions: Vec<CodeAction> = request_all_actions(server, position, only)
         .await?
         .into_iter()
-        .filter(|action| action.kind != Some(trim_kind()))
+        .filter(|action| {
+            action.kind != Some(trim_kind())
+                && action.kind != Some(CodeActionKind::new("refactor.terraphim.lab"))
+        })
         .collect();
     (!actions.is_empty()).then_some(actions)
 }
@@ -214,6 +217,7 @@ async fn initialize_advertises_code_actions() {
                     CodeActionKind::QUICKFIX,
                     trim_kind(),
                     CodeActionKind::new("refactor.terraphim.ghost"),
+                    CodeActionKind::new("refactor.terraphim.lab"),
                 ])
             );
         }
@@ -703,16 +707,32 @@ async fn trim_actions_honour_the_only_filter() {
     let (service, _socket) = open_server(LAB_DOC, versioned_client()).await;
     let server = service.inner();
     let at = Position::new(0, 0);
+    let lab_kind = CodeActionKind::new("refactor.terraphim.lab");
+    // The exact trim kind returns the trim menu and nothing else.
+    let actions = request_all_actions(server, at, Some(vec![trim_kind()]))
+        .await
+        .expect("trims");
+    assert_eq!(actions.len(), TRIM_MENU.len());
+    assert!(actions.iter().all(|a| a.kind == Some(trim_kind())));
+    // `refactor` and `refactor.terraphim` also include the Lab actions.
     for only in [
-        vec![trim_kind()],
         vec![CodeActionKind::REFACTOR],
         vec![CodeActionKind::new("refactor.terraphim")],
     ] {
         let actions = request_all_actions(server, at, Some(only))
             .await
-            .expect("trims");
-        assert_eq!(actions.len(), TRIM_MENU.len());
-        assert!(actions.iter().all(|a| a.kind == Some(trim_kind())));
+            .expect("actions");
+        let trims = actions
+            .iter()
+            .filter(|a| a.kind == Some(trim_kind()))
+            .count();
+        assert_eq!(trims, TRIM_MENU.len());
+        assert!(actions.iter().any(|a| a.kind == Some(lab_kind.clone())));
+        assert!(
+            actions
+                .iter()
+                .all(|a| a.kind == Some(trim_kind()) || a.kind == Some(lab_kind.clone()))
+        );
     }
     for only in [
         vec![CodeActionKind::QUICKFIX],

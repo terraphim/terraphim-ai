@@ -58,6 +58,14 @@ offers:
   renders through the existing `ghosted` hints once the edit is applied.
   A kind of its own rather than `refactor.rewrite`, because the body text
   never changes.
+  Also command-only, the Lab actions (`refactor.terraphim.lab`): "Lab: Fix
+  punctuation and typos", "Lab: Mark the weakest sentences", "Lab: Mark
+  sentences that run long", "Lab: Mark convoluted sentences", "Lab: Mark words
+  that don't fit the tone" and "Lab: Mark hedges and filler" run
+  `terraphim.lab.mark` with `{uri, version, action}`; "Lab: Clear marks" runs
+  `terraphim.lab.clear`. They are stateless like the trim menu, offered on any
+  open document while the Lab engine is available, and the marks reach the
+  client through the usual diagnostic push or refresh.
 - **Trim review** (R-8.4, R-8.5) - after a preview or a Keep the server
   shows the status card with `window/showMessageRequest`, without waiting
   for it: `Slight trim: 479 → 433 words · −10%. Faded words would go. Keep

@@ -296,6 +296,11 @@ const TRIM_KIND: CodeActionKind = CodeActionKind::new("refactor.terraphim.trim")
 /// `only`, and `refactor` still includes them.
 const GHOST_KIND: CodeActionKind = CodeActionKind::new("refactor.terraphim.ghost");
 
+/// The code-action kind of the Lab actions. Like [`TRIM_KIND`], command-only
+/// so that Zed, which runs only the commands code actions carry, reaches
+/// `terraphim.lab.mark` and `terraphim.lab.clear`.
+const LAB_KIND: CodeActionKind = CodeActionKind::new("refactor.terraphim.lab");
+
 /// The status card's buttons (R-8.4).
 const CARD_MAKE_CUTS: &str = "Make the cuts";
 const CARD_WALK: &str = "Walk through";
@@ -1021,6 +1026,48 @@ impl TerraphimLspServer {
         .await
     }
 
+    /// The command-only Lab actions: one "Lab: <label>" per Lab action
+    /// (running `terraphim.lab.mark`) and "Lab: Clear marks" (running
+    /// `terraphim.lab.clear`).
+    ///
+    /// Stateless like the trim menu, because Zed caches code actions per
+    /// cursor position: every action is always offered, and marking again or
+    /// clearing with nothing marked is harmless. The marks reach the client
+    /// through the command's usual publish (a diagnostic refresh for pulling
+    /// clients). Not offered without the Lab engine, whose absence makes the
+    /// commands fail.
+    fn lab_code_actions(&self, uri: &Url, document: &OpenDocument) -> Vec<CodeAction> {
+        if self.lab_config.is_none() {
+            return Vec::new();
+        }
+        let command_action = |title: String, command: &str, argument: Value| CodeAction {
+            title: title.clone(),
+            kind: Some(LAB_KIND),
+            command: Some(Command {
+                title,
+                command: command.to_string(),
+                arguments: Some(vec![argument]),
+            }),
+            ..CodeAction::default()
+        };
+        let mut actions: Vec<CodeAction> = LabAction::ALL
+            .into_iter()
+            .map(|action| {
+                command_action(
+                    format!("Lab: {}", action.label()),
+                    commands::LAB_MARK,
+                    serde_json::json!({"uri": uri, "version": document.version, "action": action}),
+                )
+            })
+            .collect();
+        actions.push(command_action(
+            "Lab: Clear marks".to_string(),
+            commands::LAB_CLEAR,
+            serde_json::json!({"uri": uri}),
+        ));
+        actions
+    }
+
     /// The command-only trim actions at `position`: the five levels ("Trim:
     /// Original" ends the preview), "Make the cuts", "Walk through" and,
     /// with the cursor inside a faded cut, "Keep: «excerpt»".
@@ -1383,6 +1430,7 @@ impl LanguageServer for TerraphimLspServer {
                             FIX_KIND,
                             TRIM_KIND,
                             GHOST_KIND,
+                            LAB_KIND,
                         ]),
                         resolve_provider: Some(false),
                         work_done_progress_options: WorkDoneProgressOptions::default(),
@@ -1584,8 +1632,8 @@ impl LanguageServer for TerraphimLspServer {
         };
         let (fixes, replacements, trims) =
             (wants(&FIX_KIND), wants(&REPLACE_KIND), wants(&TRIM_KIND));
-        let ghosts = wants(&GHOST_KIND);
-        if !fixes && !replacements && !trims && !ghosts {
+        let (ghosts, labs) = (wants(&GHOST_KIND), wants(&LAB_KIND));
+        if !fixes && !replacements && !trims && !ghosts && !labs {
             return Ok(None);
         }
         let uri = params.text_document.uri;
@@ -1604,6 +1652,9 @@ impl LanguageServer for TerraphimLspServer {
         }
         if ghosts {
             actions.extend(self.ghost_actions(&uri, &document, params.range));
+        }
+        if labs {
+            actions.extend(self.lab_code_actions(&uri, &document));
         }
         let actions: Vec<CodeActionOrCommand> = actions
             .into_iter()
