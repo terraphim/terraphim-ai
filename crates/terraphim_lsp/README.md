@@ -78,6 +78,21 @@ offers:
   `terraphim.lab.clear`. They are stateless like the trim menu, offered on any
   open document while the Lab engine is available, and the marks reach the
   client through the usual diagnostic push or refresh.
+  The overflow (`refactor.terraphim.overflow`, R-6.3 and R-6.4): on a
+  non-empty selection "Stash in Overflow" moves it out of the body to the end
+  of the overflow kept in the annotation block, and at the cursor "Pull
+  back: «excerpt»" moves one overflow paragraph (a run of non-blank lines;
+  the first five are listed) into the body and out of the overflow. Both are
+  versioned workspace edits (the body change and the block rewrite, merged
+  when they touch), through the editor's own span model, so spans after the
+  edit move with their text. A stash that touches a span, a pull back inside
+  one, a malformed block and anchors that no longer match offer nothing;
+  a ghost inside a stashed selection goes with it. The stashed text is the
+  selection exactly. Overflow is never exported and survives every other
+  rewrite of the block.
+  "Export clean Markdown" (`source.terraphim.export`, R-9.3) is a
+  command-only action running `terraphim.export`; it is offered only when
+  the export would differ from the document and would not be refused.
 - **Trim review** (R-8.4, R-8.5) - after a preview or a Keep the server
   shows the status card with `window/showMessageRequest`, without waiting
   for it: `Slight trim: 479 → 433 words · −10%. Faded words would go. Keep

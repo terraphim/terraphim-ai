@@ -18,10 +18,11 @@ use tower_lsp::{Client, LanguageServer, LspService, Server};
 
 use terraphim_lsp_core::{
     CutId, GhostEdited, GhostError, KgEngine, LabAction, LabConfig, LabFinding, LineIndex,
-    ReanchorOutcome, Source, StoredAlternative, StoredSpan, TextRange, TrimLevel, TrimPlan,
-    TrimView, add_alternative, export_clean, ghost_availability, ghost_range, lab_findings,
-    reanchor_block, revive_range, select_alternative, split_annotation_block, stored_anchor_ranges,
-    stored_span_at, trim_cuts, trim_plan_for, trim_view,
+    OverflowEdited, OverflowError, ReanchorOutcome, Source, StoredAlternative, StoredSpan,
+    TextRange, TrimLevel, TrimPlan, TrimView, add_alternative, export_clean, ghost_availability,
+    ghost_range, lab_findings, overflow_paragraphs, pull_back, reanchor_block, revive_range,
+    select_alternative, split_annotation_block, stash_range, stored_anchor_ranges, stored_span_at,
+    trim_cuts, trim_plan_for, trim_view,
 };
 use terraphim_types::Thesaurus;
 
@@ -318,6 +319,21 @@ const LAB_KIND: CodeActionKind = CodeActionKind::new("refactor.terraphim.lab");
 /// rewrite. A kind of its own, beside [`GHOST_KIND`], lets a client ask for
 /// or hide it with `only`, and `refactor` still includes it.
 const ALTERNATIVE_KIND: CodeActionKind = CodeActionKind::new("refactor.terraphim.alternative");
+
+/// The code-action kind of "Stash in Overflow" and "Pull back" (R-6.3, R-6.4).
+///
+/// Not `refactor.move`: the words move between the body and the overflow
+/// kept in the annotation block, which only this server understands. A kind
+/// of its own lets a client ask for or hide them with `only`, and
+/// `refactor` still includes them.
+const OVERFLOW_KIND: CodeActionKind = CodeActionKind::new("refactor.terraphim.overflow");
+
+/// The code-action kind of "Export clean Markdown" (R-9.3): a source action,
+/// not a refactor, because it leaves the document alone.
+const EXPORT_KIND: CodeActionKind = CodeActionKind::new("source.terraphim.export");
+
+/// How many overflow paragraphs "Pull back" offers at once.
+const PULL_BACK_LIMIT: usize = 5;
 
 /// The status card's buttons (R-8.4).
 const CARD_MAKE_CUTS: &str = "Make the cuts";
@@ -1215,6 +1231,91 @@ impl TerraphimLspServer {
         applied
     }
 
+    /// "Stash in Overflow" for the selection `range` and "Pull back:
+    /// «excerpt»" for the first paragraphs of the overflow at the cursor
+    /// (R-6.3, R-6.4): each is a versioned workspace edit that moves the text
+    /// and rewrites the annotation block with it. A malformed block, anchors
+    /// that no longer match the body, and (for a stash) a selection touching
+    /// a span or (for a pull back) a cursor inside one offer nothing, as
+    /// the edit would be refused.
+    fn overflow_actions(
+        &self,
+        uri: &Url,
+        document: &OpenDocument,
+        range: Range,
+    ) -> Vec<CodeAction> {
+        let text = document.text.as_str();
+        let index = LineIndex::new(text);
+        let bytes = convert::byte_range_of(&index, range);
+        let action = |title: String, edited: std::result::Result<OverflowEdited, OverflowError>| {
+            let edited = edited.ok()?;
+            let edits = edited
+                .edits
+                .iter()
+                .map(|edit| convert::text_edit(&index, edit))
+                .collect();
+            Some(CodeAction {
+                title,
+                kind: Some(OVERFLOW_KIND),
+                edit: Some(self.workspace_edit(uri, document.version, edits)),
+                ..CodeAction::default()
+            })
+        };
+        let stash = (bytes.start < bytes.end)
+            .then(|| {
+                let selection = TextRange::from_bytes(text, bytes.start, bytes.end);
+                action(
+                    "Stash in Overflow".to_string(),
+                    stash_range(text, selection),
+                )
+            })
+            .flatten();
+        let pulls = overflow_paragraphs(text)
+            .into_iter()
+            .take(PULL_BACK_LIMIT)
+            .filter_map(|paragraph| {
+                action(
+                    format!(
+                        "Pull back: «{}»",
+                        excerpt(
+                            &paragraph
+                                .text
+                                .split_whitespace()
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        )
+                    ),
+                    pull_back(text, paragraph.index, bytes.start),
+                )
+            });
+        stash.into_iter().chain(pulls).collect()
+    }
+
+    /// The command-only "Export clean Markdown" (R-9.3), running
+    /// `terraphim.export`. Not offered when the export would be refused (a
+    /// malformed block, or a ghost that can no longer be found), or would
+    /// change nothing. The command carries no version: Zed runs a cached
+    /// action after the document changed, and an export reads the document
+    /// as it is when it runs (it edits nothing, so there is nothing to
+    /// protect).
+    fn export_action(&self, uri: &Url, document: &OpenDocument) -> Option<CodeAction> {
+        // Nothing to export from a document with no ghosts, overflow or
+        // block: the text would come out unchanged.
+        let clean = export_clean(&document.text).ok()?;
+        (clean != document.text).then_some(())?;
+        let title = "Export clean Markdown".to_string();
+        Some(CodeAction {
+            title: title.clone(),
+            kind: Some(EXPORT_KIND),
+            command: Some(Command {
+                title,
+                command: commands::EXPORT.to_string(),
+                arguments: Some(vec![serde_json::json!({"uri": uri})]),
+            }),
+            ..CodeAction::default()
+        })
+    }
+
     /// [`commands::LAB_MARK`]: run one Lab action and publish its marks.
     async fn lab_mark(&self, args: LabMarkArgs) -> Result<Option<Value>> {
         let action = args.action;
@@ -1662,6 +1763,8 @@ impl LanguageServer for TerraphimLspServer {
                             GHOST_KIND,
                             LAB_KIND,
                             ALTERNATIVE_KIND,
+                            OVERFLOW_KIND,
+                            EXPORT_KIND,
                         ]),
                         resolve_provider: Some(false),
                         work_done_progress_options: WorkDoneProgressOptions::default(),
@@ -1911,7 +2014,9 @@ impl LanguageServer for TerraphimLspServer {
             (wants(&FIX_KIND), wants(&REPLACE_KIND), wants(&TRIM_KIND));
         let (ghosts, labs) = (wants(&GHOST_KIND), wants(&LAB_KIND));
         let stored = wants(&ALTERNATIVE_KIND);
-        if !fixes && !replacements && !trims && !ghosts && !labs && !stored {
+        let (overflow, export) = (wants(&OVERFLOW_KIND), wants(&EXPORT_KIND));
+        if !fixes && !replacements && !trims && !ghosts && !labs && !stored && !overflow && !export
+        {
             return Ok(None);
         }
         let uri = params.text_document.uri;
@@ -1934,8 +2039,14 @@ impl LanguageServer for TerraphimLspServer {
         if ghosts {
             actions.extend(self.ghost_actions(&uri, &document, params.range));
         }
+        if overflow {
+            actions.extend(self.overflow_actions(&uri, &document, params.range));
+        }
         if labs {
             actions.extend(self.lab_code_actions(&uri, &document));
+        }
+        if export {
+            actions.extend(self.export_action(&uri, &document));
         }
         let actions: Vec<CodeActionOrCommand> = actions
             .into_iter()

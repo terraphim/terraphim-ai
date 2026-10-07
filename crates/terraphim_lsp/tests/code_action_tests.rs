@@ -111,6 +111,8 @@ async fn request_actions(
         .filter(|action| {
             action.kind != Some(trim_kind())
                 && action.kind != Some(CodeActionKind::new("refactor.terraphim.lab"))
+                && action.kind != Some(CodeActionKind::new("refactor.terraphim.overflow"))
+                && action.kind != Some(CodeActionKind::new("source.terraphim.export"))
         })
         .collect();
     (!actions.is_empty()).then_some(actions)
@@ -219,6 +221,8 @@ async fn initialize_advertises_code_actions() {
                     CodeActionKind::new("refactor.terraphim.ghost"),
                     CodeActionKind::new("refactor.terraphim.lab"),
                     CodeActionKind::new("refactor.terraphim.alternative"),
+                    CodeActionKind::new("refactor.terraphim.overflow"),
+                    CodeActionKind::new("source.terraphim.export"),
                 ])
             );
         }
@@ -729,11 +733,11 @@ async fn trim_actions_honour_the_only_filter() {
             .count();
         assert_eq!(trims, TRIM_MENU.len());
         assert!(actions.iter().any(|a| a.kind == Some(lab_kind.clone())));
-        assert!(
-            actions
-                .iter()
-                .all(|a| a.kind == Some(trim_kind()) || a.kind == Some(lab_kind.clone()))
-        );
+        // The fixture holds overflow, so its pull-back actions are here too.
+        let overflow_kind = CodeActionKind::new("refactor.terraphim.overflow");
+        assert!(actions.iter().all(|a| a.kind == Some(trim_kind())
+            || a.kind == Some(lab_kind.clone())
+            || a.kind == Some(overflow_kind.clone())));
     }
     for only in [
         vec![CodeActionKind::QUICKFIX],
