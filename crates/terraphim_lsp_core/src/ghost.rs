@@ -219,7 +219,7 @@ fn byte_to_utf16(body: &str, byte: usize) -> usize {
 }
 
 /// The ghosts as byte ranges of the (re-anchored) body, in order.
-fn ghost_bytes(document: &Document) -> Vec<(usize, usize)> {
+pub(crate) fn ghost_bytes(document: &Document) -> Vec<(usize, usize)> {
     let body = &document.body;
     let mut bytes: Vec<(usize, usize)> = document
         .annotations

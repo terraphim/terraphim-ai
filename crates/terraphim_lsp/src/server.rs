@@ -17,9 +17,10 @@ use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
 use terraphim_lsp_core::{
-    CutId, GhostEdited, GhostError, KgEngine, LabAction, LabConfig, LabFinding, LineIndex,
-    TextRange, TrimLevel, TrimPlan, TrimView, add_alternative, ghost_availability, ghost_range,
-    lab_findings, revive_range, trim_cuts, trim_plan_for, trim_view,
+    CutId, GhostEdited, GhostError, KgEngine, LabAction, LabConfig, LabFinding, LineIndex, Source,
+    StoredAlternative, StoredSpan, TextRange, TrimLevel, TrimPlan, TrimView, add_alternative,
+    ghost_availability, ghost_range, lab_findings, revive_range, select_alternative,
+    stored_anchor_ranges, stored_span_at, trim_cuts, trim_plan_for, trim_view,
 };
 use terraphim_types::Thesaurus;
 
@@ -300,6 +301,15 @@ const GHOST_KIND: CodeActionKind = CodeActionKind::new("refactor.terraphim.ghost
 /// so that Zed, which runs only the commands code actions carry, reaches
 /// `terraphim.lab.mark` and `terraphim.lab.clear`.
 const LAB_KIND: CodeActionKind = CodeActionKind::new("refactor.terraphim.lab");
+
+/// The code-action kind of "Replace with" a stored alternative (R-2.2,
+/// R-4.4).
+///
+/// Not `refactor.rewrite`: the action rewrites the annotation block as well
+/// as the words (the span's `active` and anchor), so it is not a plain
+/// rewrite. A kind of its own, beside [`GHOST_KIND`], lets a client ask for
+/// or hide it with `only`, and `refactor` still includes it.
+const ALTERNATIVE_KIND: CodeActionKind = CodeActionKind::new("refactor.terraphim.alternative");
 
 /// The status card's buttons (R-8.4).
 const CARD_MAKE_CUTS: &str = "Make the cuts";
@@ -771,8 +781,18 @@ impl TerraphimLspServer {
         let Some(set) = self.kg().engine.alternatives_at(text, offset) else {
             return Vec::new();
         };
+        // A plain rewrite of text inside a stored span or ghost (the term, or
+        // its a/an fix-up) would leave that anchor stale: the span's own
+        // "Replace with" actions and the hover cover it instead.
+        let anchors = stored_anchor_ranges(text);
         set.replacements
             .iter()
+            .filter(|replacement| {
+                !replacement
+                    .edits
+                    .iter()
+                    .any(|edit| anchors.iter().any(|anchor| overlaps(edit.range, *anchor)))
+            })
             .map(|replacement| {
                 let edits = replacement
                     .edits
@@ -785,6 +805,43 @@ impl TerraphimLspServer {
                     edit: Some(self.workspace_edit(uri, document.version, edits)),
                     ..CodeAction::default()
                 }
+            })
+            .collect()
+    }
+
+    /// "Replace with" each inactive alternative of the stored span at
+    /// `position` (R-2.2, R-4.4): one versioned workspace edit that swaps
+    /// the body text and records the new active alternative in the block,
+    /// as the editor does. Nothing when the block cannot be rewritten (it is
+    /// malformed, or an anchor cannot be placed).
+    fn stored_alternative_actions(
+        &self,
+        uri: &Url,
+        document: &OpenDocument,
+        position: Position,
+    ) -> Vec<CodeAction> {
+        let text = document.text.as_str();
+        let index = LineIndex::new(text);
+        let offset = convert::byte_offset(&index, position);
+        let Some(span) = stored_span_at(text, offset) else {
+            return Vec::new();
+        };
+        span.alts
+            .iter()
+            .filter(|alt| alt.index != span.active)
+            .filter_map(|alt| {
+                let selected = select_alternative(text, &span.span_id, alt.index).ok()?;
+                let edits = selected
+                    .edits
+                    .iter()
+                    .map(|edit| convert::text_edit(&index, edit))
+                    .collect();
+                Some(CodeAction {
+                    title: format!("Replace with {} ({})", alt.text, provenance(alt)),
+                    kind: Some(ALTERNATIVE_KIND),
+                    edit: Some(self.workspace_edit(uri, document.version, edits)),
+                    ..CodeAction::default()
+                })
             })
             .collect()
     }
@@ -1431,6 +1488,7 @@ impl LanguageServer for TerraphimLspServer {
                             TRIM_KIND,
                             GHOST_KIND,
                             LAB_KIND,
+                            ALTERNATIVE_KIND,
                         ]),
                         resolve_provider: Some(false),
                         work_done_progress_options: WorkDoneProgressOptions::default(),
@@ -1601,25 +1659,49 @@ impl LanguageServer for TerraphimLspServer {
         }
 
         let analysis = analyse_kg_document(&text, &self.kg().engine);
-
-        let hover = analysis
+        let matched = analysis
             .matched_terms
             .iter()
-            .find(|matched| matched.range.touches_byte(offset))
-            .map(|matched| {
-                let contents = match &matched.description {
-                    Some(desc) => format!("**{}**\n\n{}", matched.term, desc),
-                    None => format!("**{}**", matched.term),
-                };
-                Hover {
-                    contents: HoverContents::Markup(MarkupContent {
-                        kind: MarkupKind::Markdown,
-                        value: contents,
-                    }),
-                    range: Some(convert::range(&index, matched.range)),
-                }
+            .find(|matched| matched.range.touches_byte(offset));
+        let stored = stored_span_at(&text, offset);
+        let range = match (matched, &stored) {
+            (Some(matched), _) => matched.range,
+            (None, Some(span)) => span.range,
+            (None, None) => return Ok(None),
+        };
+
+        // The term and its description, then the stored alternatives with
+        // their provenance (R-4.4), then the KG synonyms not already stored.
+        let mut sections = Vec::new();
+        if let Some(matched) = matched {
+            sections.push(match &matched.description {
+                Some(desc) => format!("**{}**\n\n{}", matched.term, desc),
+                None => format!("**{}**", matched.term),
             });
-        Ok(hover)
+        }
+        if let Some(span) = &stored {
+            sections.push(stored_section(span));
+        }
+        if let Some(matched) = matched {
+            let synonyms: Vec<String> = self
+                .kg()
+                .engine
+                .alternatives_at(&text, offset)
+                .map(|set| set.replacements.into_iter().map(|r| r.text).collect())
+                .unwrap_or_default();
+            if let Some(section) =
+                kg_section(&text[matched.range.bytes()], &synonyms, stored.as_ref())
+            {
+                sections.push(section);
+            }
+        }
+        Ok(Some(Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: sections.join("\n\n"),
+            }),
+            range: Some(convert::range(&index, range)),
+        }))
     }
 
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
@@ -1633,7 +1715,8 @@ impl LanguageServer for TerraphimLspServer {
         let (fixes, replacements, trims) =
             (wants(&FIX_KIND), wants(&REPLACE_KIND), wants(&TRIM_KIND));
         let (ghosts, labs) = (wants(&GHOST_KIND), wants(&LAB_KIND));
-        if !fixes && !replacements && !trims && !ghosts && !labs {
+        let stored = wants(&ALTERNATIVE_KIND);
+        if !fixes && !replacements && !trims && !ghosts && !labs && !stored {
             return Ok(None);
         }
         let uri = params.text_document.uri;
@@ -1646,6 +1729,9 @@ impl LanguageServer for TerraphimLspServer {
         }
         if replacements {
             actions.extend(self.replacement_actions(&uri, &document, params.range.start));
+        }
+        if stored {
+            actions.extend(self.stored_alternative_actions(&uri, &document, params.range.start));
         }
         if trims {
             actions.extend(self.trim_actions(&uri, &document, params.range.start));
@@ -2157,6 +2243,73 @@ fn excerpt(text: &str) -> String {
 /// Whether a requested code-action kind (`params.context.only`) includes
 /// `kind`: equal, or a dot-separated prefix of it (`refactor` includes
 /// `refactor.rewrite`).
+/// Whether an edit of `edit` changes text inside `anchor`: a replacement
+/// that overlaps it, or an insertion strictly inside it.
+fn overlaps(edit: TextRange, anchor: TextRange) -> bool {
+    if edit.start.byte == edit.end.byte {
+        anchor.start.byte < edit.start.byte && edit.start.byte < anchor.end.byte
+    } else {
+        edit.start.byte < anchor.end.byte && anchor.start.byte < edit.end.byte
+    }
+}
+
+/// Who produced a stored alternative, as the hover and action titles show
+/// it: `original`, `human`, `ai`, or `ai, <model>`.
+fn provenance(alt: &StoredAlternative) -> String {
+    match (alt.source, alt.model.as_deref()) {
+        (Source::Original, _) => "original".to_string(),
+        (Source::Human, _) => "human".to_string(),
+        (Source::Ai, Some(model)) => format!("ai, {model}"),
+        (Source::Ai, None) => "ai".to_string(),
+    }
+}
+
+/// The hover's list of a stored span's alternatives, the active one marked.
+fn stored_section(span: &StoredSpan) -> String {
+    let kind = match span.kind {
+        terraphim_lsp_core::SpanKind::Word => "word",
+        terraphim_lsp_core::SpanKind::Sentence => "sentence",
+        terraphim_lsp_core::SpanKind::Paragraph => "paragraph",
+    };
+    let mut lines = vec![format!("**Alternatives** ({kind} span)")];
+    for alt in &span.alts {
+        let active = if alt.index == span.active {
+            ", active"
+        } else {
+            ""
+        };
+        lines.push(format!("- {} ({}{active})", alt.text, provenance(alt)));
+    }
+    lines.join("\n")
+}
+
+/// The hover's list of KG synonyms (`kg`), leaving out any already stored.
+/// Outside a stored span the current form is listed first as the active
+/// one. `None` when there is nothing to list.
+fn kg_section(current: &str, synonyms: &[String], stored: Option<&StoredSpan>) -> Option<String> {
+    let stored_texts: Vec<String> = stored
+        .map(|span| {
+            span.alts
+                .iter()
+                .map(|alt| alt.text.to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
+    let listed: Vec<&String> = synonyms
+        .iter()
+        .filter(|synonym| !stored_texts.contains(&synonym.to_lowercase()))
+        .collect();
+    if listed.is_empty() {
+        return None;
+    }
+    let mut lines = vec!["**KG synonyms**".to_string()];
+    if stored.is_none() {
+        lines.push(format!("- {current} (kg, active)"));
+    }
+    lines.extend(listed.iter().map(|synonym| format!("- {synonym} (kg)")));
+    Some(lines.join("\n"))
+}
+
 fn kind_includes(requested: &CodeActionKind, kind: &CodeActionKind) -> bool {
     let (requested, kind) = (requested.as_str(), kind.as_str());
     kind == requested

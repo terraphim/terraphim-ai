@@ -218,6 +218,7 @@ async fn initialize_advertises_code_actions() {
                     trim_kind(),
                     CodeActionKind::new("refactor.terraphim.ghost"),
                     CodeActionKind::new("refactor.terraphim.lab"),
+                    CodeActionKind::new("refactor.terraphim.alternative"),
                 ])
             );
         }

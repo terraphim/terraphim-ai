@@ -31,6 +31,11 @@
 //! - [`ghost_range`] / [`revive_range`]: dim or restore a body range (R-5.1,
 //!   R-5.2) as one edit of the same block, with the editor's own merge,
 //!   split and trim rules.
+//! - [`stored_span_at`] / [`select_alternative`]: the stored span under a
+//!   cursor with each alternative's provenance, and making another of its
+//!   alternatives active as a body edit plus a block edit;
+//!   [`stored_anchor_ranges`]: the stored spans and ghosts a plain rewrite
+//!   must leave alone.
 //!
 //! Matching and the concept -> synonyms index come from
 //! [`terraphim_automata`] ([`terraphim_automata::CompiledMatcher`] and
@@ -74,6 +79,7 @@ mod engine;
 mod ghost;
 mod lab;
 mod offset;
+mod stored;
 
 pub use alternative::{
     AddAlternativeError, AlternativeAdded, add_alternative, add_alternative_utf16,
@@ -93,6 +99,13 @@ pub use lab::{
     lab_findings, severity_for_mark, trim_cuts, trim_plan_for, trim_preview, trim_view,
 };
 pub use offset::{LineIndex, LinePosition, TextOffset, TextRange, utf16_len};
+pub use stored::{
+    AlternativeSelected, SelectAlternativeError, StoredAlternative, StoredSpan, select_alternative,
+    stored_anchor_ranges, stored_span_at,
+};
+/// Provenance of a stored alternative, re-exported from
+/// `terraphim_alternatives`.
+pub use terraphim_alternatives::Source;
 /// Span granularity for [`add_alternative`], re-exported from
 /// `terraphim_alternatives`.
 pub use terraphim_alternatives::SpanKind;

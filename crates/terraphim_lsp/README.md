@@ -8,8 +8,12 @@ Language Server Protocol (LSP) implementation for Terraphim knowledge graphs.
 documents. It analyses open documents against a knowledge-graph thesaurus and
 offers:
 
-- **`textDocument/hover`** - Show concept descriptions when hovering over
-  thesaurus terms.
+- **`textDocument/hover`** - On a thesaurus term, its concept and
+  description. On a term or a span stored in the annotation block, the
+  alternatives with their provenance (R-4.4): the stored ones in block order,
+  labelled `original`, `human`, `ai` or `ai, <model>`, then the KG synonyms
+  not already stored, labelled `kg`; the active one is marked `active`. A
+  stored sentence or paragraph span with no KG term shows its stored list.
 - **`textDocument/completion`** - Suggest knowledge-graph terms at the cursor.
 - **Diagnostics**, one model per client so nothing is shown twice: clients
   that advertise `textDocument.diagnostic` pull them (`textDocument/diagnostic`
@@ -34,7 +38,15 @@ offers:
 - **`textDocument/codeAction`** - On a KG term, one "Replace with X" action
   (`refactor.rewrite`) per other synonym of its concept. The current form is
   excluded, the original capitalisation is kept, and a preceding `a`/`an` is
-  fixed in the same `WorkspaceEdit`. On a Lab typo or punctuation mark,
+  fixed in the same `WorkspaceEdit`. None is offered when its edit (the term
+  or the article) would change text inside a stored span or ghost, which
+  would leave that anchor stale; the hover still lists the synonyms. On a
+  span stored in the annotation block, "Replace with X (provenance)"
+  (`refactor.terraphim.alternative`, R-2.2) for each inactive stored
+  alternative: a versioned `WorkspaceEdit` that swaps the body text (with the
+  `a`/`an` fix-up) and records the new active alternative in the block,
+  exactly as terraphim-editor does. A malformed block, or one with an anchor
+  that cannot be placed, offers none. On a Lab typo or punctuation mark,
   "Apply fix: X" (`quickfix`) replacing exactly the marked range. On any
   open document, command-only trim actions (`refactor.terraphim.trim`, no
   `edit`) for clients that cannot add palette commands, such as Zed:
