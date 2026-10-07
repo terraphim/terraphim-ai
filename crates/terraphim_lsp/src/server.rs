@@ -420,38 +420,73 @@ impl TerraphimLspServer {
         self
     }
 
-    /// Run the LSP server over stdio using an empty thesaurus.
+    /// Run the LSP server over stdio using an empty thesaurus, until the
+    /// client sends `exit` or closes stdin; the process exit code (see
+    /// [`Self::serve_stdio`]).
     ///
     /// This is the entry point for the `terraphim-lsp` binary. For programmatic
     /// use with a custom thesaurus, construct the server via [`LspService::new`]
     /// and [`Self::new`].
-    pub async fn run_stdio() {
-        Self::serve_stdio(Self::new_with_empty_thesaurus).await;
+    pub async fn run_stdio() -> i32 {
+        Self::serve_stdio(Self::new_with_empty_thesaurus).await
     }
 
-    /// Run the LSP server over stdio with the given thesaurus.
-    pub async fn run_stdio_with_thesaurus(thesaurus: Thesaurus) {
-        Self::serve_stdio(move |client| Self::new(client, thesaurus)).await;
+    /// Run the LSP server over stdio with the given thesaurus; the process
+    /// exit code.
+    pub async fn run_stdio_with_thesaurus(thesaurus: Thesaurus) -> i32 {
+        Self::serve_stdio(move |client| Self::new(client, thesaurus)).await
     }
 
     /// Run the LSP server over stdio with launch options (see
-    /// [`Self::with_launch_options`]). The `terraphim-lsp` binary uses this.
-    pub async fn run_stdio_with_launch_options(launch: LaunchOptions) {
-        Self::serve_stdio(move |client| Self::with_launch_options(client, launch)).await;
+    /// [`Self::with_launch_options`]). The `terraphim-lsp` binary uses this;
+    /// it exits the process with the code returned.
+    pub async fn run_stdio_with_launch_options(launch: LaunchOptions) -> i32 {
+        Self::serve_stdio(move |client| Self::with_launch_options(client, launch)).await
     }
 
     /// Serve stdio, first reading the raw `initialize` for the capabilities
     /// the typed params lose ([`crate::handshake`]) and replaying it in
     /// front of the rest of stdin.
-    async fn serve_stdio(build: impl FnOnce(Client) -> Self) {
+    ///
+    /// Returns when the client sends `exit` or closes stdin. tower-lsp
+    /// notices an exit only when the next message arrives, and the blocked
+    /// read of stdin then keeps the process alive, so the `exit` notification
+    /// is watched for here ([`ExitWatch`]). The code follows LSP 3.17: 0 after
+    /// a `shutdown` request (and at end of input), 1 for an `exit` without
+    /// one. The caller exits the process with it.
+    async fn serve_stdio(build: impl FnOnce(Client) -> Self) -> i32 {
         let mut stdin = tokio::io::stdin();
         let (hint, buffered) = handshake::peek_initialize(&mut stdin).await;
         let input = tokio::io::AsyncReadExt::chain(std::io::Cursor::new(buffered), stdin);
         let (service, socket) =
             LspService::new(move |client| build(client).with_refresh_hint(hint));
-        Server::new(input, tokio::io::stdout(), socket)
-            .serve(service)
-            .await;
+        let exited = Arc::new(tokio::sync::Notify::new());
+        let shutdown_requested = Arc::new(AtomicBool::new(false));
+        let exit_seen = Arc::new(AtomicBool::new(false));
+        let service = ExitWatch {
+            inner: service,
+            exited: Arc::clone(&exited),
+            shutdown_requested: Arc::clone(&shutdown_requested),
+            exit_seen: Arc::clone(&exit_seen),
+        };
+        // 1 for an `exit` without a `shutdown` before it, whether the client
+        // then keeps the pipe open or closes it; 0 otherwise.
+        let code = || {
+            i32::from(
+                exit_seen.load(Ordering::SeqCst) && !shutdown_requested.load(Ordering::SeqCst),
+            )
+        };
+        let serve = Server::new(input, tokio::io::stdout(), socket).serve(service);
+        tokio::pin!(serve);
+        tokio::select! {
+            () = &mut serve => code(),
+            () = exited.notified() => {
+                // Let responses already queued (the answer to `shutdown`
+                // just before `exit`) reach the client.
+                let _ = tokio::time::timeout(EXIT_GRACE, &mut serve).await;
+                code()
+            }
+        }
     }
 
     /// The knowledge graph in use.
@@ -2423,6 +2458,65 @@ impl Card {
             select(&self.client, uri.clone(), range).await;
         }
         true
+    }
+}
+
+/// How long output already queued may drain once `exit` has arrived.
+const EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A service that tells when the `exit` notification has been handled.
+///
+/// tower-lsp stops serving after `exit`, but only notices when the next
+/// message arrives (or at end of input), so a client that keeps stdin open
+/// would wait for a server that never leaves.
+struct ExitWatch<S> {
+    inner: S,
+    exited: Arc<tokio::sync::Notify>,
+    /// Set as soon as a `shutdown` request arrives, so the exit code does not
+    /// depend on whether its handler or the `exit` finishes first.
+    shutdown_requested: Arc<AtomicBool>,
+    /// Set as soon as an `exit` notification arrives, before it is handled,
+    /// so the end of input that may follow it cannot turn the code into 0.
+    exit_seen: Arc<AtomicBool>,
+}
+
+impl<S> tower::Service<tower_lsp::jsonrpc::Request> for ExitWatch<S>
+where
+    S: tower::Service<tower_lsp::jsonrpc::Request, Response = Option<tower_lsp::jsonrpc::Response>>,
+    S::Future: Send + 'static,
+    S::Error: 'static,
+{
+    type Response = Option<tower_lsp::jsonrpc::Response>;
+    type Error = S::Error;
+    type Future = std::pin::Pin<
+        Box<dyn std::future::Future<Output = std::result::Result<Self::Response, S::Error>> + Send>,
+    >;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<(), Self::Error>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: tower_lsp::jsonrpc::Request) -> Self::Future {
+        if request.method() == "shutdown" && request.id().is_some() {
+            self.shutdown_requested.store(true, Ordering::SeqCst);
+        }
+        // `exit` is a notification: no id.
+        let is_exit = request.method() == "exit" && request.id().is_none();
+        if is_exit {
+            self.exit_seen.store(true, Ordering::SeqCst);
+        }
+        let handled = self.inner.call(request);
+        let exited = Arc::clone(&self.exited);
+        Box::pin(async move {
+            let response = handled.await;
+            if is_exit {
+                exited.notify_one();
+            }
+            response
+        })
     }
 }
 

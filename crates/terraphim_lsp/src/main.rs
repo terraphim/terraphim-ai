@@ -33,5 +33,8 @@ async fn main() {
         log::info!("terraphim-lsp: ignoring arguments {:?}", cli.ignored);
     }
     let launch = LaunchOptions::from_process(&cli);
-    TerraphimLspServer::run_stdio_with_launch_options(launch).await;
+    let code = TerraphimLspServer::run_stdio_with_launch_options(launch).await;
+    // Exit explicitly: tokio would otherwise wait for the blocked read of
+    // stdin, which an `exit` from a client that keeps the pipe open never ends.
+    std::process::exit(code);
 }

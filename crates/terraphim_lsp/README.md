@@ -81,8 +81,12 @@ offers:
   The overflow (`refactor.terraphim.overflow`, R-6.3 and R-6.4): on a
   non-empty selection "Stash in Overflow" moves it out of the body to the end
   of the overflow kept in the annotation block, and at the cursor "Pull
-  back: «excerpt»" moves one overflow paragraph (a run of non-blank lines;
-  the first five are listed) into the body and out of the overflow. Both are
+  back: «excerpt»" copies one overflow paragraph (a run of non-blank lines;
+  the first five are listed) into the body, as the editor does: the overflow
+  keeps it, so it can be used again. In the
+  middle of a line the paragraph goes in as it is; at the start or end of a
+  line, or on a blank line, it becomes a paragraph of its own, with one blank
+  line (in the document's line ending) between it and the text on each side. Both are
   versioned workspace edits (the body change and the block rewrite, merged
   when they touch), through the editor's own span model, so spans after the
   edit move with their text. A stash that touches a span, a pull back inside
@@ -129,6 +133,12 @@ offers:
 
 Edits are versioned (`documentChanges` with the document version) for
 clients that accept them, so a stale edit is rejected rather than applied.
+
+## Lifecycle
+
+The server exits as soon as it receives `exit`, whether or not the client
+keeps stdin open: with code 0 after a `shutdown` request and code 1 without
+one (LSP 3.17). End of input also ends it.
 
 ## Thesaurus
 

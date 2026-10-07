@@ -2,16 +2,17 @@
 //!
 //! Overflow is free text stored in the annotation block, never exported.
 //! [`stash_range`] moves a selection out of the body to the end of it, and
-//! [`pull_back`] moves one paragraph of it back into the body at a position.
+//! [`pull_back`] copies one paragraph of it into the body at a position, as
+//! the editor does: the overflow keeps the text, so it can be used again.
 //! Both go through the editor's span model (`Document::apply_edit`), so
 //! spans after the edit move exactly as the editor moves them, and through
 //! its writer, so the rest of the block (spans, ghosts, the other overflow
-//! text) is preserved.
+//! text) is preserved. A pull back changes the block only when it moves a
+//! span or ghost; otherwise its only edit is the body's.
 //!
 //! Overflow is a list of paragraphs: runs of non-blank lines, separated by
-//! blank lines. A stash appends after a blank line, and a pull back removes
-//! one paragraph with its separator. Text the writer typed into overflow by
-//! hand keeps its own layout.
+//! blank lines. A stash appends after a blank line. Text the writer typed
+//! into overflow by hand keeps its own layout.
 //!
 //! The stashed text is the selection exactly (its surrounding line breaks
 //! excepted): indentation and trailing spaces are the writer's.
@@ -165,8 +166,8 @@ pub fn stash_range(text: &str, range: TextRange) -> Result<OverflowEdited, Overf
     Ok(finish(text, body_len, &document, start, end, ""))
 }
 
-/// Move paragraph `index` of the overflow into the body at byte offset `at`
-/// (the cursor), removing it from the overflow.
+/// Copy paragraph `index` of the overflow into the body at byte offset `at`
+/// (the cursor). The overflow is left as it is.
 ///
 /// ```
 /// use terraphim_lsp_core::{TextRange, apply_edits, overflow_paragraphs, pull_back, stash_range};
@@ -176,8 +177,8 @@ pub fn stash_range(text: &str, range: TextRange) -> Result<OverflowEdited, Overf
 /// let stashed = apply_edits(text, &stashed.edits);
 /// let pulled = pull_back(&stashed, 0, 4)?;
 /// let back = apply_edits(&stashed, &pulled.edits);
-/// assert!(back.starts_with("One.Two."));
-/// assert!(overflow_paragraphs(&back).is_empty());
+/// assert!(back.starts_with("One.\n\nTwo."));
+/// assert_eq!(overflow_paragraphs(&back).len(), 1, "still in the overflow");
 /// # Ok::<(), terraphim_lsp_core::OverflowError>(())
 /// ```
 pub fn pull_back(text: &str, index: usize, at: usize) -> Result<OverflowEdited, OverflowError> {
@@ -186,11 +187,24 @@ pub fn pull_back(text: &str, index: usize, at: usize) -> Result<OverflowEdited, 
     if at > body_len || !document.body.is_char_boundary(at) {
         return Err(OverflowError::OutsideBody);
     }
+    // Between the \r and the \n of a line break: after the whole break.
+    let at =
+        if at > 0 && document.body[..at].ends_with('\r') && document.body[at..].starts_with('\n') {
+            at + 1
+        } else {
+            at
+        };
     let ranges = paragraph_ranges(&document.annotations.overflow);
     let &(start, end) = ranges
         .get(index)
         .ok_or(OverflowError::NoSuchParagraph(index))?;
-    let paragraph = document.annotations.overflow[start..end].to_string();
+    let paragraph = separated(
+        &document.body,
+        at,
+        &document.annotations.overflow[start..end],
+    );
+    // What the block says now, before re-anchoring refreshed anything.
+    let stored = parse(text).ok().map(|stored| stored.annotations);
     let detached = document
         .apply_edit(
             utf16(&document.body, at),
@@ -201,15 +215,14 @@ pub fn pull_back(text: &str, index: usize, at: usize) -> Result<OverflowEdited, 
     if !detached.is_empty() {
         return Err(OverflowError::TouchesSpan);
     }
-    let overflow = &mut document.annotations.overflow;
-    match ranges.get(index + 1) {
-        Some(&(next, _)) => {
-            overflow.drain(start..next);
-        }
-        None if index > 0 => {
-            overflow.truncate(ranges[index - 1].1);
-        }
-        None => overflow.clear(),
+    if stored.as_ref() == Some(&document.annotations) {
+        // Nothing in the block moved: the body edit alone.
+        return Ok(OverflowEdited {
+            edits: vec![TextEdit {
+                range: TextRange::from_bytes(text, at, at),
+                new_text: paragraph,
+            }],
+        });
     }
     Ok(finish(text, body_len, &document, at, at, &paragraph))
 }
@@ -252,6 +265,49 @@ fn finish(
         vec![body_edit, block]
     };
     OverflowEdited { edits }
+}
+
+/// `paragraph` as it is inserted into `body` at byte `at`. In the middle of
+/// a line it goes in as it is. At the start or end of a line, or on a blank
+/// line, it becomes a paragraph of its own: set off from the text before and
+/// after it by one blank line (counting the blank lines already there), in
+/// the document's line ending.
+fn separated(body: &str, at: usize, paragraph: &str) -> String {
+    let (before, after) = body.split_at(at);
+    let at_start = before.is_empty() || before.ends_with('\n');
+    let at_end = after.is_empty() || after.starts_with(['\r', '\n']);
+    if !at_start && !at_end {
+        return paragraph.to_string();
+    }
+    let eol = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let lead = match (before.is_empty(), at_start) {
+        (true, _) => 0,
+        (false, true) => 2usize.saturating_sub(line_breaks(before.chars().rev())),
+        (false, false) => 2,
+    };
+    let trail = match (after.is_empty(), at_end) {
+        (true, _) => 0,
+        (false, true) => 2usize.saturating_sub(line_breaks(after.chars())),
+        (false, false) => 2,
+    };
+    format!("{}{paragraph}{}", eol.repeat(lead), eol.repeat(trail))
+}
+
+/// The line breaks at the start of `chars`, up to two (`\r` is part of a
+/// `\r\n` break, not a break of its own).
+fn line_breaks(chars: impl Iterator<Item = char>) -> usize {
+    let mut breaks = 0;
+    for c in chars {
+        match c {
+            '\n' => breaks += 1,
+            '\r' => {}
+            _ => break,
+        }
+        if breaks == 2 {
+            break;
+        }
+    }
+    breaks
 }
 
 /// Append `moved` to `overflow` after a blank line.

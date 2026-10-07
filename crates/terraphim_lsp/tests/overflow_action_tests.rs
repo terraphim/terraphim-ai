@@ -229,13 +229,13 @@ async fn a_selection_can_be_stashed_and_pulled_back() {
     let back = run(server, &pulls[0], &stashed, 2).await;
     let document = parse(&back);
     assert_eq!(document.body, "Alpha beta gamma delta.\nSecond line here.");
-    assert_eq!(document.annotations.overflow, "");
-    // With nothing left, no pull back is offered.
-    assert!(
-        overflow_actions(server, cursor_at(&back, 0))
-            .await
-            .is_empty()
+    assert_eq!(
+        document.annotations.overflow, "gamma ",
+        "a copy: the overflow keeps the text"
     );
+    // The paragraph is still on offer, to use again.
+    let again = overflow_actions(server, cursor_at(&back, 0)).await;
+    assert_eq!(titles(&again), ["Pull back: «gamma»"]);
 }
 
 #[tokio::test]
@@ -296,13 +296,10 @@ async fn pull_back_offers_the_first_five_paragraphs_with_collapsed_excerpts() {
             "Pull back: «Five.»",
         ]
     );
-    // A pull back removes only its own paragraph.
+    // A pull back copies: the overflow is left as it was.
     let second = run(service.inner(), &pulls[1], &text, 1).await;
-    assert_eq!(
-        parse(&second).annotations.overflow,
-        "One.\n\nThree.\n\nFour.\n\nFive.\n\nSix."
-    );
-    assert!(parse(&second).body.starts_with("Two\nlines here.Alpha"));
+    assert_eq!(parse(&second).annotations.overflow, overflow);
+    assert!(parse(&second).body.starts_with("Two\nlines here.\n\nAlpha"));
 }
 
 #[tokio::test]
@@ -552,7 +549,11 @@ async fn overflow_survives_every_rewrite_of_the_block() {
         .rfind(|a| a.title.contains("Second line"))
         .expect("the stashed paragraph");
     text = run(server, last, &text, version).await;
-    assert_eq!(parse(&text).annotations.overflow, overflow);
+    assert_eq!(
+        parse(&text).annotations.overflow,
+        stashed,
+        "a pull back copies"
+    );
     assert_eq!(parse(&text).annotations.spans[0].alts.len(), 2);
 }
 
@@ -597,4 +598,59 @@ async fn a_cached_export_action_exports_the_current_text() {
             .unwrap()
             .starts_with("Each choice")
     );
+}
+
+/// The body after running the "Pull back" action for the only paragraph,
+/// "Para.", of `body` with the cursor at `at`.
+async fn pulled(body: &str, at: usize) -> String {
+    let text = with_overflow(body, "Para.");
+    let (service, _socket) = open_server(&text, true).await;
+    let server = service.inner();
+    let pulls = overflow_actions(server, cursor_at(&text, at)).await;
+    assert_eq!(titles(&pulls), ["Pull back: «Para.»"]);
+    let saved = run(server, &pulls[0], &text, 1).await;
+    assert_eq!(parse(&saved).annotations.overflow, "Para.", "a copy");
+    parse(&saved).body
+}
+
+#[tokio::test]
+async fn pull_back_makes_its_own_paragraph_at_a_line_start_or_end() {
+    let doc = "First line.\nSecond line.";
+    assert_eq!(
+        pulled(doc, doc.find("Second").unwrap()).await,
+        "First line.\n\nPara.\n\nSecond line.",
+        "line start"
+    );
+    assert_eq!(
+        pulled(doc, "First line.".len()).await,
+        "First line.\n\nPara.\n\nSecond line.",
+        "line end"
+    );
+    assert_eq!(
+        pulled("Body.", 5).await,
+        "Body.\n\nPara.",
+        "end of the body"
+    );
+}
+
+#[tokio::test]
+async fn pull_back_between_paragraphs_leaves_one_blank_line_each_side() {
+    let doc = "One.\n\nTwo.";
+    for at in [4, 5, 6] {
+        assert_eq!(
+            pulled(doc, at).await,
+            "One.\n\nPara.\n\nTwo.",
+            "cursor at {at}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pull_back_mid_line_stays_inline() {
+    assert_eq!(pulled("Start end.", 5).await, "StartPara. end.");
+}
+
+#[tokio::test]
+async fn pull_back_follows_crlf_documents() {
+    assert_eq!(pulled("A.\r\nB.", 4).await, "A.\r\n\r\nPara.\r\n\r\nB.");
 }

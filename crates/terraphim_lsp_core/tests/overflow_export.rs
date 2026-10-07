@@ -188,34 +188,54 @@ fn paragraphs_are_runs_of_non_blank_lines() {
 }
 
 #[test]
-fn pull_back_moves_a_paragraph_into_the_body() {
+fn pull_back_copies_a_paragraph_into_the_body() {
     let text = with("Start end.", &overflow_json("One.\n\nTwo.\n\nThree."));
     let pulled = pull_back(&text, 1, "Start".len()).unwrap();
     let saved = apply_edits(&text, &pulled.edits);
     assert_eq!(parse(&saved).unwrap().body, "StartTwo. end.");
-    assert_eq!(overflow_of(&saved), "One.\n\nThree.");
+    assert_eq!(
+        overflow_of(&saved),
+        "One.\n\nTwo.\n\nThree.",
+        "a copy: the overflow keeps every paragraph"
+    );
 }
 
 #[test]
-fn pull_back_of_the_first_and_last_paragraph_keeps_the_rest_tidy() {
+fn pull_back_of_any_paragraph_leaves_the_overflow_alone() {
     let text = with("Body.", &overflow_json("One.\n\nTwo.\n\nThree."));
     let first = apply_edits(&text, &pull_back(&text, 0, 0).unwrap().edits);
-    assert_eq!(overflow_of(&first), "Two.\n\nThree.");
+    assert_eq!(overflow_of(&first), "One.\n\nTwo.\n\nThree.");
+    assert!(parse(&first).unwrap().body.starts_with("One."));
     let last = apply_edits(&text, &pull_back(&text, 2, 0).unwrap().edits);
-    assert_eq!(overflow_of(&last), "One.\n\nTwo.");
+    assert_eq!(overflow_of(&last), "One.\n\nTwo.\n\nThree.");
+    assert!(parse(&last).unwrap().body.starts_with("Three."));
     let only = with("Body.", &overflow_json("Only."));
-    let emptied = apply_edits(&only, &pull_back(&only, 0, 0).unwrap().edits);
-    assert_eq!(parse(&emptied).unwrap().annotations.overflow, "");
+    let kept = apply_edits(&only, &pull_back(&only, 0, 0).unwrap().edits);
+    assert_eq!(parse(&kept).unwrap().annotations.overflow, "Only.");
+    // The same paragraph can be used again.
+    let again = apply_edits(&kept, &pull_back(&kept, 0, 0).unwrap().edits);
+    assert_eq!(parse(&again).unwrap().body, "Only.\n\nOnly.\n\nBody.");
+    assert_eq!(parse(&again).unwrap().annotations.overflow, "Only.");
 }
 
 #[test]
-fn pull_back_at_the_end_of_the_body_merges_the_edits() {
+fn pull_back_without_spans_or_ghosts_leaves_the_block_untouched() {
+    // Only the body edit: the block text is byte for byte what it was.
     let text = with("Body.", &overflow_json("More."));
     let edited = pull_back(&text, 0, "Body.".len()).unwrap();
     assert_eq!(edited.edits.len(), 1);
+    assert!(
+        edited.edits[0].range.end.byte <= "Body.".len(),
+        "before the block"
+    );
+    let saved = apply_edits(&text, &edited.edits);
+    assert_eq!(
+        &saved[saved.find("\n\n```").unwrap()..],
+        &text[text.find("\n\n```").unwrap()..]
+    );
     assert_eq!(
         parse(&apply_edits(&text, &edited.edits)).unwrap().body,
-        "Body.More."
+        "Body.\n\nMore."
     );
 }
 
@@ -251,7 +271,7 @@ fn stash_then_pull_back_restores_the_body() {
         parse(&back).unwrap().body,
         "Keep this. Move this. And keep."
     );
-    assert_eq!(overflow_of(&back), "");
+    assert_eq!(overflow_of(&back), "Move this. ", "still stashed");
 }
 
 // ---- R-6.5: overflow survives every block rewrite ----
@@ -287,13 +307,19 @@ fn overflow_survives_a_block_rewrite() {
     let after_reanchor = apply_edits(&shifted, std::slice::from_ref(&edit));
     assert_eq!(overflow_of(&after_reanchor), overflow);
 
-    // A stash appends to it and a pull back removes only its own paragraph.
+    // A stash appends to it and a pull back leaves it alone.
     let stashed = stash(&after_reanchor, "Second line here.");
     assert!(overflow_of(&stashed).starts_with(overflow));
     let paragraphs = overflow_paragraphs(&stashed);
     let last = paragraphs.len() - 1;
     let pulled = apply_edits(&stashed, &pull_back(&stashed, last, 0).unwrap().edits);
-    assert_eq!(overflow_of(&pulled), overflow);
+    assert_eq!(overflow_of(&pulled), overflow_of(&stashed));
+    assert!(
+        parse(&pulled)
+            .unwrap()
+            .body
+            .starts_with("Second line here.")
+    );
 }
 
 // ---- export ----
@@ -447,4 +473,166 @@ fn stash_keeps_indentation_and_hard_break_spaces() {
     assert_eq!(overflow_of(&saved), "Line one  ");
     let tabbed = "A.\n\tTabbed.\nB.";
     assert_eq!(overflow_of(&stash(tabbed, "\tTabbed.")), "\tTabbed.");
+}
+
+// ---- pull back separates the paragraph from its surroundings ----
+
+/// The body after pulling the only overflow paragraph, "Para.", into `body`
+/// at byte `at`.
+fn pulled(body: &str, at: usize) -> String {
+    let text = with(body, &overflow_json("Para."));
+    let edited = pull_back(&text, 0, at).unwrap();
+    let saved = apply_edits(&text, &edited.edits);
+    assert_eq!(
+        overflow_of(&saved),
+        "Para.",
+        "copied: still in the overflow"
+    );
+    parse(&saved).unwrap().body
+}
+
+#[test]
+fn pull_back_mid_line_inserts_inline() {
+    assert_eq!(pulled("Start end.", 5), "StartPara. end.");
+    assert_eq!(pulled("Start end.", 6), "Start Para.end.");
+}
+
+#[test]
+fn pull_back_at_a_line_start_makes_its_own_paragraph() {
+    assert_eq!(
+        pulled("First line.\nSecond line.", 12),
+        "First line.\n\nPara.\n\nSecond line."
+    );
+    assert_eq!(pulled("Body.", 0), "Para.\n\nBody.");
+}
+
+#[test]
+fn pull_back_at_a_line_end_makes_its_own_paragraph() {
+    assert_eq!(pulled("Body.", 5), "Body.\n\nPara.");
+    assert_eq!(pulled("A line.\nNext.", 7), "A line.\n\nPara.\n\nNext.");
+}
+
+#[test]
+fn pull_back_between_paragraphs_keeps_one_blank_line_each_side() {
+    let body = "One.\n\nTwo.";
+    let expected = "One.\n\nPara.\n\nTwo.";
+    assert_eq!(pulled(body, 4), expected, "end of the first paragraph");
+    assert_eq!(pulled(body, 5), expected, "on the blank line");
+    assert_eq!(pulled(body, 6), expected, "start of the second paragraph");
+}
+
+#[test]
+fn pull_back_into_an_empty_body_is_the_paragraph() {
+    assert_eq!(pulled("", 0), "Para.");
+}
+
+#[test]
+fn pull_back_follows_crlf_line_endings() {
+    assert_eq!(pulled("A.\r\nB.", 4), "A.\r\n\r\nPara.\r\n\r\nB.");
+    assert_eq!(pulled("A.\r\n\r\nB.", 2), "A.\r\n\r\nPara.\r\n\r\nB.");
+}
+
+#[test]
+fn pull_back_of_a_multi_line_paragraph_keeps_its_lines() {
+    let text = with("Head.\nTail.", &overflow_json("Line one\nline two"));
+    let edited = pull_back(&text, 0, 6).unwrap();
+    let saved = apply_edits(&text, &edited.edits);
+    assert_eq!(
+        parse(&saved).unwrap().body,
+        "Head.\n\nLine one\nline two\n\nTail."
+    );
+}
+
+#[test]
+fn pull_back_shifts_later_spans_past_the_separators() {
+    let text = with(
+        BODY,
+        &format!(r#"{{"version": 1, "spans": [{BETA_SPAN}], "overflow": "Para."}}"#),
+    );
+    let at = text.find("Second").unwrap();
+    let saved = apply_edits(&text, &pull_back(&text, 0, at).unwrap().edits);
+    let document = parse(&saved).unwrap();
+    assert_eq!(
+        document.body,
+        "Alpha beta gamma delta.\n\nPara.\n\nSecond line here."
+    );
+    assert_eq!(document.annotations.spans[0].anchor.text, "beta");
+    assert_eq!(document.annotations.spans[0].anchor.start, 6);
+    assert_eq!(document.annotations.overflow, "Para.");
+}
+
+#[test]
+fn pull_back_before_a_span_moves_its_anchor_in_the_block() {
+    let text = with(
+        BODY,
+        &format!(r#"{{"version": 1, "spans": [{BETA_SPAN}], "overflow": "Para."}}"#),
+    );
+    let edited = pull_back(&text, 0, 0).unwrap();
+    assert_eq!(edited.edits.len(), 2, "the body and the shifted anchors");
+    let document = parse(&apply_edits(&text, &edited.edits)).unwrap();
+    assert_eq!(
+        document.annotations.spans[0].anchor.start,
+        6 + "Para.\n\n".len()
+    );
+    assert_eq!(document.annotations.overflow, "Para.");
+}
+
+#[test]
+fn pull_back_never_splits_a_crlf_pair() {
+    // Byte 3 of "A.\r\nB." lies between the \r and the \n.
+    let expected = "A.\r\n\r\nPara.\r\n\r\nB.";
+    assert_eq!(pulled("A.\r\nB.", 3), expected);
+    assert_eq!(pulled("A.\r\nB.", 4), expected);
+}
+
+#[test]
+fn pull_back_after_all_anchors_still_writes_back_a_stale_block() {
+    // The ghost's stored offsets are stale but it can be found again; the
+    // insertion at the end of the body moves nothing, yet the refreshed
+    // block is written, as for every other rewrite.
+    let text = with(
+        "Intro. Drop this. Keep.",
+        r#"{"version": 1, "spans": [], "overflow": "Para.", "ghosts": [{"id": "g1", "anchor": {"start": 2, "end": 12, "text": "Drop this."}}]}"#,
+    );
+    let at = "Intro. Drop this. Keep.".len();
+    let saved = apply_edits(&text, &pull_back(&text, 0, at).unwrap().edits);
+    let document = parse(&saved).unwrap();
+    assert_eq!(document.body, "Intro. Drop this. Keep.\n\nPara.");
+    assert_eq!(
+        document.annotations.ghosts[0].anchor.start, 7,
+        "re-anchored"
+    );
+    assert_eq!(document.annotations.overflow, "Para.");
+}
+
+#[test]
+fn pull_back_after_all_anchors_still_writes_back_a_stale_span() {
+    // A stale offset on a span, not a ghost: same rule.
+    let span = r#"{"id": "s1", "kind": "word", "anchor": {"start": 0, "end": 4, "text": "beta"}, "active": 0, "alts": [{"text": "beta", "source": "original"}, {"text": "bravo", "source": "human"}]}"#;
+    let text = with(
+        "Intro beta tail.",
+        &format!(r#"{{"version": 1, "spans": [{span}], "overflow": "Para."}}"#),
+    );
+    let at = "Intro beta tail.".len();
+    let saved = apply_edits(&text, &pull_back(&text, 0, at).unwrap().edits);
+    let document = parse(&saved).unwrap();
+    assert_eq!(document.annotations.spans[0].anchor.start, 6, "re-anchored");
+    assert_eq!(document.annotations.overflow, "Para.");
+}
+
+#[test]
+fn pull_back_after_all_anchors_still_writes_back_stale_offsets_with_current_context() {
+    // The context is current, only the offset is stale (text was added in
+    // front elsewhere): re-anchoring changes just the offset.
+    let text = with(
+        "Intro. Drop this. Keep.",
+        r#"{"version": 1, "spans": [], "overflow": "Para.", "ghosts": [{"id": "g1", "anchor": {"start": 2, "end": 12, "text": "Drop this.", "before": "Intro. ", "after": " Keep."}}]}"#,
+    );
+    let at = "Intro. Drop this. Keep.".len();
+    let saved = apply_edits(&text, &pull_back(&text, 0, at).unwrap().edits);
+    let document = parse(&saved).unwrap();
+    assert_eq!(
+        document.annotations.ghosts[0].anchor.start, 7,
+        "re-anchored"
+    );
 }

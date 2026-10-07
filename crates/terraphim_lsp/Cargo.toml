@@ -18,6 +18,8 @@ terraphim_lsp_core = { path = "../terraphim_lsp_core", version = "1.23.0", regis
 terraphim_types = { version = "1.22.2", registry = "terraphim" }
 tower-lsp = "0.20"
 tokio = { workspace = true }
+# The `Service` trait for the exit watcher; the util features are for tests.
+tower = { version = "0.5", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
