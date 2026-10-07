@@ -242,6 +242,7 @@ async fn initialize_advertises_inlay_hints_and_every_command() {
             "terraphim.trim.keep",
             "terraphim.trim.make_cuts",
             "terraphim.trim.next",
+            "terraphim.export",
         ]
     );
 }

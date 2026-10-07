@@ -76,9 +76,12 @@ mod block;
 mod case;
 mod diagnostic;
 mod engine;
+mod export;
 mod ghost;
 mod lab;
 mod offset;
+mod overflow;
+mod reanchor;
 mod stored;
 
 pub use alternative::{
@@ -91,6 +94,7 @@ pub use engine::{
     AlternativeSet, Analysis, CoreError, KgEngine, Replacement, SynonymPosition, TermMatch,
     TextEdit, apply_edits,
 };
+pub use export::{ExportError, export_clean};
 pub use ghost::{
     GhostAvailability, GhostEdited, GhostError, ghost_availability, ghost_range, revive_range,
 };
@@ -99,6 +103,10 @@ pub use lab::{
     lab_findings, severity_for_mark, trim_cuts, trim_plan_for, trim_preview, trim_view,
 };
 pub use offset::{LineIndex, LinePosition, TextOffset, TextRange, utf16_len};
+pub use overflow::{
+    OverflowEdited, OverflowError, OverflowParagraph, overflow_paragraphs, pull_back, stash_range,
+};
+pub use reanchor::{ReanchorError, ReanchorOutcome, reanchor_block};
 pub use stored::{
     AlternativeSelected, SelectAlternativeError, StoredAlternative, StoredSpan, select_alternative,
     stored_anchor_ranges, stored_span_at,

@@ -45,7 +45,7 @@ use serde::{Deserialize, Serialize};
 use terraphim_alternatives::{Document, Ghost, parse, utf16_to_byte};
 
 use crate::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticTag, Severity};
-use crate::offset::{TextOffset, TextRange};
+use crate::offset::{LineIndex, TextOffset, TextRange};
 
 pub use terraphim_alternatives::FENCE_INFO;
 
@@ -81,6 +81,27 @@ pub struct AnnotationBlock {
 pub const GHOSTED_MESSAGE: &str = "Ghosted: kept in the file, dropped on export";
 
 impl AnnotationBlock {
+    /// The zero-based first and last line of the block for folding: the
+    /// opening fence line to the last non-blank line (the closing fence of a
+    /// well-formed block). `None` when the block is a single line, which
+    /// nothing can fold.
+    ///
+    /// ```
+    /// use terraphim_lsp_core::split_annotation_block;
+    ///
+    /// let text = "Body.\n\n```terraphim-alternatives\n\
+    ///     {\"version\": 1, \"spans\": [], \"overflow\": \"x\"}\n```\n";
+    /// let block = split_annotation_block(text).block.unwrap();
+    /// assert_eq!(block.fold_lines(text), Some((2, 4)));
+    /// ```
+    pub fn fold_lines(&self, text: &str) -> Option<(u32, u32)> {
+        let index = LineIndex::new(text);
+        let first = index.position(self.opening_fence.start.byte).line;
+        let content_end = text.trim_end().len().max(self.opening_fence.start.byte);
+        let last = index.position(content_end.saturating_sub(1)).line;
+        (last > first).then_some((first, last))
+    }
+
     /// One [`Severity::Hint`] diagnostic per ghost, tagged
     /// [`DiagnosticTag::Unnecessary`] with code [`DiagnosticCode::Ghosted`],
     /// so LSP clients fade ghosted text the way the editor dims it.

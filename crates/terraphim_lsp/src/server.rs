@@ -17,16 +17,17 @@ use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer, LspService, Server};
 
 use terraphim_lsp_core::{
-    CutId, GhostEdited, GhostError, KgEngine, LabAction, LabConfig, LabFinding, LineIndex, Source,
-    StoredAlternative, StoredSpan, TextRange, TrimLevel, TrimPlan, TrimView, add_alternative,
-    ghost_availability, ghost_range, lab_findings, revive_range, select_alternative,
-    stored_anchor_ranges, stored_span_at, trim_cuts, trim_plan_for, trim_view,
+    CutId, GhostEdited, GhostError, KgEngine, LabAction, LabConfig, LabFinding, LineIndex,
+    ReanchorOutcome, Source, StoredAlternative, StoredSpan, TextRange, TrimLevel, TrimPlan,
+    TrimView, add_alternative, export_clean, ghost_availability, ghost_range, lab_findings,
+    reanchor_block, revive_range, select_alternative, split_annotation_block, stored_anchor_ranges,
+    stored_span_at, trim_cuts, trim_plan_for, trim_view,
 };
 use terraphim_types::Thesaurus;
 
 use crate::commands::{
-    self, AddAlternativeArgs, DocumentArgs, LabMarkArgs, TrimKeepArgs, TrimMakeCutsArgs,
-    TrimNextArgs, TrimPreviewArgs,
+    self, AddAlternativeArgs, DocumentArgs, ExportArgs, LabMarkArgs, TrimKeepArgs,
+    TrimMakeCutsArgs, TrimNextArgs, TrimPreviewArgs,
 };
 use crate::completion::{build_completions, word_at_position};
 use crate::convert;
@@ -104,6 +105,13 @@ pub struct TerraphimLspServer {
     /// (`workspace.applyEdit`), read at `initialize`; "Make the cuts"
     /// sends its edit with it, else returns the edit.
     apply_edit: Arc<AtomicBool>,
+    /// Whether the client can create files in a workspace edit
+    /// (`workspace.workspaceEdit.resourceOperations` has `create`), read at
+    /// `initialize`; the clean export is written with it.
+    create_file: AtomicBool,
+    /// Woken whenever a document's text is replaced, so a save that edits the
+    /// block can wait for the client's change before refreshing the Lab.
+    changed: Arc<tokio::sync::Notify>,
     /// Whether the client pulls diagnostics (`textDocument.diagnostic`),
     /// read at `initialize`. Then the server never pushes
     /// `publishDiagnostics`, so each diagnostic is shown once.
@@ -364,6 +372,8 @@ impl TerraphimLspServer {
             prompts: Arc::new(AtomicBool::new(false)),
             show_document: Arc::new(AtomicBool::new(false)),
             apply_edit: Arc::new(AtomicBool::new(false)),
+            create_file: AtomicBool::new(false),
+            changed: Arc::new(tokio::sync::Notify::new()),
             pull_diagnostics: AtomicBool::new(false),
             diagnostic_refresh: AtomicBool::new(false),
             refresh_hint: None,
@@ -577,6 +587,8 @@ impl TerraphimLspServer {
         document.trim = None;
         document.trim_made = None;
         document.trim_walk = None;
+        drop(documents);
+        self.changed.notify_waiters();
     }
 
     /// What a Lab run needs from a document, taken under a brief lock so
@@ -1053,6 +1065,156 @@ impl TerraphimLspServer {
         ghost.into_iter().chain(revive).collect()
     }
 
+    /// Re-anchor the annotation block of the saved document `uri` (R-9.2):
+    /// one versioned `workspace/applyEdit` rewrites only the block, and only
+    /// when a span or ghost moved or its stored context went stale. Saving
+    /// again changes nothing, so the edit cannot loop. The edit leaves the
+    /// buffer modified, so it is saved by the next save; clients that
+    /// cannot take `workspace/applyEdit` are left alone.
+    ///
+    /// Waits (briefly) for the client's change to arrive, so the Lab refresh
+    /// that follows runs on the text the client now has, not on text the
+    /// change is about to replace.
+    async fn reanchor_on_save(&self, uri: &Url) {
+        // An automatic edit must be versioned, so the client rejects it
+        // when the document moved on; without `documentChanges` the edit
+        // would be plain `changes` and could land on newer text.
+        if !self.apply_edit.load(Ordering::Relaxed) || !self.versioned_edits.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let Some(document) = self.documents.read().await.get(uri).cloned() else {
+            return;
+        };
+        let edit = match reanchor_block(&document.text) {
+            Ok(ReanchorOutcome::Rewritten(edit)) => edit,
+            Ok(ReanchorOutcome::Unresolved(count)) => {
+                self.client
+                    .log_message(
+                        MessageType::WARNING,
+                        format!(
+                            "terraphim-lsp: {count} span(s) or ghost(s) of {uri} no longer \
+                             match the body; the annotation block was not re-anchored"
+                        ),
+                    )
+                    .await;
+                return;
+            }
+            // Nothing moved, or a malformed block (already a diagnostic).
+            Ok(ReanchorOutcome::Unchanged) | Err(_) => return,
+        };
+        let index = LineIndex::new(&document.text);
+        let edit = self.workspace_edit(
+            uri,
+            document.version,
+            vec![convert::text_edit(&index, &edit)],
+        );
+        match self.client.apply_edit(edit).await {
+            Ok(response) if response.applied => {
+                self.wait_for_change(uri, document.version).await;
+            }
+            Ok(response) => log::info!(
+                "terraphim_lsp: the client did not re-anchor {uri}: {:?}",
+                response.failure_reason
+            ),
+            Err(error) => log::debug!("terraphim_lsp: applyEdit failed: {error}"),
+        }
+    }
+
+    /// Wait until the stored version of `uri` is past `version`, or two
+    /// seconds. A client sends `didChange` for an edit it applied to an open
+    /// document, so the wait ends as soon as that arrives; the limit only
+    /// bounds a client that never reports it. Changes to other documents
+    /// wake the wait but do not end it.
+    async fn wait_for_change(&self, uri: &Url, version: i32) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            // Created before the check, so a change in between is not missed.
+            let changed = self.changed.notified();
+            let arrived = self
+                .documents
+                .read()
+                .await
+                .get(uri)
+                .is_none_or(|stored| stored.version > version);
+            if arrived || tokio::time::timeout_at(deadline, changed).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// [`commands::EXPORT`]: the clean Markdown of a document, written beside
+    /// it by the client when it can create files.
+    async fn export(&self, args: ExportArgs) -> Result<Option<Value>> {
+        let document = self.checked_document(&args.uri, args.version).await?;
+        let markdown = export_clean(&document.text)
+            .map_err(|error| commands::invalid_params(error.to_string()))?;
+        let target = clean_export_uri(&args.uri);
+        // Resource operations travel in `documentChanges`.
+        let can_write = self.apply_edit.load(Ordering::Relaxed)
+            && self.versioned_edits.load(Ordering::Relaxed)
+            && self.create_file.load(Ordering::Relaxed);
+        let mut written = false;
+        if let Some(target) = target.as_ref().filter(|_| can_write) {
+            written = self.write_export(target, &markdown).await;
+        }
+        Ok(Some(serde_json::json!({
+            "markdown": markdown,
+            "uri": target,
+            "written": written,
+        })))
+    }
+
+    /// Create (or replace) `target` with `markdown` through the client, then
+    /// show it when the client can. False when the client did not apply it.
+    async fn write_export(&self, target: &Url, markdown: &str) -> bool {
+        let edit = WorkspaceEdit {
+            document_changes: Some(DocumentChanges::Operations(vec![
+                DocumentChangeOperation::Op(ResourceOp::Create(CreateFile {
+                    uri: target.clone(),
+                    options: Some(CreateFileOptions {
+                        overwrite: Some(true),
+                        ignore_if_exists: None,
+                    }),
+                    annotation_id: None,
+                })),
+                DocumentChangeOperation::Edit(TextDocumentEdit {
+                    text_document: OptionalVersionedTextDocumentIdentifier {
+                        uri: target.clone(),
+                        version: None,
+                    },
+                    edits: vec![OneOf::Left(TextEdit {
+                        range: Range::default(),
+                        new_text: markdown.to_string(),
+                    })],
+                }),
+            ])),
+            ..WorkspaceEdit::default()
+        };
+        let applied = match self.client.apply_edit(edit).await {
+            Ok(response) => response.applied,
+            Err(error) => {
+                log::debug!("terraphim_lsp: applyEdit failed: {error}");
+                false
+            }
+        };
+        if applied && self.show_document.load(Ordering::Relaxed) {
+            let shown = self
+                .client
+                .show_document(ShowDocumentParams {
+                    uri: target.clone(),
+                    external: Some(false),
+                    take_focus: Some(true),
+                    selection: None,
+                })
+                .await;
+            if let Err(error) = shown {
+                log::debug!("terraphim_lsp: showDocument failed: {error}");
+            }
+        }
+        applied
+    }
+
     /// [`commands::LAB_MARK`]: run one Lab action and publish its marks.
     async fn lab_mark(&self, args: LabMarkArgs) -> Result<Option<Value>> {
         let action = args.action;
@@ -1452,6 +1614,16 @@ impl LanguageServer for TerraphimLspServer {
                 .unwrap_or(false),
             Ordering::Relaxed,
         );
+        self.create_file.store(
+            params
+                .capabilities
+                .workspace
+                .as_ref()
+                .and_then(|workspace| workspace.workspace_edit.as_ref())
+                .and_then(|edit| edit.resource_operations.as_ref())
+                .is_some_and(|operations| operations.contains(&ResourceOperationKind::Create)),
+            Ordering::Relaxed,
+        );
         let settings = ServerSettings::from_value(params.initialization_options.as_ref());
         self.set_settings(settings.clone());
         settings.thesaurus.clone_into(
@@ -1480,6 +1652,7 @@ impl LanguageServer for TerraphimLspServer {
                     },
                 )),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
+                folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
                 code_action_provider: Some(CodeActionProviderCapability::Options(
                     CodeActionOptions {
                         code_action_kinds: Some(vec![
@@ -1599,10 +1772,32 @@ impl LanguageServer for TerraphimLspServer {
     }
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
-        if self.settings().lab.trigger == LabTrigger::Save {
-            self.refresh_lab_and_publish(&params.text_document.uri)
-                .await;
+        let uri = params.text_document.uri;
+        if self.settings().reanchor_on_save {
+            self.reanchor_on_save(&uri).await;
         }
+        if self.settings().lab.trigger == LabTrigger::Save {
+            self.refresh_lab_and_publish(&uri).await;
+        }
+    }
+
+    async fn folding_range(&self, params: FoldingRangeParams) -> Result<Option<Vec<FoldingRange>>> {
+        let Some(text) = self.document_text(&params.text_document.uri).await else {
+            return Ok(None);
+        };
+        let fold = split_annotation_block(&text)
+            .block
+            .and_then(|block| block.fold_lines(&text));
+        Ok(fold.map(|(start_line, end_line)| {
+            vec![FoldingRange {
+                start_line,
+                start_character: None,
+                end_line,
+                end_character: None,
+                kind: Some(FoldingRangeKind::Region),
+                collapsed_text: None,
+            }]
+        }))
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
@@ -1793,6 +1988,10 @@ impl LanguageServer for TerraphimLspServer {
             commands::TRIM_NEXT => {
                 let args = commands::single_argument(&params.command, params.arguments)?;
                 self.trim_next(args).await
+            }
+            commands::EXPORT => {
+                let args = commands::single_argument(&params.command, params.arguments)?;
+                self.export(args).await
             }
             other => Err(commands::invalid_params(format!(
                 "unknown command {other:?}"
@@ -2114,6 +2313,14 @@ impl Card {
         }
         true
     }
+}
+
+/// Where the clean export of `uri` goes: `<stem>.clean.md` beside it. `None`
+/// for anything but a `file:` URI.
+fn clean_export_uri(uri: &Url) -> Option<Url> {
+    let path = uri.to_file_path().ok()?;
+    let stem = path.file_stem()?.to_str()?;
+    Url::from_file_path(path.with_file_name(format!("{stem}.clean.md"))).ok()
 }
 
 /// Select `range` of `uri` with `window/showDocument`.

@@ -23,6 +23,7 @@
 //! | `inlayHints` | `false` | `[i/n]` after each KG term with alternatives |
 //! | `ghostDiagnostics` | `true` | ghosted text published as faded (`Unnecessary`) hints |
 //! | `unknownTerms` | `false` | a Warning on every occurrence of a word that matches no thesaurus term |
+//! | `reanchorOnSave` | `true` | on save, re-find the spans and ghosts of the annotation block in the body and refresh their stored context; one `workspace/applyEdit` rewrites the block when anything moved |
 //! | `lab.actions` | `[]` (off) | Lab actions run automatically (names as in `terraphim.lab.mark`) |
 //! | `lab.trigger` | `"save"` | when Lab marks and the trim preview are recomputed: `save` (on open and save) or `command` (only on `terraphim.lab.mark` / `terraphim.trim.preview`) |
 //!
@@ -54,6 +55,11 @@ pub struct ServerSettings {
     /// any thesaurus match. Off by default: against a real thesaurus almost
     /// every ordinary word is unknown, which buries the useful diagnostics.
     pub unknown_terms: bool,
+    /// Re-anchor the annotation block on save (R-9.2): spans and ghosts are
+    /// found again after the body was edited outside the editor, and their
+    /// stored context is refreshed. On by default; the edit only touches the
+    /// block and is skipped when nothing moved.
+    pub reanchor_on_save: bool,
     /// Lab marks.
     pub lab: LabSettings,
 }
@@ -65,6 +71,7 @@ impl Default for ServerSettings {
             inlay_hints: false,
             ghost_diagnostics: true,
             unknown_terms: false,
+            reanchor_on_save: true,
             lab: LabSettings::default(),
         }
     }

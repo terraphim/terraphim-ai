@@ -95,6 +95,21 @@ offers:
   the range only.
 - **`textDocument/inlayHint`** - `[i/n]` after each KG term with
   alternatives: the current form is synonym `i` of `n`. Off by default.
+- **`textDocument/foldingRange`** (R-9.1) - the trailing annotation block
+  folds as one `region`, from its opening fence to the closing fence, so the
+  raw JSON can be collapsed. No range for a document without a block.
+- **Re-anchoring on save** (R-9.2) - on `textDocument/didSave` the spans and
+  ghosts of the annotation block are found again in the body (the editor's
+  own re-anchoring) and their stored context is refreshed. When anything
+  moved, one versioned `workspace/applyEdit` rewrites only the block; when
+  nothing moved, or the block is malformed, nothing is sent, so saving again
+  is quiet and the edit cannot loop. A span or ghost that can no longer be
+  placed leaves the block alone and is reported with `window/logMessage`
+  (rewriting would delete it). The edit leaves the buffer modified: the next
+  save writes it. Zed does not send `willSaveWaitUntil` (its client
+  capabilities declare `didSave` only), so `didSave` is the hook; the Lab
+  refresh that follows waits for the client's change, so Lab marks survive.
+  Turn it off with `reanchorOnSave`.
 - **`workspace/executeCommand`** - see below.
 
 Edits are versioned (`documentChanges` with the document version) for
@@ -150,6 +165,7 @@ key):
   "inlayHints": false,
   "ghostDiagnostics": true,
   "unknownTerms": false,
+  "reanchorOnSave": true,
   "lab": { "actions": [], "trigger": "save" }
 }
 ```
@@ -160,6 +176,7 @@ key):
 | `inlayHints` | `false` | `[i/n]` inlay hints (the capability is always advertised) |
 | `ghostDiagnostics` | `true` | faded hints over ghosted text |
 | `unknownTerms` | `false` | a Warning (`Unknown term: X`) on every occurrence of a word that is not part of any thesaurus match; off by default because against a real thesaurus nearly every ordinary word is unknown |
+| `reanchorOnSave` | `true` | re-anchor the annotation block against the body on save, with one `workspace/applyEdit` when something moved (see above) |
 | `lab.actions` | `[]` | Lab actions run automatically: `typos_and_punctuation`, `weakest_sentences`, `long_sentences`, `convoluted_sentences`, `off_tone`, `hedges_and_filler` |
 | `lab.trigger` | `"save"` | `save`: Lab marks and the trim preview are recomputed on open and save; `command`: only by the commands |
 
@@ -198,6 +215,10 @@ version of the document, or the request fails with `ContentModified`.
 | `terraphim.trim.keep` | `uri`, `cut`, `version?` | like `terraphim.trim.preview`, with the cut un-faded; the card is shown again |
 | `terraphim.trim.make_cuts` | `uri`, `version?` | `{ edits, words_after }`; the edit goes out with `workspace/applyEdit`, or is returned as `edit` |
 | `terraphim.trim.next` | `uri`, `position`, `version?` | `{ range }` of the next faded span after `position`, wrapping; `null` with nothing faded |
+| `terraphim.export` | `uri`, `version?` | `{ markdown, uri, written }`: the clean Markdown (ghosts cut, no annotation block, no overflow). With `workspace/applyEdit` and `create` resource operations, the client is asked to create `<stem>.clean.md` beside the document (replacing an earlier export) and to show it; otherwise only the text is returned. `uri` is `null` for a non-`file:` document |
+
+`terraphim.export` refuses (`InvalidParams`) a malformed block and a ghost
+whose text can no longer be found, rather than export words meant to be cut.
 
 `terraphim.alternative.add` refuses (`InvalidParams`) a malformed block, a
 range outside the body, an alternative equal to the current text or already

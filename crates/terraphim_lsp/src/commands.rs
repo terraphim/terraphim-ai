@@ -15,6 +15,7 @@
 //! | [`TRIM_CLEAR`] | `uri` | `null`; trim hints removed |
 //! | [`TRIM_KEEP`] | `uri`, `cut`, `version?` | like [`TRIM_PREVIEW`]; the cut is un-faded, then the card is re-sent |
 //! | [`TRIM_MAKE_CUTS`] | `uri`, `version?` | `{ edits, words_after }`, plus `edit` (a `WorkspaceEdit`) when the client cannot take `workspace/applyEdit` |
+//! | [`EXPORT`] | `uri`, `version?` | `{ markdown, uri?, written }`: the clean Markdown (ghosts cut, no annotation block, no overflow); written to `uri` (`<stem>.clean.md`) with `workspace/applyEdit` when the client allows it |
 //! | [`TRIM_NEXT`] | `uri`, `position`, `version?` | `{ range }` of the next faded span after `position` (wrapping), selected with `window/showDocument`; `null` when nothing is faded |
 //!
 //! `action` is one of `typos_and_punctuation`, `weakest_sentences`,
@@ -78,6 +79,12 @@ pub const TRIM_MAKE_CUTS: &str = "terraphim.trim.make_cuts";
 /// Select the next faded span after a position ("Walk through").
 pub const TRIM_NEXT: &str = "terraphim.trim.next";
 
+/// Export the clean Markdown of a document (R-9.3): ghosts cut, annotation
+/// block and overflow omitted. The server never writes to disk itself: it
+/// asks the client to create `<stem>.clean.md` beside the document with
+/// `workspace/applyEdit`, and returns the text either way.
+pub const EXPORT: &str = "terraphim.export";
+
 /// Every command the server executes, as advertised in
 /// `executeCommandProvider.commands`.
 pub const ALL: &[&str] = &[
@@ -89,6 +96,7 @@ pub const ALL: &[&str] = &[
     TRIM_KEEP,
     TRIM_MAKE_CUTS,
     TRIM_NEXT,
+    EXPORT,
 ];
 
 /// Arguments of [`ADD_ALTERNATIVE`].
@@ -168,6 +176,17 @@ pub struct TrimNextArgs {
     pub uri: Url,
     /// Where to start looking; the next span starts after it.
     pub position: Position,
+    /// The document version the client expects.
+    #[serde(default)]
+    pub version: Option<i32>,
+}
+
+/// Arguments of [`EXPORT`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportArgs {
+    /// The document.
+    pub uri: Url,
     /// The document version the client expects.
     #[serde(default)]
     pub version: Option<i32>,

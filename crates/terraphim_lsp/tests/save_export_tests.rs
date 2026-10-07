@@ -1,0 +1,842 @@
+//! Folding the annotation block, re-anchoring it on save (R-9.2) and the
+//! clean Markdown export (R-9.3), driven as a Zed-shaped client.
+//!
+//! No mocks: the server runs on real documents and is driven through its tower
+//! `Service`, so tower-lsp really sends `workspace/applyEdit`, `window/showDocument`
+//! and `window/logMessage` to the client. The test plays the client: it reads
+//! every server message off the client socket and answers the server's requests
+//! through the same socket.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tower::{Service, ServiceExt};
+use tower_lsp::jsonrpc::{ErrorCode, Request, Response};
+use tower_lsp::lsp_types::*;
+use tower_lsp::{ClientSocket, LanguageServer, Loopback, LspService};
+
+use terraphim_lsp::TerraphimLspServer;
+use terraphim_lsp::commands;
+use terraphim_lsp::core::{TextRange, apply_edits, ghost_range};
+use terraphim_types::Thesaurus;
+
+type ResponseSink = <ClientSocket as Loopback>::ResponseSink;
+
+const THESAURUS_JSON: &str =
+    include_str!("../../terraphim_lsp_core/tests/fixtures/writing_thesaurus.json");
+const LAB_DOC: &str = include_str!("fixtures/lab_actions_doc.md");
+const BODY: &str = "Alpha beta gamma delta.\nSecond line here.";
+
+fn uri() -> Url {
+    Url::parse("file:///tmp/notes.md").unwrap()
+}
+
+fn range_of(text: &str, needle: &str) -> TextRange {
+    let start = text.find(needle).expect("needle in text");
+    TextRange::from_bytes(text, start, start + needle.len())
+}
+
+/// `body` with "gamma" ghosted, written by the editor's own writer.
+fn ghosted(body: &str) -> String {
+    let edited = ghost_range(body, range_of(body, "gamma")).unwrap();
+    apply_edits(body, std::slice::from_ref(&edited.edit))
+}
+
+/// A document whose block went stale: text was added in front of the body.
+fn stale() -> String {
+    ghosted(BODY).replacen("Alpha", "Preface. Alpha", 1)
+}
+
+fn parse_block(text: &str) -> terraphim_alternatives::Document {
+    terraphim_alternatives::parse(text).expect("a well-formed block")
+}
+
+fn ghost_start(text: &str) -> usize {
+    parse_block(text).annotations.ghosts[0].anchor.start
+}
+
+// ---------------------------------------------------------------- client --
+
+#[derive(Clone, Copy)]
+struct Caps {
+    apply_edit: bool,
+    create_file: bool,
+    document_changes: bool,
+    show_document: bool,
+    pull: bool,
+}
+
+const ZED: Caps = Caps {
+    apply_edit: true,
+    create_file: true,
+    document_changes: true,
+    show_document: true,
+    pull: false,
+};
+
+fn capabilities(caps: Caps) -> Value {
+    let mut value = json!({
+        "workspace": {
+            "applyEdit": caps.apply_edit,
+            "workspaceEdit": {
+                "documentChanges": caps.document_changes,
+                "resourceOperations": if caps.create_file { json!(["create"]) } else { json!([]) },
+            },
+        },
+        "window": {"showDocument": {"support": caps.show_document}},
+    });
+    if caps.pull {
+        value["textDocument"] = json!({"diagnostic": {"dynamicRegistration": false}});
+    }
+    value
+}
+
+/// The client half: what the server sent, and the socket that answers it.
+struct Client {
+    inbox: UnboundedReceiver<Request>,
+    replies: ResponseSink,
+    pending: VecDeque<Request>,
+}
+
+impl Client {
+    /// The next server message with `method`; others stay pending.
+    async fn next(&mut self, method: &str) -> Request {
+        if let Some(at) = self.pending.iter().position(|m| m.method() == method) {
+            return self.pending.remove(at).unwrap();
+        }
+        loop {
+            let request = tokio::time::timeout(Duration::from_secs(20), self.inbox.recv())
+                .await
+                .unwrap_or_else(|_| panic!("no {method} from the server"))
+                .expect("socket open");
+            if request.method() == method {
+                return request;
+            }
+            self.pending.push_back(request);
+        }
+    }
+
+    /// Everything the server sends until it has been quiet for a moment.
+    async fn quiet(&mut self) -> Vec<Request> {
+        while let Ok(Some(request)) =
+            tokio::time::timeout(Duration::from_millis(400), self.inbox.recv()).await
+        {
+            self.pending.push_back(request);
+        }
+        self.pending.iter().cloned().collect()
+    }
+
+    async fn reply(&mut self, request: &Request, result: Value) {
+        let id = request.id().cloned().expect("a request");
+        self.replies
+            .send(Response::from_ok(id, result))
+            .await
+            .unwrap();
+    }
+
+    /// Answer the next `method` request with `result`; its params.
+    async fn answer(&mut self, method: &str, result: Value) -> Value {
+        let request = self.next(method).await;
+        self.reply(&request, result).await;
+        request.params().cloned().unwrap()
+    }
+}
+
+struct Harness {
+    service: LspService<TerraphimLspServer>,
+    client: Client,
+    version: i32,
+    text: String,
+    /// Another open document whose `didChange` the client sends between
+    /// the reply and the saved document's change.
+    noise: Option<Url>,
+}
+
+impl Harness {
+    async fn start(caps: Caps, options: Value, uri: Url, text: &str) -> Self {
+        let thesaurus: Thesaurus = serde_json::from_str(THESAURUS_JSON).unwrap();
+        let (mut service, socket) =
+            LspService::new(move |client| TerraphimLspServer::new(client, thesaurus.clone()));
+        let (mut stream, replies) = socket.split();
+        let (sender, inbox) = unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(request) = stream.next().await {
+                if sender.send(request).is_err() {
+                    break;
+                }
+            }
+        });
+        let params = json!({
+            "processId": null,
+            "rootUri": null,
+            "capabilities": capabilities(caps),
+            "initializationOptions": options,
+        });
+        let initialize = Request::build("initialize").params(params).id(1).finish();
+        service
+            .ready()
+            .await
+            .unwrap()
+            .call(initialize)
+            .await
+            .unwrap();
+        let initialized = Request::build("initialized").params(json!({})).finish();
+        service
+            .ready()
+            .await
+            .unwrap()
+            .call(initialized)
+            .await
+            .unwrap();
+        service
+            .inner()
+            .did_open(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri,
+                    language_id: "markdown".to_string(),
+                    version: 1,
+                    text: text.to_string(),
+                },
+            })
+            .await;
+        Self {
+            service,
+            client: Client {
+                inbox,
+                replies,
+                pending: VecDeque::new(),
+            },
+            version: 1,
+            text: text.to_string(),
+            noise: None,
+        }
+    }
+
+    fn server(&self) -> &TerraphimLspServer {
+        self.service.inner()
+    }
+
+    /// Edit the document as the client does after applying an edit.
+    async fn change(&mut self, text: String) {
+        self.version += 1;
+        self.text = text;
+        self.server()
+            .did_change(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: uri(),
+                    version: self.version,
+                },
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: self.text.clone(),
+                }],
+            })
+            .await;
+    }
+
+    /// Save, answering the server's `workspace/applyEdit` the way a client
+    /// does: the edit is applied, `didChange` follows, then the reply. The
+    /// edit's versioned text edits, if the server sent one.
+    async fn save_applying(&mut self) -> Option<(Option<i32>, Vec<TextEdit>)> {
+        self.save_applying_in(true).await
+    }
+
+    /// [`Self::save_applying`], with the client's `didChange` sent before the
+    /// reply or (`change_first` false) after it: both orders are legal.
+    async fn save_applying_in(
+        &mut self,
+        change_first: bool,
+    ) -> Option<(Option<i32>, Vec<TextEdit>)> {
+        let Self {
+            service,
+            client,
+            version,
+            text,
+            noise,
+        } = self;
+        let server = service.inner();
+        let save = server.did_save(DidSaveTextDocumentParams {
+            text_document: TextDocumentIdentifier { uri: uri() },
+            text: None,
+        });
+        let respond = async {
+            let request = tokio::time::timeout(
+                Duration::from_millis(1500),
+                client.next("workspace/applyEdit"),
+            )
+            .await
+            .ok()?;
+            let params: ApplyWorkspaceEditParams =
+                serde_json::from_value(request.params().cloned().unwrap()).unwrap();
+            let sent = versioned_edits(&params.edit);
+            *text = apply_edits_lsp(text, &sent.1);
+            *version += 1;
+            let change = DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: uri(),
+                    version: *version,
+                },
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: text.clone(),
+                }],
+            };
+            if change_first {
+                server.did_change(change).await;
+                client.reply(&request, json!({"applied": true})).await;
+            } else {
+                client.reply(&request, json!({"applied": true})).await;
+                if let Some(other) = noise.as_ref() {
+                    server
+                        .did_change(DidChangeTextDocumentParams {
+                            text_document: VersionedTextDocumentIdentifier {
+                                uri: other.clone(),
+                                version: 2,
+                            },
+                            content_changes: vec![TextDocumentContentChangeEvent {
+                                range: None,
+                                range_length: None,
+                                text: "Unrelated edit.".to_string(),
+                            }],
+                        })
+                        .await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                server.did_change(change).await;
+            }
+            Some(sent)
+        };
+        let (_, sent) = tokio::join!(save, respond);
+        sent
+    }
+
+    async fn execute(
+        &mut self,
+        command: &str,
+        arguments: Vec<Value>,
+    ) -> tower_lsp::jsonrpc::Result<Option<Value>> {
+        self.server()
+            .execute_command(ExecuteCommandParams {
+                command: command.to_string(),
+                arguments,
+                work_done_progress_params: Default::default(),
+            })
+            .await
+    }
+}
+
+fn versioned_edits(edit: &WorkspaceEdit) -> (Option<i32>, Vec<TextEdit>) {
+    match edit.document_changes.as_ref().expect("documentChanges") {
+        DocumentChanges::Edits(edits) => {
+            let [one] = edits.as_slice() else {
+                panic!("one document edit")
+            };
+            (
+                one.text_document.version,
+                one.edits
+                    .iter()
+                    .map(|e| match e {
+                        OneOf::Left(edit) => edit.clone(),
+                        OneOf::Right(annotated) => annotated.text_edit.clone(),
+                    })
+                    .collect(),
+            )
+        }
+        other => panic!("expected document edits, got {other:?}"),
+    }
+}
+
+fn apply_edits_lsp(text: &str, edits: &[TextEdit]) -> String {
+    use terraphim_lsp::core::{LineIndex, LinePosition};
+    let index = LineIndex::new(text);
+    let byte = |p: Position| {
+        index.byte_offset(LinePosition {
+            line: p.line,
+            character: p.character,
+        })
+    };
+    let mut out = String::new();
+    let mut copied = 0;
+    for edit in edits {
+        let (start, end) = (byte(edit.range.start), byte(edit.range.end));
+        out.push_str(&text[copied..start]);
+        out.push_str(&edit.new_text);
+        copied = end;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+// --------------------------------------------------------------- folding --
+
+async fn fold(harness: &Harness, uri: Url) -> Option<Vec<FoldingRange>> {
+    harness
+        .server()
+        .folding_range(FoldingRangeParams {
+            text_document: TextDocumentIdentifier { uri },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn folding_is_advertised() {
+    let thesaurus: Thesaurus = serde_json::from_str(THESAURUS_JSON).unwrap();
+    let (service, _socket) =
+        LspService::new(move |client| TerraphimLspServer::new(client, thesaurus.clone()));
+    let response = service
+        .inner()
+        .initialize(InitializeParams::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        response.capabilities.folding_range_provider,
+        Some(FoldingRangeProviderCapability::Simple(true))
+    );
+}
+
+#[tokio::test]
+async fn the_block_folds_as_one_region() {
+    let text = ghosted(BODY);
+    let harness = Harness::start(ZED, json!({}), uri(), &text).await;
+    let ranges = fold(&harness, uri()).await.expect("a fold");
+    // Body is two lines, a blank line, then fence, JSON, fence.
+    let block_lines = text.lines().count() as u32;
+    let [range] = ranges.as_slice() else {
+        panic!("one range, got {ranges:?}")
+    };
+    assert_eq!(range.kind, Some(FoldingRangeKind::Region));
+    assert_eq!(range.start_line, 3);
+    assert_eq!(range.end_line, block_lines - 1);
+    assert!(text.lines().nth(3).unwrap().starts_with("```terraphim"));
+    assert_eq!(text.lines().nth(range.end_line as usize), Some("```"));
+}
+
+#[tokio::test]
+async fn nothing_folds_without_a_block_or_for_an_unopened_document() {
+    let harness = Harness::start(ZED, json!({}), uri(), BODY).await;
+    assert_eq!(fold(&harness, uri()).await, None);
+    assert_eq!(
+        fold(&harness, Url::parse("file:///tmp/other.md").unwrap()).await,
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_fold_follows_edits() {
+    let mut harness = Harness::start(ZED, json!({}), uri(), &ghosted(BODY)).await;
+    let first = fold(&harness, uri()).await.unwrap()[0].start_line;
+    harness
+        .change(format!("New first line\n{}", harness.text))
+        .await;
+    let second = fold(&harness, uri()).await.unwrap()[0].start_line;
+    assert_eq!(second, first + 1);
+}
+
+// ------------------------------------------------------------ save: anchor --
+
+#[tokio::test]
+async fn saving_reanchors_the_block_with_one_versioned_edit() {
+    let text = stale();
+    assert_eq!(ghost_start(&text), 11, "the stored offset is stale");
+    let mut harness = Harness::start(ZED, json!({}), uri(), &text).await;
+    let (version, edits) = harness.save_applying().await.expect("an edit on save");
+    assert_eq!(version, Some(1), "rejected by the client if stale");
+    let [edit] = edits.as_slice() else {
+        panic!("one edit, got {edits:?}")
+    };
+    // Only the block: the edit starts after the body.
+    let body_lines = parse_block(&text).body.lines().count() as u32;
+    assert!(edit.range.start.line >= body_lines - 1, "{edit:?}");
+    assert_eq!(ghost_start(&harness.text), 20);
+    assert_eq!(
+        parse_block(&harness.text).body,
+        parse_block(&text).body,
+        "the body is untouched"
+    );
+}
+
+#[tokio::test]
+async fn saving_again_changes_nothing() {
+    let mut harness = Harness::start(ZED, json!({}), uri(), &stale()).await;
+    harness.save_applying().await.expect("the first save edits");
+    let again = harness.save_applying().await;
+    assert!(again.is_none(), "idempotent: {again:?}");
+    let messages = harness.client.quiet().await;
+    assert!(
+        messages.iter().all(|m| m.method() != "workspace/applyEdit"),
+        "no loop"
+    );
+}
+
+#[tokio::test]
+async fn a_current_block_is_not_rewritten() {
+    let mut harness = Harness::start(ZED, json!({}), uri(), &ghosted(BODY)).await;
+    assert!(harness.save_applying().await.is_none());
+}
+
+#[tokio::test]
+async fn the_setting_turns_reanchoring_off() {
+    let mut harness = Harness::start(ZED, json!({"reanchorOnSave": false}), uri(), &stale()).await;
+    assert!(harness.save_applying().await.is_none());
+    // Nested under `terraphim`, as Zed passes settings.
+    let mut nested = Harness::start(
+        ZED,
+        json!({"terraphim": {"reanchorOnSave": false}}),
+        uri(),
+        &stale(),
+    )
+    .await;
+    assert!(nested.save_applying().await.is_none());
+}
+
+#[tokio::test]
+async fn a_client_that_cannot_apply_edits_is_left_alone() {
+    let caps = Caps {
+        apply_edit: false,
+        ..ZED
+    };
+    let mut harness = Harness::start(caps, json!({}), uri(), &stale()).await;
+    assert!(harness.save_applying().await.is_none());
+}
+
+#[tokio::test]
+async fn a_lost_anchor_leaves_the_block_alone_and_says_so() {
+    let lost = "Totally different.\n\n```terraphim-alternatives\n{\"version\": 1, \"spans\": [], \"ghosts\": [{\"id\": \"g1\", \"anchor\": {\"start\": 0, \"end\": 4, \"text\": \"gone\"}}]}\n```\n";
+    let mut harness = Harness::start(ZED, json!({}), uri(), lost).await;
+    assert!(harness.save_applying().await.is_none());
+    let messages = harness.client.quiet().await;
+    let logged = messages
+        .iter()
+        .find(|m| m.method() == "window/logMessage")
+        .expect("a log message");
+    assert!(
+        logged.params().unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .contains("no longer match the body")
+    );
+}
+
+#[tokio::test]
+async fn a_malformed_block_is_left_alone() {
+    let malformed = format!("{BODY}\n\n```terraphim-alternatives\n{{ nope\n```\n");
+    let mut harness = Harness::start(ZED, json!({}), uri(), &malformed).await;
+    assert!(harness.save_applying().await.is_none());
+}
+
+#[tokio::test]
+async fn a_client_that_rejects_the_edit_changes_nothing() {
+    let mut harness = Harness::start(ZED, json!({}), uri(), &stale()).await;
+    let (server, client) = (harness.service.inner(), &mut harness.client);
+    let save = server.did_save(DidSaveTextDocumentParams {
+        text_document: TextDocumentIdentifier { uri: uri() },
+        text: None,
+    });
+    let respond = client.answer(
+        "workspace/applyEdit",
+        json!({"applied": false, "failureReason": "stale"}),
+    );
+    tokio::join!(save, respond);
+    assert_eq!(ghost_start(&harness.text), 11);
+}
+
+#[tokio::test]
+async fn lab_marks_survive_the_block_edit_of_a_save() {
+    for change_first in [true, false] {
+        lab_marks_survive(change_first).await;
+    }
+}
+
+async fn lab_marks_survive(change_first: bool) {
+    // The Lab marks computed on save must survive the block edit's change.
+    let text = format!(
+        "{LAB_DOC}\n\n```terraphim-alternatives\n{{\"version\": 1, \"spans\": [], \"ghosts\": [{{\"id\": \"g1\", \"anchor\": {{\"start\": 0, \"end\": 5, \"text\": \"We re\"}}}}]}}\n```\n"
+    );
+    let mut harness = Harness::start(
+        Caps { pull: true, ..ZED },
+        json!({"lab": {"actions": ["off_tone"]}}),
+        uri(),
+        &text,
+    )
+    .await;
+    harness.client.quiet().await;
+    harness.client.pending.clear();
+    let sent = harness.save_applying_in(change_first).await;
+    assert!(sent.is_some(), "the stale ghost is re-anchored");
+    let report = harness
+        .server()
+        .diagnostic(DocumentDiagnosticParams {
+            text_document: TextDocumentIdentifier { uri: uri() },
+            identifier: None,
+            previous_result_id: None,
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .await
+        .unwrap();
+    let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) = report
+    else {
+        panic!("a full report")
+    };
+    assert!(
+        full.full_document_diagnostic_report
+            .items
+            .iter()
+            .any(|d| d.code == Some(NumberOrString::String("lab-off-tone".to_string()))),
+        "the Lab marks survived the block edit (change first: {change_first})"
+    );
+}
+
+// ---------------------------------------------------------------- export --
+
+fn export_args(version: Option<i32>) -> Vec<Value> {
+    vec![json!({"uri": uri(), "version": version})]
+}
+
+/// A document with a ghost and overflow.
+fn exportable() -> String {
+    let json = r#"{"version": 1, "spans": [], "ghosts": [{"id": "g1", "anchor": {"start": 11, "end": 21, "text": "Drop this."}}], "overflow": "private notes"}"#;
+    format!("Keep this. Drop this.\n\n```terraphim-alternatives\n{json}\n```\n")
+}
+
+#[tokio::test]
+async fn export_is_advertised() {
+    assert!(commands::ALL.contains(&commands::EXPORT));
+}
+
+#[tokio::test]
+async fn export_writes_the_clean_file_beside_the_document() {
+    let mut harness = Harness::start(ZED, json!({}), uri(), &exportable()).await;
+    let (server, client) = (harness.service.inner(), &mut harness.client);
+    let run = server.execute_command(ExecuteCommandParams {
+        command: commands::EXPORT.to_string(),
+        arguments: export_args(Some(1)),
+        work_done_progress_params: Default::default(),
+    });
+    let respond = async {
+        let params = client
+            .answer("workspace/applyEdit", json!({"applied": true}))
+            .await;
+        let shown = client
+            .answer("window/showDocument", json!({"success": true}))
+            .await;
+        (params, shown)
+    };
+    let (result, (params, shown)) = tokio::join!(run, respond);
+    let result = result.unwrap().unwrap();
+    assert_eq!(result["markdown"], json!("Keep this."));
+    assert_eq!(result["uri"], json!("file:///tmp/notes.clean.md"));
+    assert_eq!(result["written"], json!(true));
+    let edit: ApplyWorkspaceEditParams = serde_json::from_value(params).unwrap();
+    let DocumentChanges::Operations(operations) = edit.edit.document_changes.unwrap() else {
+        panic!("operations")
+    };
+    let [
+        DocumentChangeOperation::Op(ResourceOp::Create(create)),
+        DocumentChangeOperation::Edit(text),
+    ] = operations.as_slice()
+    else {
+        panic!("create then edit, got {operations:?}")
+    };
+    assert_eq!(create.uri.as_str(), "file:///tmp/notes.clean.md");
+    assert_eq!(
+        create.options.as_ref().and_then(|o| o.overwrite),
+        Some(true)
+    );
+    assert_eq!(text.text_document.uri, create.uri);
+    let OneOf::Left(insert) = &text.edits[0] else {
+        panic!("plain edit")
+    };
+    assert_eq!(insert.new_text, "Keep this.");
+    assert_eq!(insert.range, Range::default());
+    assert_eq!(shown["uri"], json!("file:///tmp/notes.clean.md"));
+    assert_eq!(shown["takeFocus"], json!(true));
+}
+
+#[tokio::test]
+async fn export_without_file_creation_returns_the_text_only() {
+    for caps in [
+        Caps {
+            create_file: false,
+            ..ZED
+        },
+        Caps {
+            apply_edit: false,
+            ..ZED
+        },
+    ] {
+        let mut harness = Harness::start(caps, json!({}), uri(), &exportable()).await;
+        let result = harness
+            .execute(commands::EXPORT, export_args(None))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result["markdown"], json!("Keep this."));
+        assert_eq!(result["written"], json!(false));
+        let messages = harness.client.quiet().await;
+        assert!(messages.iter().all(|m| m.method() != "workspace/applyEdit"));
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_export_edit_reports_not_written() {
+    let mut harness = Harness::start(ZED, json!({}), uri(), &exportable()).await;
+    let (server, client) = (harness.service.inner(), &mut harness.client);
+    let run = server.execute_command(ExecuteCommandParams {
+        command: commands::EXPORT.to_string(),
+        arguments: export_args(None),
+        work_done_progress_params: Default::default(),
+    });
+    let respond = client.answer("workspace/applyEdit", json!({"applied": false}));
+    let (result, _) = tokio::join!(run, respond);
+    assert_eq!(result.unwrap().unwrap()["written"], json!(false));
+    let messages = harness.client.quiet().await;
+    assert!(messages.iter().all(|m| m.method() != "window/showDocument"));
+}
+
+#[tokio::test]
+async fn export_of_a_non_file_document_returns_the_text_only() {
+    let untitled = Url::parse("untitled:Untitled-1").unwrap();
+    let mut harness = Harness::start(ZED, json!({}), untitled.clone(), &exportable()).await;
+    let result = harness
+        .execute(commands::EXPORT, vec![json!({"uri": untitled})])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result["markdown"], json!("Keep this."));
+    assert_eq!(result["uri"], Value::Null);
+    assert_eq!(result["written"], json!(false));
+}
+
+#[tokio::test]
+async fn export_refuses_malformed_blocks_and_stale_versions() {
+    let malformed = format!("{BODY}\n\n```terraphim-alternatives\n{{ nope\n```\n");
+    let mut harness = Harness::start(ZED, json!({}), uri(), &malformed).await;
+    let error = harness
+        .execute(commands::EXPORT, export_args(None))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidParams);
+
+    let mut harness = Harness::start(ZED, json!({}), uri(), &exportable()).await;
+    let error = harness
+        .execute(commands::EXPORT, export_args(Some(7)))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::ContentModified);
+}
+
+#[tokio::test]
+async fn export_cuts_a_ghost_whose_offsets_went_stale() {
+    let mut harness = Harness::start(
+        Caps {
+            create_file: false,
+            ..ZED
+        },
+        json!({}),
+        uri(),
+        &stale(),
+    )
+    .await;
+    let result = harness
+        .execute(commands::EXPORT, export_args(None))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        result["markdown"],
+        json!("Preface. Alpha beta delta.\nSecond line here.")
+    );
+}
+
+#[tokio::test]
+async fn saving_needs_documentchanges_so_the_edit_is_versioned() {
+    let caps = Caps {
+        document_changes: false,
+        ..ZED
+    };
+    let mut harness = Harness::start(caps, json!({}), uri(), &stale()).await;
+    assert!(harness.save_applying().await.is_none());
+    let messages = harness.client.quiet().await;
+    assert!(messages.iter().all(|m| m.method() != "workspace/applyEdit"));
+}
+
+#[tokio::test]
+async fn export_needs_documentchanges_for_the_create_operation() {
+    let caps = Caps {
+        document_changes: false,
+        ..ZED
+    };
+    let mut harness = Harness::start(caps, json!({}), uri(), &exportable()).await;
+    let result = harness
+        .execute(commands::EXPORT, export_args(None))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result["markdown"], json!("Keep this."));
+    assert_eq!(result["written"], json!(false));
+    let messages = harness.client.quiet().await;
+    assert!(messages.iter().all(|m| m.method() != "workspace/applyEdit"));
+}
+
+#[tokio::test]
+async fn a_change_to_another_document_does_not_end_the_wait() {
+    // The Lab refresh must wait for the saved document's own change, not
+    // for the unrelated document's.
+    let text = format!(
+        "{LAB_DOC}\n\n```terraphim-alternatives\n{{\"version\": 1, \"spans\": [], \"ghosts\": [{{\"id\": \"g1\", \"anchor\": {{\"start\": 0, \"end\": 5, \"text\": \"We re\"}}}}]}}\n```\n"
+    );
+    let mut harness = Harness::start(
+        Caps { pull: true, ..ZED },
+        json!({"lab": {"actions": ["off_tone"]}}),
+        uri(),
+        &text,
+    )
+    .await;
+    let other = Url::parse("file:///tmp/other.md").unwrap();
+    harness
+        .server()
+        .did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: other.clone(),
+                language_id: "markdown".to_string(),
+                version: 1,
+                text: "Other.".to_string(),
+            },
+        })
+        .await;
+    harness.noise = Some(other);
+    harness.client.quiet().await;
+    harness.client.pending.clear();
+    assert!(harness.save_applying_in(false).await.is_some());
+    let report = harness
+        .server()
+        .diagnostic(DocumentDiagnosticParams {
+            text_document: TextDocumentIdentifier { uri: uri() },
+            identifier: None,
+            previous_result_id: None,
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .await
+        .unwrap();
+    let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full)) = report
+    else {
+        panic!("a full report")
+    };
+    assert!(
+        full.full_document_diagnostic_report
+            .items
+            .iter()
+            .any(|d| d.code == Some(NumberOrString::String("lab-off-tone".to_string()))),
+        "the Lab marks survived"
+    );
+}
