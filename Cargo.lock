@@ -8348,7 +8348,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_lsp_core"
-version = "1.22.0"
+version = "1.23.0"
 dependencies = [
  "criterion",
  "serde",
