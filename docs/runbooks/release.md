@@ -39,6 +39,11 @@ cargo check -p terraphim_service --features openrouter
 cargo publish -p terraphim_service --registry terraphim --allow-dirty
 ```
 
+The registry token must carry the `Bearer ` prefix
+(`export CARGO_REGISTRIES_TERRAPHIM_TOKEN="Bearer $GITEA_TOKEN"`). For a crate
+in this workspace, `scripts/publish-to-terraphim-registry.sh <crate>
+[--dry-run]` does that from `$GITEA_TOKEN` without printing it.
+
 Bump `terraphim_service = { version = "X.Y.Z", registry = "terraphim" }` in:
 - `terraphim-ai` (`terraphim_server`, `terraphim_rlm`, `terraphim_github_runner*`, `terraphim_ai_nodejs`)
 - `terraphim-clients` (via polyrepo publish)

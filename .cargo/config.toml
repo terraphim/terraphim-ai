@@ -71,6 +71,8 @@ protocol = "sparse"
 # env var, which MUST include the "Bearer " prefix:
 #   export CARGO_REGISTRIES_TERRAPHIM_TOKEN="Bearer $GITEA_TOKEN"
 # Publish with: cargo publish --registry terraphim
+# (scripts/publish-to-terraphim-registry.sh <crate> [--dry-run] adds the
+# prefix to $GITEA_TOKEN for you).
 [registry]
 global-credential-providers = ["cargo:token"]
 
