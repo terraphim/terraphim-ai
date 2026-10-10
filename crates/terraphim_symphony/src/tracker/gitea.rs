@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
@@ -30,8 +31,9 @@ const ROBOT_READY_BACKOFF_MAX_MS: u64 = 300_000;
 /// Keeping the full item (rather than only the PageRank score) lets the tracker
 /// rebuild the candidate set the Robot API last reported as ready. `index` is
 /// the repository issue number, which is what the human identifier is built
-/// from; `id` is Gitea's internal issue ID and only matches by `id` in
-/// [`GiteaTracker::merge_pagerank_scores`].
+/// from; `id` is Gitea's internal issue ID and is the key the ready response
+/// and the issue list share, so it is also what
+/// [`GiteaTracker::apply_ready_allow_list`] matches on.
 #[derive(Debug, Clone, PartialEq)]
 struct CachedReadyIssue {
     /// Gitea internal issue ID.
@@ -362,14 +364,16 @@ impl GiteaTracker {
         Ok(blockers)
     }
 
-    /// Fetch PageRank scores from the Gitea Robot `/ready` endpoint.
+    /// Fetch the fail-closed ready set from the Gitea Robot `/ready` endpoint.
     ///
     /// Gitea answers 503 while `READY_FAIL_CLOSED` is on and a lookup fails
     /// (terraphim/gitea#128). That is treated as a transient server condition:
-    /// the request is retried after a backoff and the previous PageRank view is
-    /// returned, so the caller never sees a 503 as "no work". Errors that mean
-    /// the endpoint itself is unusable (4xx, unparseable body, transport
-    /// failure) are reported to the caller so it can degrade with a log.
+    /// the typed "retry later" error is returned and the request is retried
+    /// after a backoff, so the caller never reads a 503 as "no work". A success
+    /// refreshes the retained ready set, which both scores the candidates and
+    /// decides which of them may be dispatched. Errors that mean the endpoint
+    /// itself is unusable (4xx, unparseable body, transport failure) are
+    /// reported to the caller so it can degrade with a log.
     async fn fetch_ready_issues(&self) -> Result<RobotReadyResponse> {
         let url = format!(
             "{}/api/v1/robot/ready?owner={}&repo={}",
@@ -416,17 +420,22 @@ impl GiteaTracker {
         let status = resp.status();
 
         if status == StatusCode::SERVICE_UNAVAILABLE {
-            let retry_after_header = resp
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse::<u64>().ok());
+            let retry_after_header = retry_after_secs(&resp);
             let text = resp.text().await.unwrap_or_default();
 
+            // The classification is pure: the delay comes from the Retry-After
+            // header when Gitea sends one and from the exponential backoff
+            // otherwise, and no body can turn a fail-closed answer into a
+            // usable one.
+            let RobotReadyOutcome::FailClosed { retry_after_ms } = classify_robot_ready_response(
+                status.as_u16(),
+                retry_after_header,
+                consecutive_failures,
+                &text,
+            ) else {
+                unreachable!("a 503 is always classified as fail closed");
+            };
             let failures = consecutive_failures.saturating_add(1);
-            let delay_ms = retry_after_header
-                .map(|secs| secs.saturating_mul(1_000))
-                .unwrap_or_else(|| robot_ready_backoff_ms(failures));
 
             {
                 let mut backoff = self
@@ -434,13 +443,13 @@ impl GiteaTracker {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 backoff.consecutive_failures = failures;
-                backoff.retry_after = Some(Instant::now() + Duration::from_millis(delay_ms));
+                backoff.retry_after = Some(Instant::now() + Duration::from_millis(retry_after_ms));
             }
 
             warn!(
                 status = %status,
                 consecutive_failures = failures,
-                retry_in_ms = delay_ms,
+                retry_in_ms = retry_after_ms,
                 body = %text.trim(),
                 "Robot API /ready answered 503 (fail closed); treating as retry later and keeping previous state"
             );
@@ -449,14 +458,19 @@ impl GiteaTracker {
             // the retained ready view or skip the tick. Masking the condition
             // as `Ok` here would let a caller merge it into the unfiltered
             // issue list, which is exactly what fail-closed must prevent.
-            return Err(robot_ready_fail_closed_error(delay_ms));
+            return Err(robot_ready_fail_closed_error(retry_after_ms));
         }
 
         if !status.is_success() {
             let text = resp.text().await.unwrap_or_default();
+            let RobotReadyOutcome::Unusable { status: code } =
+                classify_robot_ready_response(status.as_u16(), None, consecutive_failures, &text)
+            else {
+                unreachable!("a non-2xx, non-503 status is always unusable");
+            };
             return Err(SymphonyError::Tracker {
                 kind: "gitea-robot".into(),
-                message: format!("Robot API /ready HTTP {status}: {text}"),
+                message: format!("Robot API /ready HTTP {code}: {text}"),
             });
         }
 
@@ -482,17 +496,7 @@ impl GiteaTracker {
                 .robot_ready_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            cache.issues = ready
-                .ready_issues
-                .iter()
-                .map(|ri| CachedReadyIssue {
-                    id: ri.id,
-                    index: ri.index,
-                    title: ri.title.clone(),
-                    priority: ri.priority,
-                    page_rank: ri.page_rank,
-                })
-                .collect();
+            cache.issues = cached_ready_issues(&ready);
             cache.populated = true;
         }
 
@@ -565,31 +569,48 @@ impl GiteaTracker {
         issues
     }
 
-    /// Merge PageRank scores from the Robot API into already-fetched issues.
+    /// Keep only issues the Robot API reported as ready, and carry its scores.
     ///
-    /// Matches by Gitea internal ID. Issues not found in the Robot response
-    /// keep `pagerank_score = None`.
-    fn merge_pagerank_scores(issues: &mut [Issue], ready: &RobotReadyResponse) {
-        use std::collections::HashMap;
+    /// A successful `/robot/ready` response is the fail-closed readiness
+    /// authority, not just PageRank metadata (terraphim/gitea#128). It excludes
+    /// claimed work, decision and gate threads, blocked work and deferred work,
+    /// so an active issue absent from `ready.ready_issues` must not be
+    /// dispatched: the server deliberately withheld it. Matching is by Gitea
+    /// internal issue ID, which the ready response and the issue list share.
+    /// Issues without a matching score keep `pagerank_score = None`.
+    fn apply_ready_allow_list(
+        issues: &mut Vec<Issue>,
+        ready: &RobotReadyResponse,
+    ) -> ReadyAllowList {
         let scores: HashMap<String, f64> = ready
             .ready_issues
             .iter()
             .map(|ri| (ri.id.to_string(), ri.page_rank))
             .collect();
 
-        let mut merged = 0usize;
+        let listed = issues.len();
+        issues.retain(|issue| scores.contains_key(issue.id.as_str()));
+        let withheld = listed - issues.len();
         for issue in issues.iter_mut() {
-            if let Some(&score) = scores.get(&issue.id) {
+            if let Some(&score) = scores.get(issue.id.as_str()) {
                 issue.pagerank_score = Some(score);
-                merged += 1;
             }
         }
+
+        let outcome = ReadyAllowList {
+            listed,
+            listed_ready: issues.len(),
+            withheld,
+            ready_count: ready.ready_issues.len(),
+        };
         debug!(
-            total = issues.len(),
-            merged,
-            robot_count = ready.ready_issues.len(),
-            "merged PageRank scores from Robot API"
+            listed = outcome.listed,
+            listed_ready = outcome.listed_ready,
+            withheld = outcome.withheld,
+            robot_count = outcome.ready_count,
+            "applied the Robot API ready set as the dispatch allow-list"
         );
+        outcome
     }
 
     /// Fetch open issues from the Gitea REST issue list, with dependencies.
@@ -689,6 +710,102 @@ fn is_robot_ready_fail_closed(error: &SymphonyError) -> bool {
     )
 }
 
+/// How a `/robot/ready` response should be handled.
+///
+/// Classified from the already-decoded status, `Retry-After` header and body so
+/// the decision itself is a pure function; [`GiteaTracker::fetch_ready_issues`]
+/// only performs the I/O around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RobotReadyOutcome {
+    /// A usable answer: the caller may read the ready set. A `Retry-After`
+    /// header on a success is ignored.
+    Use,
+    /// Gitea is failing closed. The previous ready view stays authoritative and
+    /// the endpoint is retried after `retry_after_ms`.
+    FailClosed { retry_after_ms: u64 },
+    /// The endpoint itself is unusable (a non-503 error status). The caller may
+    /// degrade to the ordinary issue list with a log.
+    Unusable { status: u16 },
+}
+
+/// The `Retry-After` delay a 503 asks for, in milliseconds.
+///
+/// Gitea sends whole seconds; a missing or non-numeric value falls back to the
+/// computed exponential backoff for the failure count.
+fn robot_ready_retry_after_ms(retry_after_secs: Option<u64>, consecutive_failures: u32) -> u64 {
+    match retry_after_secs {
+        Some(secs) => secs.saturating_mul(1_000),
+        None => robot_ready_backoff_ms(consecutive_failures),
+    }
+}
+
+/// Read `Retry-After` from a response as whole seconds.
+///
+/// Returns `None` when the header is absent, not UTF-8 or not an integer, which
+/// makes the caller fall back to the exponential backoff.
+fn retry_after_secs(resp: &reqwest::Response) -> Option<u64> {
+    resp.headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+}
+
+/// Classify a decoded `/robot/ready` response.
+///
+/// `Retry-After` takes precedence over the computed backoff. The body is
+/// accepted so a caller can classify before it has spent the body on logging;
+/// the verdict depends only on the status, so a fail-closed response is never
+/// treated as usable whatever it carries.
+fn classify_robot_ready_response(
+    status: u16,
+    retry_after_secs: Option<u64>,
+    consecutive_failures: u32,
+    _body: &str,
+) -> RobotReadyOutcome {
+    if status == StatusCode::SERVICE_UNAVAILABLE.as_u16() {
+        let failures = consecutive_failures.saturating_add(1);
+        return RobotReadyOutcome::FailClosed {
+            retry_after_ms: robot_ready_retry_after_ms(retry_after_secs, failures),
+        };
+    }
+    if (200..300).contains(&status) {
+        RobotReadyOutcome::Use
+    } else {
+        RobotReadyOutcome::Unusable { status }
+    }
+}
+
+/// Outcome of applying the ready set as the dispatch allow-list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadyAllowList {
+    /// Issues the ordinary list offered before filtering.
+    listed: usize,
+    /// Issues retained because the Robot API reported them ready.
+    listed_ready: usize,
+    /// Issues withheld by the Robot API and therefore dropped.
+    withheld: usize,
+    /// Entries the ready response carried (some may not appear in the list).
+    ready_count: usize,
+}
+
+/// Project a ready response into the retained cache entries.
+///
+/// Pure: the caller owns the lock and the assignment, so the mapping can be
+/// tested against constructed inputs.
+fn cached_ready_issues(ready: &RobotReadyResponse) -> Vec<CachedReadyIssue> {
+    ready
+        .ready_issues
+        .iter()
+        .map(|ri| CachedReadyIssue {
+            id: ri.id,
+            index: ri.index,
+            title: ri.title.clone(),
+            priority: ri.priority,
+            page_rank: ri.page_rank,
+        })
+        .collect()
+}
+
 /// Build the "retry later" error for a fail-closed `/robot/ready` with no
 /// cached ready view to serve.
 fn robot_ready_fail_closed_error(retry_in_ms: u64) -> SymphonyError {
@@ -725,8 +842,13 @@ impl IssueTracker for GiteaTracker {
         match self.fetch_ready_issues().await {
             Ok(ready) => {
                 let mut issues = self.fetch_open_issues_from_api().await?;
-                Self::merge_pagerank_scores(&mut issues, &ready);
-                debug!(count = issues.len(), "fetched issues from Gitea");
+                // The ready set is the authority on what may be dispatched.
+                let outcome = Self::apply_ready_allow_list(&mut issues, &ready);
+                debug!(
+                    count = issues.len(),
+                    withheld = outcome.withheld,
+                    "fetched issues from Gitea"
+                );
                 Ok(issues)
             }
             Err(e) if is_robot_ready_fail_closed(&e) => {
@@ -869,229 +991,28 @@ impl IssueTracker for GiteaTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
 
-    /// A scripted response for the local test listener.
-    #[derive(Debug, Clone)]
-    struct ScriptedResponse {
-        status_code: u16,
-        body: String,
-        /// Optional `Retry-After` header value in seconds.
-        retry_after_secs: Option<u64>,
-    }
-
-    impl ScriptedResponse {
-        fn json(status_code: u16, body: &str) -> Self {
-            Self {
-                status_code,
-                body: body.to_string(),
-                retry_after_secs: None,
-            }
-        }
-
-        fn service_unavailable(body: &str) -> Self {
-            Self::json(503, body)
-        }
-
-        fn with_retry_after(mut self, secs: u64) -> Self {
-            self.retry_after_secs = Some(secs);
-            self
-        }
-    }
-
-    /// A real local HTTP listener that answers each request in turn.
-    ///
-    /// The final script entry is repeated for any further requests. Requests
-    /// are recorded so tests can assert how many times the client called out
-    /// (backoff behaviour) and which paths it used.
-    struct TestHttpServer {
-        base_url: String,
-        requests: Arc<Mutex<Vec<String>>>,
-        hits: Arc<AtomicUsize>,
-    }
-
-    impl TestHttpServer {
-        /// Start a listener that serves `script` in order on 127.0.0.1.
-        async fn start(script: Vec<ScriptedResponse>) -> Self {
-            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-            let addr = listener.local_addr().expect("local addr");
-            let requests = Arc::new(Mutex::new(Vec::new()));
-            let hits = Arc::new(AtomicUsize::new(0));
-
-            let requests_task = Arc::clone(&requests);
-            let hits_task = Arc::clone(&hits);
-            tokio::spawn(async move {
-                loop {
-                    let Ok((mut stream, _)) = listener.accept().await else {
-                        break;
-                    };
-                    let requests = Arc::clone(&requests_task);
-                    let hits = Arc::clone(&hits_task);
-                    let script = script.clone();
-                    tokio::spawn(async move {
-                        let mut buf = vec![0u8; 8192];
-                        let read = stream.read(&mut buf).await.unwrap_or(0);
-                        if read == 0 {
-                            return;
-                        }
-                        let request_line = String::from_utf8_lossy(&buf[..read])
-                            .lines()
-                            .next()
-                            .unwrap_or_default()
-                            .to_string();
-                        let index = hits.fetch_add(1, Ordering::SeqCst);
-                        requests.lock().unwrap().push(request_line);
-
-                        let response = script
-                            .get(index)
-                            .or_else(|| script.last())
-                            .expect("script must not be empty");
-
-                        let mut head = format!(
-                            "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
-                            response.status_code,
-                            reason_phrase(response.status_code),
-                            response.body.len()
-                        );
-                        if let Some(secs) = response.retry_after_secs {
-                            head.push_str(&format!("Retry-After: {secs}\r\n"));
-                        }
-                        head.push_str("\r\n");
-
-                        let _ = stream.write_all(head.as_bytes()).await;
-                        let _ = stream.write_all(response.body.as_bytes()).await;
-                        let _ = stream.flush().await;
-                        let _ = stream.shutdown().await;
-                    });
-                }
-            });
-
-            Self {
-                base_url: format!("http://{addr}"),
-                requests,
-                hits,
-            }
-        }
-
-        fn base_url(&self) -> &str {
-            &self.base_url
-        }
-
-        /// Number of HTTP requests the server has accepted.
-        fn request_count(&self) -> usize {
-            self.hits.load(Ordering::SeqCst)
-        }
-
-        /// Recorded request lines, oldest first.
-        fn request_lines(&self) -> Vec<String> {
-            self.requests.lock().unwrap().clone()
-        }
-    }
-
-    fn reason_phrase(code: u16) -> &'static str {
-        match code {
-            200 => "OK",
-            404 => "Not Found",
-            500 => "Internal Server Error",
-            503 => "Service Unavailable",
-            _ => "Unknown",
-        }
-    }
-
-    /// Build a tracker pointed at a local listener.
-    fn tracker_for(server: &TestHttpServer) -> GiteaTracker {
-        GiteaTracker {
-            client: Client::new(),
-            base_url: server.base_url().to_string(),
-            token: "test-token".into(),
-            owner: "testowner".into(),
-            repo: "testrepo".into(),
-            active_states: vec!["Todo".into(), "In Progress".into()],
-            terminal_states: vec!["Done".into(), "Closed".into()],
-            use_robot_api: true,
-            robot_ready_backoff: Mutex::new(RobotReadyBackoff::default()),
-            robot_ready_cache: Mutex::new(RobotReadyCache::default()),
-        }
-    }
-
-    /// A `/robot/ready` body with two ready issues.
-    fn ready_body() -> String {
-        r#"{
-            "repo_id": 1,
-            "repo_name": "testrepo",
-            "total_count": 2,
-            "ready_issues": [
-                {"id": 42, "index": 7, "title": "Fix something", "page_rank": 2.847,
-                 "priority": 10, "is_blocked": false, "blocker_count": 0},
-                {"id": 99, "index": 3, "title": "Blocked issue", "page_rank": 0.15,
-                 "priority": 5, "is_blocked": true, "blocker_count": 2}
-            ]
-        }"#
-        .to_string()
-    }
-
-    /// Seed the tracker cache the way a successful `/robot/ready` call would.
-    ///
-    /// The listener script cannot vary the response per path, so tests that
-    /// need both a healthy `/robot/ready` and a failing issue list seed the
-    /// cache directly. The values match [`ready_body`].
-    fn seed_ready_cache(tracker: &GiteaTracker) {
-        let mut cache = tracker.robot_ready_cache.lock().unwrap();
-        cache.issues = vec![
-            CachedReadyIssue {
-                id: 42,
-                index: 7,
-                title: "Fix something".into(),
-                priority: 10,
-                page_rank: 2.847,
-            },
-            CachedReadyIssue {
-                id: 99,
-                index: 3,
-                title: "Blocked issue".into(),
-                priority: 5,
-                page_rank: 0.15,
-            },
-        ];
-        cache.populated = true;
-    }
-
-    /// Assert the error is the fail-closed "retry later" signal.
-    fn assert_retry_later(error: &SymphonyError) {
-        match error {
-            SymphonyError::Tracker { kind, .. } => {
-                assert_eq!(kind, GITEA_ROBOT_READY_RETRY_LATER_KIND);
-            }
-            other => panic!("unexpected error: {other:?}"),
-        }
-    }
-
-    /// An empty `/robot/ready` body: a genuine "no ready work" answer.
-    fn empty_ready_body() -> String {
-        r#"{"repo_id":1,"repo_name":"testrepo","total_count":0,"ready_issues":[]}"#.to_string()
-    }
-
-    /// An open-issue list page with a single issue.
-    fn issues_body() -> String {
-        r#"[{"id":42,"number":7,"title":"Fix something","body":"desc","state":"open",
-             "html_url":"http://example/7","created_at":"2025-01-15T10:00:00Z",
-             "updated_at":"2025-01-16T12:00:00Z","labels":[{"name":"priority/P2-medium"}]}]"#
-            .to_string()
-    }
-
-    // --- Existing pure-unit tests ---
+    // All tests in this module are pure: they construct the inputs the client
+    // would have decoded and assert on the returned values. Nothing imitates
+    // Gitea, and no local listener stands in for the API. End-to-end coverage
+    // of the HTTP boundary lives in `tests/gitea_integration_test.rs`, which
+    // runs against a real Gitea when it is pointed at one.
 
     fn make_tracker() -> GiteaTracker {
+        tracker_with(
+            "https://git.example.com",
+            vec!["Todo".into(), "In Progress".into()],
+        )
+    }
+
+    fn tracker_with(base_url: &str, active_states: Vec<String>) -> GiteaTracker {
         GiteaTracker {
             client: Client::new(),
-            base_url: "https://git.example.com".into(),
+            base_url: base_url.into(),
             token: "test-token".into(),
             owner: "testowner".into(),
             repo: "testrepo".into(),
-            active_states: vec!["Todo".into(), "In Progress".into()],
+            active_states,
             terminal_states: vec!["Done".into(), "Closed".into()],
             use_robot_api: true,
             robot_ready_backoff: Mutex::new(RobotReadyBackoff::default()),
@@ -1099,29 +1020,55 @@ mod tests {
         }
     }
 
-    #[test]
-    fn normalise_open_issue() {
-        let tracker = make_tracker();
-        let gi = GiteaIssue {
-            id: 42,
-            number: 7,
-            title: "Fix something".into(),
-            body: Some("Detailed description".into()),
+    fn gitea_issue(id: u64, number: u64, title: &str) -> GiteaIssue {
+        GiteaIssue {
+            id,
+            number,
+            title: title.into(),
+            body: Some("desc".into()),
             state: "open".into(),
-            html_url: Some("https://git.example.com/testowner/testrepo/issues/7".into()),
+            html_url: Some(format!("http://example/{number}")),
             created_at: Some("2025-01-15T10:00:00Z".into()),
             updated_at: Some("2025-01-16T12:00:00Z".into()),
             labels: Some(vec![GiteaLabel {
                 name: "priority/P2-medium".into(),
             }]),
             ref_field: None,
-        };
+        }
+    }
 
-        let issue = tracker.normalise_issue(&gi);
+    fn robot_ready_issue(id: i64, index: i64, page_rank: f64) -> RobotReadyIssue {
+        RobotReadyIssue {
+            id,
+            index,
+            title: format!("Issue {index}"),
+            page_rank,
+            priority: 10,
+            is_blocked: false,
+            blocker_count: 0,
+        }
+    }
+
+    fn ready_response(ready_issues: Vec<RobotReadyIssue>) -> RobotReadyResponse {
+        RobotReadyResponse {
+            repo_id: 1,
+            repo_name: "testrepo".into(),
+            total_count: ready_issues.len() as i32,
+            ready_issues,
+        }
+    }
+
+    // --- Normalisation ---
+
+    #[test]
+    fn normalise_open_issue() {
+        let tracker = make_tracker();
+        let issue = tracker.normalise_issue(&gitea_issue(42, 7, "Fix something"));
+
         assert_eq!(issue.id, "42");
         assert_eq!(issue.identifier, "testowner/testrepo#7");
         assert_eq!(issue.title, "Fix something");
-        assert_eq!(issue.state, "Todo"); // open maps to first active state
+        assert_eq!(issue.state, "Todo"); // open maps to the first active state
         assert_eq!(issue.priority, Some(2));
         assert!(issue.created_at.is_some());
     }
@@ -1129,21 +1076,20 @@ mod tests {
     #[test]
     fn normalise_closed_issue() {
         let tracker = make_tracker();
-        let gi = GiteaIssue {
-            id: 43,
-            number: 8,
-            title: "Done issue".into(),
-            body: None,
-            state: "closed".into(),
-            html_url: None,
-            created_at: None,
-            updated_at: None,
-            labels: None,
-            ref_field: None,
-        };
+        let mut gi = gitea_issue(43, 8, "Done issue");
+        gi.state = "closed".into();
+        gi.labels = None;
 
         let issue = tracker.normalise_issue(&gi);
-        assert_eq!(issue.state, "Done"); // closed maps to first terminal state
+        assert_eq!(issue.state, "Done"); // closed maps to the first terminal state
+    }
+
+    #[test]
+    fn normalise_issue_blocked_by_starts_empty() {
+        let tracker = make_tracker();
+        let issue = tracker.normalise_issue(&gitea_issue(1, 1, "Test"));
+        // blocked_by is initially empty; fetch_dependencies() populates it
+        assert!(issue.blocked_by.is_empty());
     }
 
     #[test]
@@ -1175,6 +1121,8 @@ mod tests {
         assert_eq!(tracker.extract_priority(&["bug".into()]), None);
     }
 
+    // --- URL shapes ---
+
     #[test]
     fn issues_url_format() {
         let tracker = make_tracker();
@@ -1182,26 +1130,6 @@ mod tests {
             tracker.issues_url(),
             "https://git.example.com/api/v1/repos/testowner/testrepo/issues"
         );
-    }
-
-    #[test]
-    fn normalise_issue_blocked_by_starts_empty() {
-        let tracker = make_tracker();
-        let gi = GiteaIssue {
-            id: 1,
-            number: 1,
-            title: "Test".into(),
-            body: None,
-            state: "open".into(),
-            html_url: None,
-            created_at: None,
-            updated_at: None,
-            labels: None,
-            ref_field: None,
-        };
-        let issue = tracker.normalise_issue(&gi);
-        // blocked_by is initially empty; fetch_dependencies() populates it
-        assert!(issue.blocked_by.is_empty());
     }
 
     #[test]
@@ -1235,6 +1163,8 @@ mod tests {
         );
     }
 
+    // --- Decoding the ready response ---
+
     #[test]
     fn robot_ready_response_deserialisation() {
         let json = r#"{
@@ -1267,99 +1197,92 @@ mod tests {
         assert_eq!(resp.total_count, 2);
         assert_eq!(resp.ready_issues.len(), 2);
         assert_eq!(resp.ready_issues[0].id, 42);
+        assert_eq!(resp.ready_issues[0].index, 7);
         assert!((resp.ready_issues[0].page_rank - 2.847).abs() < 0.001);
         assert!(!resp.ready_issues[0].is_blocked);
         assert!(resp.ready_issues[1].is_blocked);
         assert_eq!(resp.ready_issues[1].blocker_count, 2);
     }
 
+    // --- Response classification (status, Retry-After, body) ---
+
     #[test]
-    fn merge_pagerank_scores_into_issues() {
-        let mut issues = vec![
-            Issue {
-                id: "42".into(),
-                identifier: "testowner/testrepo#7".into(),
-                title: "Issue 7".into(),
-                description: None,
-                priority: Some(2),
-                state: "Todo".into(),
-                branch_name: None,
-                url: None,
-                labels: vec![],
-                blocked_by: vec![],
-                pagerank_score: None,
-                created_at: None,
-                updated_at: None,
-            },
-            Issue {
-                id: "99".into(),
-                identifier: "testowner/testrepo#3".into(),
-                title: "Issue 3".into(),
-                description: None,
-                priority: Some(1),
-                state: "Todo".into(),
-                branch_name: None,
-                url: None,
-                labels: vec![],
-                blocked_by: vec![],
-                pagerank_score: None,
-                created_at: None,
-                updated_at: None,
-            },
-            Issue {
-                id: "200".into(),
-                identifier: "testowner/testrepo#10".into(),
-                title: "Issue 10".into(),
-                description: None,
-                priority: None,
-                state: "In Progress".into(),
-                branch_name: None,
-                url: None,
-                labels: vec![],
-                blocked_by: vec![],
-                pagerank_score: None,
-                created_at: None,
-                updated_at: None,
-            },
-        ];
-
-        let ready = RobotReadyResponse {
-            repo_id: 1,
-            repo_name: "testrepo".into(),
-            total_count: 2,
-            ready_issues: vec![
-                RobotReadyIssue {
-                    id: 42,
-                    index: 7,
-                    title: "Issue 7".into(),
-                    page_rank: 2.847,
-                    priority: 10,
-                    is_blocked: false,
-                    blocker_count: 0,
-                },
-                RobotReadyIssue {
-                    id: 99,
-                    index: 3,
-                    title: "Issue 3".into(),
-                    page_rank: 0.15,
-                    priority: 5,
-                    is_blocked: false,
-                    blocker_count: 0,
-                },
-            ],
-        };
-
-        GiteaTracker::merge_pagerank_scores(&mut issues, &ready);
-
-        // Issue 42 should get PageRank 2.847
-        assert!((issues[0].pagerank_score.unwrap() - 2.847).abs() < 0.001);
-        // Issue 99 should get PageRank 0.15
-        assert!((issues[1].pagerank_score.unwrap() - 0.15).abs() < 0.001);
-        // Issue 200 not in Robot response, stays None
-        assert!(issues[2].pagerank_score.is_none());
+    fn classify_503_with_retry_after_prefers_the_header() {
+        // Gitea's fail-closed answer: the Retry-After header wins over the
+        // computed backoff, whatever the body says.
+        let outcome = classify_robot_ready_response(503, Some(120), 0, "READY_FAIL_CLOSED");
+        assert_eq!(
+            outcome,
+            RobotReadyOutcome::FailClosed {
+                retry_after_ms: 120_000
+            }
+        );
     }
 
-    // --- 503 from /robot/ready (fail-closed Gitea, terraphim/gitea#128) ---
+    #[test]
+    fn classify_503_without_retry_after_uses_exponential_backoff() {
+        assert_eq!(
+            classify_robot_ready_response(503, None, 0, "READY_FAIL_CLOSED: claim query failed"),
+            RobotReadyOutcome::FailClosed {
+                retry_after_ms: 5_000
+            },
+            "the first failure must wait the initial backoff"
+        );
+        assert_eq!(
+            classify_robot_ready_response(503, None, 1, ""),
+            RobotReadyOutcome::FailClosed {
+                retry_after_ms: 10_000
+            },
+            "the second consecutive failure must double the wait"
+        );
+    }
+
+    #[test]
+    fn classify_503_never_returns_a_usable_outcome() {
+        // The security-relevant property: no body or header combination turns a
+        // fail-closed answer into one the caller may act on.
+        for body in ["", "READY_FAIL_CLOSED", "{\"ready_issues\":[]}", "200 OK"] {
+            for retry_after in [None, Some(0), Some(86_400)] {
+                let outcome = classify_robot_ready_response(503, retry_after, 3, body);
+                assert!(
+                    matches!(outcome, RobotReadyOutcome::FailClosed { .. }),
+                    "503 with body {body:?} and Retry-After {retry_after:?} became {outcome:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn classify_success_ignores_retry_after() {
+        assert_eq!(
+            classify_robot_ready_response(200, Some(120), 0, "{\"ready_issues\":[]}"),
+            RobotReadyOutcome::Use,
+            "a Retry-After on a success must not arm a backoff"
+        );
+    }
+
+    #[test]
+    fn classify_non_503_error_status_is_unusable() {
+        assert_eq!(
+            classify_robot_ready_response(500, None, 0, "boom"),
+            RobotReadyOutcome::Unusable { status: 500 }
+        );
+        assert_eq!(
+            classify_robot_ready_response(404, None, 0, "not found"),
+            RobotReadyOutcome::Unusable { status: 404 }
+        );
+    }
+
+    #[test]
+    fn classify_retry_after_millis_from_header_values() {
+        assert_eq!(robot_ready_retry_after_ms(Some(120), 1), 120_000);
+        assert_eq!(robot_ready_retry_after_ms(Some(0), 1), 0);
+        assert_eq!(
+            robot_ready_retry_after_ms(None, 3),
+            robot_ready_backoff_ms(3),
+            "without the header the exponential backoff applies"
+        );
+    }
 
     #[test]
     fn robot_ready_backoff_is_exponential_and_capped() {
@@ -1370,327 +1293,57 @@ mod tests {
         assert_eq!(robot_ready_backoff_ms(u32::MAX), ROBOT_READY_BACKOFF_MAX_MS);
     }
 
-    // Regression for #3477: a 503 from /robot/ready means "retry later". The
-    // tracker reports the condition and keeps the previous ready view, which
-    // the candidate path serves instead of the unfiltered issue list.
-    #[tokio::test]
-    async fn robot_ready_503_keeps_previous_state_and_backs_off() {
-        let server = TestHttpServer::start(vec![
-            ScriptedResponse::json(200, &ready_body()),
-            ScriptedResponse::service_unavailable("READY_FAIL_CLOSED: blocker lookup failed"),
-            ScriptedResponse::json(200, &ready_body()),
-        ])
-        .await;
-        let tracker = tracker_for(&server);
-
-        // First call succeeds and seeds the cache.
-        let ready = tracker.fetch_ready_issues().await.unwrap();
-        assert_eq!(ready.ready_issues.len(), 2);
-        assert_eq!(server.request_count(), 1);
-
-        // Second call gets 503: it must report retry later, not a tracker error
-        // and not an empty success.
-        let err = tracker
-            .fetch_ready_issues()
-            .await
-            .expect_err("a 503 must be reported as retry later");
-        assert_retry_later(&err);
-        assert_eq!(server.request_count(), 2);
-
-        // The retained view is still available and keeps the previous scores.
-        let cached = tracker.ready_issues_from_cache();
-        assert_eq!(cached.len(), 2, "503 must keep the previous ready set");
-        let scores: Vec<f64> = cached
-            .iter()
-            .map(|i| i.pagerank_score.unwrap_or_default())
-            .collect();
-        assert!(
-            scores.iter().any(|s| (*s - 2.847).abs() < 0.001),
-            "cached PageRank scores must survive a 503, got {scores:?}"
-        );
-
-        // The failure starts a backoff: further calls are served from cache
-        // without touching the network.
-        let still_backing_off = tracker
-            .fetch_ready_issues()
-            .await
-            .expect_err("within the backoff window the call must not go out");
-        assert_retry_later(&still_backing_off);
-        assert_eq!(
-            server.request_count(),
-            2,
-            "within the backoff window the tracker must not call out again"
-        );
-
-        // Clear the backoff to prove the endpoint is retried, not abandoned.
-        {
-            let mut backoff = tracker.robot_ready_backoff.lock().unwrap();
-            backoff.retry_after = None;
-        }
-        let recovered = tracker.fetch_ready_issues().await.unwrap();
-        assert_eq!(recovered.ready_issues.len(), 2);
-        assert_eq!(server.request_count(), 3, "the endpoint must be retried");
-        assert!(
-            server
-                .request_lines()
-                .iter()
-                .all(|line| line.contains("/api/v1/robot/ready")),
-            "all requests must target /robot/ready, got {:?}",
-            server.request_lines()
-        );
-    }
-
-    // A cold start behind a fail-closed Gitea has no previous ready view. The
-    // call must report a "retry later" condition rather than an empty success,
-    // so a caller that ignores the distinction cannot read it as "no work".
-    #[tokio::test]
-    async fn robot_ready_503_on_cold_start_reports_retry_later() {
-        let server = TestHttpServer::start(vec![ScriptedResponse::service_unavailable(
-            "READY_FAIL_CLOSED: claim query failed",
-        )])
-        .await;
-        let tracker = tracker_for(&server);
-
-        let err = tracker
-            .fetch_ready_issues()
-            .await
-            .expect_err("a cold-start 503 must not look like an empty ready set");
-        assert_retry_later(&err);
-        assert_eq!(server.request_count(), 1);
-
-        // The second call is inside the backoff window and must not call out.
-        let err = tracker
-            .fetch_ready_issues()
-            .await
-            .expect_err("the backoff window must keep reporting retry later");
-        assert_retry_later(&err);
-        assert_eq!(server.request_count(), 1);
-    }
-
-    // Once the endpoint has answered once, a later 503 still serves the
-    // previous ready view (including an empty one that was a genuine answer).
-    #[tokio::test]
-    async fn robot_ready_503_after_success_serves_cached_view() {
-        let server = TestHttpServer::start(vec![
-            ScriptedResponse::json(200, &empty_ready_body()),
-            ScriptedResponse::service_unavailable("READY_FAIL_CLOSED: claim query failed"),
-        ])
-        .await;
-        let tracker = tracker_for(&server);
-
-        let first = tracker.fetch_ready_issues().await.unwrap();
-        assert!(first.ready_issues.is_empty());
-
-        // The 503 reports retry later; the retained (empty) view is available.
-        let err = tracker
-            .fetch_ready_issues()
-            .await
-            .expect_err("the 503 must report retry later");
-        assert_retry_later(&err);
-        assert!(tracker.has_cached_ready_view());
-        assert!(tracker.ready_issues_from_cache().is_empty());
-    }
-
-    // `Retry-After` from Gitea takes precedence over the computed backoff.
-    #[tokio::test]
-    async fn robot_ready_503_honours_retry_after_header() {
-        let server = TestHttpServer::start(vec![
-            ScriptedResponse::service_unavailable("fail closed").with_retry_after(120),
-        ])
-        .await;
-        let tracker = tracker_for(&server);
-
-        let _ = tracker.fetch_ready_issues().await;
-
-        let backoff = tracker.robot_ready_backoff.lock().unwrap();
-        let retry_after = backoff.retry_after.expect("backoff must be armed");
-        let remaining = retry_after.saturating_duration_since(Instant::now());
-        assert!(
-            remaining >= Duration::from_secs(100),
-            "Retry-After: 120 must drive the backoff, remaining was {remaining:?}"
-        );
-        assert_eq!(backoff.consecutive_failures, 1);
-    }
-
-    // A non-503 failure is not a "retry later" signal: the caller must still
-    // see the error so it can degrade with a log.
-    #[tokio::test]
-    async fn robot_ready_500_still_reports_error() {
-        let server = TestHttpServer::start(vec![ScriptedResponse::json(500, "boom")]).await;
-        let tracker = tracker_for(&server);
-
-        let err = tracker
-            .fetch_ready_issues()
-            .await
-            .expect_err("500 must remain an error");
-        match err {
+    #[test]
+    fn robot_ready_fail_closed_error_carries_the_retry_kind() {
+        let error = robot_ready_fail_closed_error(5_000);
+        assert!(is_robot_ready_fail_closed(&error));
+        match error {
             SymphonyError::Tracker { kind, message } => {
-                assert_eq!(kind, "gitea-robot");
-                assert!(message.contains("500"), "message was: {message}");
+                assert_eq!(kind, GITEA_ROBOT_READY_RETRY_LATER_KIND);
+                assert!(message.contains("5000ms"), "message was: {message}");
             }
             other => panic!("unexpected error: {other:?}"),
         }
     }
 
-    // A genuine empty ready list is "no work" and must not be confused with an
-    // outage.
-    #[tokio::test]
-    async fn robot_ready_empty_list_is_a_valid_answer() {
-        let server =
-            TestHttpServer::start(vec![ScriptedResponse::json(200, &empty_ready_body())]).await;
-        let tracker = tracker_for(&server);
+    // --- Cache reconstruction ---
 
-        let ready = tracker.fetch_ready_issues().await.unwrap();
-        assert!(ready.ready_issues.is_empty());
-        assert_eq!(server.request_count(), 1);
+    #[test]
+    fn cached_ready_issues_keep_the_repository_issue_number() {
+        let ready = ready_response(vec![
+            robot_ready_issue(42, 7, 2.847),
+            robot_ready_issue(99, 3, 0.15),
+        ]);
+
+        let cached = cached_ready_issues(&ready);
+
+        assert_eq!(cached.len(), 2);
+        assert_eq!(cached[0].id, 42);
+        assert_eq!(cached[0].index, 7);
+        assert_eq!(cached[0].title, "Issue 7");
+        assert_eq!(cached[1].id, 99);
+        assert_eq!(cached[1].index, 3);
     }
 
-    // Regression for #3477 at the tracker level: when Gitea is failing closed
-    // the orchestrator must not be told there is no work. The previously seen
-    // ready set is served instead of an empty candidate list.
-    #[tokio::test]
-    async fn candidate_fetch_survives_503_by_serving_cached_work() {
-        let server = TestHttpServer::start(vec![
-            // Tick 1: /robot/ready first, then issue list and dependency lookup.
-            ScriptedResponse::json(200, &ready_body()),
-            ScriptedResponse::json(200, &issues_body()),
-            ScriptedResponse::json(200, "[]"),
-            // Tick 2: Gitea is failing closed on every lookup.
-            ScriptedResponse::service_unavailable("READY_FAIL_CLOSED: blocker lookup failed"),
-        ])
-        .await;
-        let tracker = tracker_for(&server);
+    #[test]
+    fn cached_ready_issues_of_an_empty_response_is_empty() {
+        assert!(cached_ready_issues(&ready_response(vec![])).is_empty());
+    }
 
-        let first: Vec<Issue> = tracker.fetch_candidate_issues().await.unwrap();
-        assert_eq!(first.len(), 1, "tick 1 must see the real issue list");
-        // The listener repeats its final script entry, so the dependency call
-        // also gets 503; that is non-fatal and leaves blocked_by empty.
-        assert!(
-            first
-                .iter()
-                .any(|i| i.pagerank_score.is_some_and(|s| (s - 2.847).abs() < 0.001)),
-            "tick 1 must merge PageRank, got {:?}",
-            first.iter().map(|i| i.pagerank_score).collect::<Vec<_>>()
-        );
-        assert!(
-            server
-                .request_lines()
-                .iter()
-                .any(|line| line.contains("/api/v1/robot/ready")),
-            "the healthy tick must call /robot/ready, got {:?}",
-            server.request_lines()
-        );
-
-        // Second tick: Gitea is now failing closed and answers the issue list
-        // with 503 as well. The tracker must serve the cached ready set instead
-        // of reporting no work.
+    #[test]
+    fn cached_ready_view_builds_identifiers_from_the_issue_number() {
+        let tracker = make_tracker();
         {
-            let mut backoff = tracker.robot_ready_backoff.lock().unwrap();
-            backoff.retry_after = Some(Instant::now() + Duration::from_secs(30));
+            let mut cache = tracker.robot_ready_cache.lock().unwrap();
+            cache.issues = cached_ready_issues(&ready_response(vec![
+                robot_ready_issue(42, 7, 2.847),
+                robot_ready_issue(99, 3, 0.15),
+            ]));
+            cache.populated = true;
         }
 
-        let cached = tracker.fetch_candidate_issues().await.unwrap();
-        assert!(
-            !cached.is_empty(),
-            "a fail-closed Gitea must not be reported as no work"
-        );
-        let ids: Vec<String> = cached.iter().map(|i| i.id.clone()).collect();
-        assert!(ids.contains(&"42".to_string()), "cached ids were {ids:?}");
-        assert!(ids.contains(&"99".to_string()), "cached ids were {ids:?}");
-        assert!(cached.iter().all(|i| i.pagerank_score.is_some()));
-        // The identifier must come from the repository issue number (`index`),
-        // not from Gitea's internal issue ID.
-        let identifiers: Vec<String> = cached.iter().map(|i| i.identifier.clone()).collect();
-        assert!(
-            identifiers.contains(&"testowner/testrepo#7".to_string()),
-            "cached identifiers must use the issue number, got {identifiers:?}"
-        );
-        assert!(
-            identifiers.contains(&"testowner/testrepo#3".to_string()),
-            "cached identifiers must use the issue number, got {identifiers:?}"
-        );
-    }
-
-    // A fail-closed Gitea with a cached ready view must serve that view rather
-    // than reporting no work, even when the orchestrator is not inside a
-    // backoff window yet.
-    #[tokio::test]
-    async fn candidate_fetch_serves_cache_when_issue_list_fails_closed() {
-        let server = TestHttpServer::start(vec![ScriptedResponse::service_unavailable(
-            "READY_FAIL_CLOSED: blocker lookup failed",
-        )])
-        .await;
-        let tracker = tracker_for(&server);
-        seed_ready_cache(&tracker);
-
-        let cached = tracker.fetch_candidate_issues().await.unwrap();
-        assert_eq!(cached.len(), 2, "the cached ready set must be served");
-        assert!(cached.iter().all(|i| i.pagerank_score.is_some()));
-        assert_eq!(
-            server.request_count(),
-            1,
-            "the failing issue list must short-circuit after one request"
-        );
-    }
-
-    // With no cached state, a fail-closed Gitea must produce a "retry later"
-    // signal so the orchestrator skips the tick instead of dispatching the raw,
-    // unfiltered issue list.
-    #[tokio::test]
-    async fn candidate_fetch_without_cache_reports_retry_later() {
-        let server = TestHttpServer::start(vec![ScriptedResponse::service_unavailable(
-            "READY_FAIL_CLOSED: blocker lookup failed",
-        )])
-        .await;
-        let tracker = tracker_for(&server);
-
-        let err = tracker
-            .fetch_candidate_issues()
-            .await
-            .expect_err("no cache means the caller must be told to retry");
-        assert_retry_later(&err);
-        assert_eq!(
-            server.request_count(),
-            1,
-            "the failing issue list must short-circuit after one request"
-        );
-    }
-
-    // The finding of the review of record: a `/robot/ready` 503 on its own must
-    // not hand the orchestrator the unfiltered issue list. The ready list is
-    // what excludes claimed, decision, blocked and deferred work, so serving
-    // the raw issue list would dispatch exactly what the server withheld.
-    #[tokio::test]
-    async fn candidate_fetch_with_ready_503_does_not_dispatch_unfiltered_issues() {
-        let server = TestHttpServer::start(vec![
-            ScriptedResponse::service_unavailable("READY_FAIL_CLOSED: claim query failed"),
-            ScriptedResponse::json(200, &issues_body()),
-            ScriptedResponse::json(200, "[]"),
-        ])
-        .await;
-        let tracker = tracker_for(&server);
-
-        let err = tracker
-            .fetch_candidate_issues()
-            .await
-            .expect_err("a fail-closed /ready must not dispatch the issue list");
-        assert_retry_later(&err);
-    }
-
-    // The complement: when a ready view has been seen before, the same 503
-    // serves that ready set rather than the ordinary issue list.
-    #[tokio::test]
-    async fn candidate_fetch_with_ready_503_serves_cached_ready_set() {
-        let server = TestHttpServer::start(vec![ScriptedResponse::service_unavailable(
-            "READY_FAIL_CLOSED: claim query failed",
-        )])
-        .await;
-        let tracker = tracker_for(&server);
-        seed_ready_cache(&tracker);
-
-        let issues = tracker.fetch_candidate_issues().await.unwrap();
-        let ids: Vec<String> = issues.iter().map(|i| i.id.clone()).collect();
-        assert_eq!(ids, vec!["42".to_string(), "99".to_string()]);
+        assert!(tracker.has_cached_ready_view());
+        let issues = tracker.ready_issues_from_cache();
         let identifiers: Vec<String> = issues.iter().map(|i| i.identifier.clone()).collect();
         assert_eq!(
             identifiers,
@@ -1698,7 +1351,145 @@ mod tests {
                 "testowner/testrepo#7".to_string(),
                 "testowner/testrepo#3".to_string()
             ],
-            "cached candidates must use the issue number, not the internal id"
+            "the human identifier must use the repository issue number, not the internal id"
         );
+        let ids: Vec<String> = issues.iter().map(|i| i.id.clone()).collect();
+        assert_eq!(ids, vec!["42".to_string(), "99".to_string()]);
+        assert!(issues.iter().all(|i| i.pagerank_score.is_some()));
+    }
+
+    #[test]
+    fn cached_ready_view_of_a_genuine_empty_answer_is_empty_but_populated() {
+        let tracker = make_tracker();
+        {
+            let mut cache = tracker.robot_ready_cache.lock().unwrap();
+            cache.issues = cached_ready_issues(&ready_response(vec![]));
+            cache.populated = true;
+        }
+
+        assert!(
+            tracker.has_cached_ready_view(),
+            "a fetched empty ready set counts as a populated view"
+        );
+        assert!(tracker.ready_issues_from_cache().is_empty());
+    }
+
+    #[test]
+    fn unpopulated_cache_has_no_ready_view() {
+        let tracker = make_tracker();
+        assert!(!tracker.has_cached_ready_view());
+        assert!(tracker.ready_issues_from_cache().is_empty());
+    }
+
+    #[test]
+    fn cached_ready_view_takes_the_first_active_state() {
+        let tracker = tracker_with(
+            "https://git.example.com",
+            vec!["In Progress".into(), "Todo".into()],
+        );
+        {
+            let mut cache = tracker.robot_ready_cache.lock().unwrap();
+            cache.issues =
+                cached_ready_issues(&ready_response(vec![robot_ready_issue(42, 7, 1.0)]));
+            cache.populated = true;
+        }
+
+        let issues = tracker.ready_issues_from_cache();
+        assert_eq!(issues[0].state, "In Progress");
+    }
+
+    // --- Candidate filtering against the ready set ---
+
+    fn normalised_issue(tracker: &GiteaTracker, id: u64, number: u64) -> Issue {
+        tracker.normalise_issue(&gitea_issue(id, number, &format!("Issue {number}")))
+    }
+
+    // Regression for terraphim/terraphim-ai#3477 finding P1.1 (round 2): a
+    // healthy /robot/ready response is the readiness authority, so issues it
+    // withheld must not remain dispatchable just because they are open.
+    #[test]
+    fn ready_allow_list_drops_issues_the_robot_api_withheld() {
+        let tracker = make_tracker();
+        let mut issues = vec![
+            normalised_issue(&tracker, 42, 7),
+            normalised_issue(&tracker, 99, 8),
+        ];
+        // /robot/ready reported #7 ready and deliberately withheld #8 because it
+        // is claimed, awaiting a decision, blocked or deferred.
+        let ready = ready_response(vec![robot_ready_issue(42, 7, 2.847)]);
+
+        let outcome = GiteaTracker::apply_ready_allow_list(&mut issues, &ready);
+
+        assert_eq!(outcome.listed, 2);
+        assert_eq!(outcome.listed_ready, 1);
+        assert_eq!(outcome.withheld, 1);
+        assert_eq!(outcome.ready_count, 1);
+        let ids: Vec<String> = issues.iter().map(|i| i.id.clone()).collect();
+        assert_eq!(ids, vec!["42".to_string()], "issue 99 must be withheld");
+        assert!((issues[0].pagerank_score.unwrap() - 2.847).abs() < 0.001);
+    }
+
+    #[test]
+    fn ready_allow_list_of_an_empty_ready_set_withholds_everything() {
+        let tracker = make_tracker();
+        let mut issues = vec![normalised_issue(&tracker, 42, 7)];
+
+        let outcome = GiteaTracker::apply_ready_allow_list(&mut issues, &ready_response(vec![]));
+
+        assert!(issues.is_empty(), "nothing was reported ready");
+        assert_eq!(outcome.withheld, 1);
+    }
+
+    #[test]
+    fn ready_allow_list_keeps_every_listed_issue_and_scores_it() {
+        let tracker = make_tracker();
+        let mut issues = vec![
+            normalised_issue(&tracker, 42, 7),
+            normalised_issue(&tracker, 99, 3),
+        ];
+        let ready = ready_response(vec![
+            robot_ready_issue(42, 7, 2.847),
+            robot_ready_issue(99, 3, 0.15),
+        ]);
+
+        let outcome = GiteaTracker::apply_ready_allow_list(&mut issues, &ready);
+
+        assert_eq!(outcome.withheld, 0);
+        assert_eq!(issues.len(), 2);
+        assert_eq!(issues[0].identifier, "testowner/testrepo#7");
+        assert!((issues[0].pagerank_score.unwrap() - 2.847).abs() < 0.001);
+        assert!((issues[1].pagerank_score.unwrap() - 0.15).abs() < 0.001);
+    }
+
+    #[test]
+    fn ready_allow_list_matches_by_internal_id_not_issue_number() {
+        let tracker = make_tracker();
+        // The internal id and the repository number deliberately differ.
+        let mut issues = vec![normalised_issue(&tracker, 42, 9)];
+        let ready = ready_response(vec![robot_ready_issue(42, 7, 1.0)]);
+
+        let outcome = GiteaTracker::apply_ready_allow_list(&mut issues, &ready);
+
+        assert_eq!(outcome.withheld, 0, "matching must use the internal id");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].identifier, "testowner/testrepo#9");
+    }
+
+    #[test]
+    fn ready_allow_list_does_not_invent_issues_absent_from_the_list() {
+        let tracker = make_tracker();
+        let mut issues = vec![normalised_issue(&tracker, 42, 7)];
+        // #8 is ready but not in the ordinary list (for example it is not in an
+        // active state); the ready set must not add it back.
+        let ready = ready_response(vec![
+            robot_ready_issue(42, 7, 2.847),
+            robot_ready_issue(99, 8, 0.5),
+        ]);
+
+        let outcome = GiteaTracker::apply_ready_allow_list(&mut issues, &ready);
+
+        assert_eq!(issues.len(), 1);
+        assert_eq!(outcome.withheld, 0);
+        assert_eq!(outcome.ready_count, 2);
     }
 }
