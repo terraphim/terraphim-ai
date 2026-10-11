@@ -310,6 +310,81 @@ fn ranges_from_utf16(body: &str, ranges: impl Iterator<Item = (usize, usize)>) -
         .collect()
 }
 
+/// Persist the current faded spans as independent ghosts without rewriting
+/// body text. Nested ranges use the outermost projection already in `spans`;
+/// crossing ranges or overlap with manual ghosts are refused atomically.
+///
+/// # Errors
+/// Returns an error for malformed/unresolved annotations or conflicting ranges.
+pub fn trim_done(text: &str, view: &TrimView) -> Result<crate::GhostEdited, crate::GhostError> {
+    use terraphim_alternatives::{Anchor, Ghost, parse};
+    let mut document = parse(text).map_err(|error| crate::GhostError::MalformedBlock {
+        code: DiagnosticCode::for_block_error(&error.kind),
+        message: error.kind.to_string(),
+    })?;
+    let report = document.reanchor();
+    let unresolved = report.unresolved.len() + report.unresolved_ghosts.len();
+    if unresolved > 0 {
+        return Err(crate::GhostError::UnresolvedAnchors(unresolved));
+    }
+    // Validate before projection: an enclosing cut can hide a crossing pair.
+    for (index, left) in view.cuts.iter().enumerate() {
+        let (a, b) = (left.range.start.byte, left.range.end.byte);
+        for right in &view.cuts[index + 1..] {
+            let (c, d) = (right.range.start.byte, right.range.end.byte);
+            if (a < c && c < b && b < d) || (c < a && a < d && d < b) {
+                return Err(crate::GhostError::Refused(
+                    "Trim Done has crossing cuts".into(),
+                ));
+            }
+        }
+    }
+    let mut occupied: Vec<_> = document
+        .annotations
+        .ghosts
+        .iter()
+        .map(|g| (g.anchor.start, g.anchor.end))
+        .collect();
+    let mut ids: std::collections::HashSet<_> = document
+        .annotations
+        .ghosts
+        .iter()
+        .map(|g| g.id.clone())
+        .chain(document.annotations.spans.iter().map(|s| s.id.clone()))
+        .collect();
+    let mut next = 1u64;
+    for cut in &view.spans {
+        let (a, b) = (cut.range.start.byte, cut.range.end.byte);
+        let Some(slice) = document.body.get(a..b).filter(|s| !s.is_empty()) else {
+            return Err(crate::GhostError::OutsideBody);
+        };
+        let start = document.body[..a].encode_utf16().count();
+        let end = start + slice.encode_utf16().count();
+        if occupied.iter().any(|&(a, b)| a < end && start < b) {
+            return Err(crate::GhostError::Refused(
+                "Trim Done overlaps a manual ghost or crossing cut".into(),
+            ));
+        }
+        occupied.push((start, end));
+        let id = loop {
+            let id = format!("trim-ghost-{next}");
+            next += 1;
+            if ids.insert(id.clone()) {
+                break id;
+            }
+        };
+        document.annotations.ghosts.push(Ghost {
+            id,
+            anchor: Anchor::new(start, end, slice),
+        });
+    }
+    document.annotations.ghosts.sort_by_key(|g| g.anchor.start);
+    document.refresh_context();
+    Ok(crate::GhostEdited {
+        edit: crate::reanchor::block_edit(text, document.body.len(), &document),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

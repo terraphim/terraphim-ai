@@ -100,7 +100,7 @@ pub use ghost::{
 };
 pub use lab::{
     LabAction, LabFinding, LabFix, TrimCutRange, TrimCuts, TrimPreview, TrimView, code_for_mark,
-    lab_findings, severity_for_mark, trim_cuts, trim_plan_for, trim_preview, trim_view,
+    lab_findings, severity_for_mark, trim_cuts, trim_done, trim_plan_for, trim_preview, trim_view,
 };
 pub use offset::{LineIndex, LinePosition, TextOffset, TextRange, utf16_len};
 pub use overflow::{

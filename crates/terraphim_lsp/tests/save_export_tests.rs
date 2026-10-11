@@ -649,7 +649,7 @@ async fn export_writes_the_clean_file_beside_the_document() {
     assert_eq!(create.uri.as_str(), "file:///tmp/notes.clean.md");
     assert_eq!(
         create.options.as_ref().and_then(|o| o.overwrite),
-        Some(true)
+        Some(false)
     );
     assert_eq!(text.text_document.uri, create.uri);
     let OneOf::Left(insert) = &text.edits[0] else {
@@ -839,4 +839,213 @@ async fn a_change_to_another_document_does_not_end_the_wait() {
             .any(|d| d.code == Some(NumberOrString::String("lab-off-tone".to_string()))),
         "the Lab marks survived"
     );
+}
+
+#[tokio::test]
+async fn repeated_export_replaces_open_output_with_one_versioned_edit() {
+    let mut harness = Harness::start(ZED, json!({}), uri(), &exportable()).await;
+    let target = Url::parse("file:///tmp/notes.clean.md").unwrap();
+    // First export establishes what this session generated. Then the real
+    // client opens that buffer; CreateFile must never truncate it on repeat.
+    let (server, client) = (harness.service.inner(), &mut harness.client);
+    let first = server.execute_command(ExecuteCommandParams {
+        command: commands::EXPORT.to_string(),
+        arguments: export_args(Some(1)),
+        work_done_progress_params: Default::default(),
+    });
+    let acknowledge = async {
+        client
+            .answer("workspace/applyEdit", json!({"applied": true}))
+            .await;
+        client
+            .answer("window/showDocument", json!({"success": true}))
+            .await;
+    };
+    let (result, ()) = tokio::join!(first, acknowledge);
+    let previous = result.unwrap().unwrap()["markdown"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    harness
+        .server()
+        .did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: target.clone(),
+                language_id: "markdown".into(),
+                version: 7,
+                text: previous.clone(),
+            },
+        })
+        .await;
+    harness
+        .change(exportable().replacen("Keep this.", "Keep that.", 1))
+        .await;
+    let (server, client) = (harness.service.inner(), &mut harness.client);
+    let run = server.execute_command(ExecuteCommandParams {
+        command: commands::EXPORT.to_string(),
+        arguments: export_args(Some(2)),
+        work_done_progress_params: Default::default(),
+    });
+    let respond = async {
+        let request = client.next("workspace/applyEdit").await;
+        let params: ApplyWorkspaceEditParams =
+            serde_json::from_value(request.params().cloned().unwrap()).unwrap();
+        let edits = match params.edit.document_changes.unwrap() {
+            DocumentChanges::Operations(ops) => {
+                assert!(
+                    ops.iter()
+                        .all(|op| matches!(op, DocumentChangeOperation::Edit(_))),
+                    "open output must not be recreated"
+                );
+                let DocumentChangeOperation::Edit(edit) = ops.into_iter().next().unwrap() else {
+                    panic!()
+                };
+                edit
+            }
+            DocumentChanges::Edits(mut edits) => edits.remove(0),
+        };
+        assert_eq!(edits.text_document.uri, target);
+        assert_eq!(edits.text_document.version, Some(7));
+        let plain: Vec<_> = edits
+            .edits
+            .into_iter()
+            .map(|e| match e {
+                OneOf::Left(e) => e,
+                _ => panic!(),
+            })
+            .collect();
+        assert_eq!(apply_edits_lsp(&previous, &plain), "Keep that.");
+        client.reply(&request, json!({"applied": true})).await;
+        client
+            .answer("window/showDocument", json!({"success": true}))
+            .await;
+    };
+    let (result, ()) = tokio::join!(run, respond);
+    assert_eq!(result.unwrap().unwrap()["written"], true);
+}
+
+#[tokio::test]
+async fn late_or_duplicate_changes_cannot_replace_a_newer_snapshot() {
+    let mut harness = Harness::start(
+        Caps {
+            create_file: false,
+            ..ZED
+        },
+        json!({}),
+        uri(),
+        BODY,
+    )
+    .await;
+    harness.change("Newer 😀 body.\r\n".to_string()).await;
+    for version in [1, 2] {
+        harness
+            .server()
+            .did_change(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: uri(),
+                    version,
+                },
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: "Stale body.".into(),
+                }],
+            })
+            .await;
+        let actual = harness
+            .execute(commands::EXPORT, export_args(Some(2)))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            actual["markdown"], "Newer 😀 body.\r\n",
+            "version {version} must be ignored"
+        );
+    }
+}
+
+#[tokio::test]
+async fn export_refuses_an_unconfirmed_dirty_open_output() {
+    let mut harness = Harness::start(ZED, json!({}), uri(), &exportable()).await;
+    harness
+        .server()
+        .did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: Url::parse("file:///tmp/notes.clean.md").unwrap(),
+                language_id: "markdown".into(),
+                version: 3,
+                text: "My unsaved edits must survive.".into(),
+            },
+        })
+        .await;
+    let actual = harness
+        .execute(commands::EXPORT, export_args(Some(1)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(actual["written"], false);
+    assert_eq!(actual["markdown"], "Keep this.");
+    let messages = harness.client.quiet().await;
+    assert!(messages.iter().all(|m| m.method() != "workspace/applyEdit"));
+}
+
+#[tokio::test]
+async fn export_replaces_existing_closed_file_without_truncating_it_first() {
+    let dir = std::env::temp_dir().join(format!(
+        "terraphim-export-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let source = Url::from_file_path(dir.join("source.md")).unwrap();
+    let target = dir.join("source.clean.md");
+    let previous = "Older 😀 text.\r\nSecond line.";
+    std::fs::write(&target, previous).unwrap();
+    let mut harness = Harness::start(ZED, json!({}), source.clone(), &exportable()).await;
+    let (server, client) = (harness.service.inner(), &mut harness.client);
+    let run = server.execute_command(ExecuteCommandParams {
+        command: commands::EXPORT.into(),
+        arguments: vec![json!({"uri":source,"version":1})],
+        work_done_progress_params: Default::default(),
+    });
+    let respond = async {
+        let request = client.next("workspace/applyEdit").await;
+        let params: ApplyWorkspaceEditParams =
+            serde_json::from_value(request.params().cloned().unwrap()).unwrap();
+        let edits = match params.edit.document_changes.unwrap() {
+            DocumentChanges::Edits(edits) => edits,
+            DocumentChanges::Operations(ops) => ops
+                .into_iter()
+                .map(|op| match op {
+                    DocumentChangeOperation::Edit(edit) => edit,
+                    _ => panic!("no create/truncate for existing file"),
+                })
+                .collect(),
+        };
+        assert_eq!(edits.len(), 1);
+        let edit = &edits[0];
+        assert_eq!(edit.text_document.version, None);
+        let plain: Vec<_> = edit
+            .edits
+            .iter()
+            .map(|e| match e {
+                OneOf::Left(e) => e.clone(),
+                _ => panic!(),
+            })
+            .collect();
+        let actual = apply_edits_lsp(previous, &plain);
+        assert_eq!(actual, "Keep this.");
+        std::fs::write(&target, &actual).unwrap();
+        client.reply(&request, json!({"applied":true})).await;
+        client
+            .answer("window/showDocument", json!({"success":true}))
+            .await;
+    };
+    let (result, ()) = tokio::join!(run, respond);
+    assert_eq!(result.unwrap().unwrap()["written"], true);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "Keep this.");
+    std::fs::remove_dir_all(dir).unwrap();
 }

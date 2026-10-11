@@ -102,3 +102,75 @@ fn make_the_cuts_edits_equal_the_engine_and_keep_the_block() {
     assert!(none.edits.is_empty());
     assert_eq!(none.text, LAB_DOC);
 }
+
+#[test]
+fn done_persists_exact_utf16_fades_without_body_or_overflow_rewrites() {
+    use terraphim_lsp_core::trim_done;
+    let body = format!(
+        "😀 Café.\r\n{}",
+        include_str!("fixtures/trim_review_doc.md")
+    );
+    let mut doc = terraphim_alternatives::Document::new(&body);
+    doc.annotations.overflow = "Keep my notes 😀".to_string();
+    let text = terraphim_alternatives::write(&doc);
+    let plan = trim_plan_for(&text, &config());
+    let view = trim_view(&text, &plan, TrimLevel::Sharper, &[]);
+    assert!(!view.spans.is_empty());
+    let promoted = trim_done(&text, &view).unwrap();
+    let saved = apply_edits(&text, &[promoted.edit]);
+    let reopened = terraphim_alternatives::parse(&saved).unwrap();
+    assert_eq!(reopened.body, body);
+    assert_eq!(reopened.annotations.overflow, doc.annotations.overflow);
+    assert_eq!(reopened.annotations.ghosts.len(), view.spans.len());
+    for (ghost, span) in reopened.annotations.ghosts.iter().zip(&view.spans) {
+        assert_eq!(ghost.anchor.text, body[span.range.bytes()]);
+        assert_eq!(
+            ghost.anchor.start,
+            body[..span.range.start.byte].encode_utf16().count()
+        );
+        assert_eq!(
+            ghost.anchor.end,
+            body[..span.range.end.byte].encode_utf16().count()
+        );
+    }
+}
+
+#[test]
+fn done_refuses_manual_overlap_and_crossing_cuts_atomically() {
+    use terraphim_lsp_core::{TextRange, trim_done};
+    let text = include_str!("fixtures/trim_review_doc.md");
+    let plan = trim_plan_for(text, &config());
+    let mut view = trim_view(text, &plan, TrimLevel::Sharper, &[]);
+    let first = view.spans[0].clone();
+    let mut document = terraphim_alternatives::Document::new(text);
+    document
+        .ghost(first.range.start.utf16, first.range.end.utf16)
+        .unwrap();
+    let saved = terraphim_alternatives::write(&document);
+    assert!(trim_done(&saved, &view).is_err());
+    assert_eq!(terraphim_alternatives::parse(&saved).unwrap(), document);
+    let mut crossing = first.clone();
+    crossing.range =
+        TextRange::from_bytes(text, first.range.start.byte + 1, first.range.end.byte + 1);
+    view.spans.push(crossing);
+    assert!(trim_done(text, &view).is_err());
+}
+
+#[test]
+fn done_refuses_crossings_hidden_by_an_enclosing_cut() {
+    use terraphim_lsp_core::{TextRange, trim_done};
+    let text = include_str!("fixtures/trim_review_doc.md");
+    let plan = trim_plan_for(text, &config());
+    let mut view = trim_view(text, &plan, TrimLevel::Sharper, &[]);
+    let template = view.cuts[0].clone();
+    view.cuts = [(0, 20), (2, 10), (5, 15)]
+        .into_iter()
+        .map(|(a, b)| {
+            let mut cut = template.clone();
+            cut.range = TextRange::from_bytes(text, a, b);
+            cut
+        })
+        .collect();
+    view.spans = vec![view.cuts[0].clone()];
+    assert!(trim_done(text, &view).is_err());
+}
