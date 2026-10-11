@@ -476,6 +476,176 @@ async fn saving_again_changes_nothing() {
     );
 }
 
+/// Two saves can arrive before either acknowledgement or didChange. A client
+/// that rebases versioned edits must never receive the same rewrite twice.
+#[tokio::test]
+async fn overlapping_saves_send_one_reanchor_per_document_version() {
+    let mut harness = Harness::start(ZED, json!({}), uri(), &stale()).await;
+    let (server, client) = (harness.service.inner(), &mut harness.client);
+    let save = || {
+        server.did_save(DidSaveTextDocumentParams {
+            text_document: TextDocumentIdentifier { uri: uri() },
+            text: None,
+        })
+    };
+    let respond = async {
+        let first = client.next("workspace/applyEdit").await;
+        let extra = client.quiet().await;
+        let duplicates: Vec<_> = extra
+            .iter()
+            .filter(|m| m.method() == "workspace/applyEdit")
+            .cloned()
+            .collect();
+        // Drain and reject duplicates so a regression fails the assertion,
+        // rather than hanging on an unanswered request.
+        for duplicate in &duplicates {
+            client.reply(duplicate, json!({"applied": false})).await;
+        }
+        let params: ApplyWorkspaceEditParams =
+            serde_json::from_value(first.params().cloned().unwrap()).unwrap();
+        let (version, edits) = versioned_edits(&params.edit);
+        assert_eq!(version, Some(1));
+        let result = apply_edits_lsp(&stale(), &edits);
+        server
+            .did_change(DidChangeTextDocumentParams {
+                text_document: VersionedTextDocumentIdentifier {
+                    uri: uri(),
+                    version: 2,
+                },
+                content_changes: vec![TextDocumentContentChangeEvent {
+                    range: None,
+                    range_length: None,
+                    text: result.clone(),
+                }],
+            })
+            .await;
+        client.reply(&first, json!({"applied": true})).await;
+        assert!(
+            duplicates.is_empty(),
+            "duplicate rewrites of the same version: {duplicates:?}"
+        );
+        assert_eq!(parse_block(&result).body, parse_block(&stale()).body);
+        assert_eq!(ghost_start(&result), 20);
+    };
+    tokio::join!(save(), save(), respond);
+}
+
+#[tokio::test]
+async fn old_save_ack_cannot_release_a_new_revision_or_reopened_document() {
+    for reopen in [false, true] {
+        for old_applied in [false, true] {
+            let mut harness = Harness::start(ZED, json!({}), uri(), &stale()).await;
+            let (server, client) = (harness.service.inner(), &mut harness.client);
+            let save = || {
+                server.did_save(DidSaveTextDocumentParams {
+                    text_document: TextDocumentIdentifier { uri: uri() },
+                    text: None,
+                })
+            };
+            let old = save();
+            tokio::pin!(old);
+            let first = tokio::select! {
+                first = client.next("workspace/applyEdit") => first,
+                _ = &mut old => panic!("save returned before requesting the edit"),
+            };
+            let version = if reopen {
+                server
+                    .did_close(DidCloseTextDocumentParams {
+                        text_document: TextDocumentIdentifier { uri: uri() },
+                    })
+                    .await;
+                server
+                    .did_open(DidOpenTextDocumentParams {
+                        text_document: TextDocumentItem {
+                            uri: uri(),
+                            language_id: "markdown".into(),
+                            version: 1,
+                            text: stale(),
+                        },
+                    })
+                    .await;
+                1
+            } else {
+                server
+                    .did_change(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier {
+                            uri: uri(),
+                            version: 2,
+                        },
+                        content_changes: vec![TextDocumentContentChangeEvent {
+                            range: None,
+                            range_length: None,
+                            text: stale(),
+                        }],
+                    })
+                    .await;
+                2
+            };
+            let current = save();
+            tokio::pin!(current);
+            let second = tokio::select! {
+                second = client.next("workspace/applyEdit") => second,
+                _ = &mut current => panic!("new incarnation/revision must be rewriteable"),
+            };
+            client.reply(&first, json!({"applied": old_applied})).await;
+            old.await;
+            let respond = async {
+                let duplicates: Vec<_> = client
+                    .quiet()
+                    .await
+                    .into_iter()
+                    .filter(|m| m.method() == "workspace/applyEdit")
+                    .collect();
+                for duplicate in &duplicates {
+                    client.reply(duplicate, json!({"applied": false})).await;
+                }
+                assert!(duplicates.is_empty(), "old ACK released new reservation");
+                let params: ApplyWorkspaceEditParams =
+                    serde_json::from_value(second.params().cloned().unwrap()).unwrap();
+                let (sent_version, edits) = versioned_edits(&params.edit);
+                assert_eq!(sent_version, Some(version));
+                let output = apply_edits_lsp(&stale(), &edits);
+                assert_eq!(ghost_start(&output), 20);
+                server
+                    .did_change(DidChangeTextDocumentParams {
+                        text_document: VersionedTextDocumentIdentifier {
+                            uri: uri(),
+                            version: version + 1,
+                        },
+                        content_changes: vec![TextDocumentContentChangeEvent {
+                            range: None,
+                            range_length: None,
+                            text: output,
+                        }],
+                    })
+                    .await;
+                client.reply(&second, json!({"applied": true})).await;
+            };
+            tokio::join!(save(), respond, current);
+        }
+    }
+}
+
+#[tokio::test]
+async fn rejected_reanchor_can_be_retried_at_the_same_version() {
+    let mut harness = Harness::start(ZED, json!({}), uri(), &stale()).await;
+    {
+        let (server, client) = (harness.service.inner(), &mut harness.client);
+        tokio::join!(
+            server.did_save(DidSaveTextDocumentParams {
+                text_document: TextDocumentIdentifier { uri: uri() },
+                text: None,
+            }),
+            client.answer("workspace/applyEdit", json!({"applied": false}))
+        );
+    }
+    harness
+        .save_applying()
+        .await
+        .expect("rejected rewrite must be retryable");
+    assert_eq!(ghost_start(&harness.text), 20);
+}
+
 #[tokio::test]
 async fn a_current_block_is_not_rewritten() {
     let mut harness = Harness::start(ZED, json!({}), uri(), &ghosted(BODY)).await;

@@ -162,6 +162,8 @@ impl Kg {
 struct OpenDocument {
     text: String,
     version: i32,
+    /// Automatic reanchor reserved for this exact document version/incarnation.
+    reanchoring: Option<u64>,
     /// Lab actions requested for this document through `terraphim.lab.mark`,
     /// sorted. Kept across edits until `terraphim.lab.clear`.
     lab_actions: Vec<LabAction>,
@@ -637,6 +639,7 @@ impl TerraphimLspServer {
         let document = documents.entry(uri.clone()).or_default();
         document.text = text.to_string();
         document.version = version;
+        document.reanchoring = None;
         document.generation += 1;
         document.lab.clear();
         let cut = document.trim_made.as_deref() == Some(text)
@@ -1141,17 +1144,31 @@ impl TerraphimLspServer {
     /// that follows runs on the text the client now has, not on text the
     /// change is about to replace.
     async fn reanchor_on_save(&self, uri: &Url) {
-        // An automatic edit must be versioned, so the client rejects it
-        // when the document moved on; without `documentChanges` the edit
-        // would be plain `changes` and could land on newer text.
+        // Version the edit, but do not rely on clients rejecting an old
+        // version: some rebase against retained snapshots. Suppress duplicate
+        // automatic rewrites of the same snapshot before sending anything.
         if !self.apply_edit.load(Ordering::Relaxed) || !self.versioned_edits.load(Ordering::Relaxed)
         {
             return;
         }
-        let Some(document) = self.documents.read().await.get(uri).cloned() else {
-            return;
+        // Snapshot, computation and reservation share one lock. No task can
+        // reserve from a snapshot of a previous revision or a closed document.
+        let (document, outcome, operation) = {
+            let mut documents = self.documents.write().await;
+            let Some(document) = documents.get_mut(uri) else {
+                return;
+            };
+            if document.reanchoring.is_some() {
+                return;
+            }
+            let outcome = reanchor_block(&document.text);
+            let operation = self.cut_operations.fetch_add(1, Ordering::Relaxed);
+            if matches!(outcome, Ok(ReanchorOutcome::Rewritten(_))) {
+                document.reanchoring = Some(operation);
+            }
+            (document.clone(), outcome, operation)
         };
-        let edit = match reanchor_block(&document.text) {
+        let edit = match outcome {
             Ok(ReanchorOutcome::Rewritten(edit)) => edit,
             Ok(ReanchorOutcome::Unresolved(count)) => {
                 self.client
@@ -1174,7 +1191,18 @@ impl TerraphimLspServer {
             document.version,
             vec![convert::text_edit(&index, &edit)],
         );
-        match self.client.apply_edit(edit).await {
+        let response = self.client.apply_edit(edit).await;
+        // A negative acknowledgement permits retry. An old response cannot
+        // clear a newer operation (including one after close/reopen).
+        if !matches!(&response, Ok(response) if response.applied) {
+            let mut documents = self.documents.write().await;
+            if let Some(document) = documents.get_mut(uri)
+                && document.reanchoring == Some(operation)
+            {
+                document.reanchoring = None;
+            }
+        }
+        match response {
             Ok(response) if response.applied => {
                 self.wait_for_change(uri, document.version).await;
             }
