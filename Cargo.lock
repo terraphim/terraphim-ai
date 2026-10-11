@@ -8351,6 +8351,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "tempfile",
  "terraphim_alternatives 0.1.0 (git+https://git.terraphim.cloud/terraphim/terraphim-editor.git?rev=9a1b901)",
  "terraphim_lsp_core",
  "terraphim_types",

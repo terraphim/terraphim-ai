@@ -599,7 +599,12 @@ async fn authored_kg_synonyms_follow_committed_changes_history_and_reopen() {
     );
     assert!(registered.contains("decision → concept 1"), "{registered}");
     assert!(registered.contains("judgment → concept 1"), "{registered}");
-    let saved = terraphim_alternatives::write(&parsed(&created));
+    let serialized = terraphim_alternatives::write(&parsed(&created));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("authored-synonyms.md");
+    std::fs::write(&path, serialized.as_bytes()).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(saved, serialized, "reopen uses actual saved file bytes");
     server
         .did_close(DidCloseTextDocumentParams {
             text_document: TextDocumentIdentifier { uri: uri() },
