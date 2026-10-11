@@ -2101,6 +2101,16 @@ impl LanguageServer for TerraphimLspServer {
         }
         if let Some(span) = &stored {
             sections.push(stored_section(span));
+            if let Some(group) = terraphim_lsp_core::stored_synonym_group_at(&text, offset) {
+                let current = &text[span.range.bytes()];
+                let membership = group
+                    .synonyms_of(current)
+                    .iter()
+                    .map(|term| format!("- {term} → concept 1"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                sections.push(format!("**Document KG synonyms** (span `{}`; local concept 1)\n\n```markdown\n{}```\n\n{}", group.span_id, group.markdown, membership));
+            }
         }
         if let Some(matched) = matched {
             let synonyms: Vec<String> = self

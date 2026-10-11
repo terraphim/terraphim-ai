@@ -564,3 +564,88 @@ async fn a_malformed_block_or_stale_anchor_falls_back_to_the_kg() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn authored_kg_synonyms_follow_committed_changes_history_and_reopen() {
+    let body = "An original decision.";
+    let (service, _socket) = open_server(body, true).await;
+    let server = service.inner();
+    let start = lsp_position(body, byte_of(body, "decision"));
+    let end = lsp_position(body, byte_of(body, "decision") + "decision".len());
+    let result = server.execute_command(ExecuteCommandParams {
+        command: terraphim_lsp::commands::ADD_ALTERNATIVE.to_string(),
+        arguments: vec![serde_json::json!({"uri":uri(),"version":1,"range":{"start":start,"end":end},"text":"Judgment","kind":"word"})],
+        work_done_progress_params: Default::default(),
+    }).await.unwrap().unwrap();
+    let edit: WorkspaceEdit = serde_json::from_value(result).unwrap();
+    let action = CodeAction {
+        title: String::new(),
+        edit: Some(edit),
+        ..Default::default()
+    };
+    let (version, edits) = versioned_edits(&action);
+    assert_eq!(version, Some(1));
+    let created = apply(body, &edits);
+    // Calculating the actual server edit cannot publish a document concept.
+    let before = hover_text(server, body, "decision").await.unwrap();
+    assert!(!before.contains("Document KG synonyms"));
+    change(server, &created, 2).await;
+    let registered = hover_text(server, &created, "decision").await.unwrap();
+    eprintln!("ACTUAL AUTHORED KG HOVER OUTPUT:\n{registered}");
+    assert!(registered.contains("Document KG synonyms"), "{registered}");
+    assert!(
+        registered.contains("synonyms:: decision, Judgment"),
+        "{registered}"
+    );
+    assert!(registered.contains("decision → concept 1"), "{registered}");
+    assert!(registered.contains("judgment → concept 1"), "{registered}");
+    let saved = terraphim_alternatives::write(&parsed(&created));
+    server
+        .did_close(DidCloseTextDocumentParams {
+            text_document: TextDocumentIdentifier { uri: uri() },
+        })
+        .await;
+    assert!(hover_text(server, &saved, "decision").await.is_none());
+    server
+        .did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri(),
+                language_id: "markdown".into(),
+                version: 1,
+                text: saved.clone(),
+            },
+        })
+        .await;
+    assert_eq!(
+        hover_text(server, &saved, "decision").await,
+        Some(registered.clone())
+    );
+    let (reopened, _socket2) = open_server(&saved, true).await;
+    assert_eq!(
+        hover_text(reopened.inner(), &saved, "decision").await,
+        Some(registered.clone())
+    );
+    change(server, body, 3).await;
+    assert!(
+        !hover_text(server, body, "decision")
+            .await
+            .unwrap()
+            .contains("Document KG synonyms")
+    );
+    change(server, &created, 4).await;
+    assert_eq!(
+        hover_text(server, &created, "decision").await,
+        Some(registered)
+    );
+    let mut document = parsed(&created);
+    let id = document.annotations.spans[0].id.clone();
+    document.remove_alternative(&id, 1).unwrap();
+    let removed = terraphim_alternatives::write(&document);
+    change(server, &removed, 5).await;
+    assert!(
+        !hover_text(server, &removed, "decision")
+            .await
+            .unwrap()
+            .contains("Document KG synonyms")
+    );
+}

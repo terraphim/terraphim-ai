@@ -125,3 +125,6 @@ pub use terraphim_lab::{CutId, LabConfig, LabError, MarkKind, TrimLevel, TrimPla
 
 /// Re-exported so callers can build a thesaurus without a direct dependency.
 pub use terraphim_types::Thesaurus;
+
+/// Authored span registration through the shared KG synonym types.
+pub use stored::stored_synonym_group_at;

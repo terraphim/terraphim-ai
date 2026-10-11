@@ -148,6 +148,22 @@ pub fn stored_span_at(text: &str, offset: usize) -> Option<StoredSpan> {
     })
 }
 
+/// Register the live authored span with the shared Terraphim KG parser/types.
+/// Detached spans and malformed blocks never publish searchable synonyms.
+/// Registration is derived from this committed source, without a global cache.
+pub fn stored_synonym_group_at(
+    text: &str,
+    offset: usize,
+) -> Option<terraphim_alternatives::SynonymGroup> {
+    let span = stored_span_at(text, offset)?;
+    let mut document = parse(text).ok()?;
+    document.reanchor();
+    document
+        .synonym_groups()
+        .into_iter()
+        .find(|group| group.span_id == span.span_id)
+}
+
 /// The body ranges of every stored span and ghost that can be placed, in
 /// body order. Empty without a block or with a malformed one.
 pub fn stored_anchor_ranges(text: &str) -> Vec<TextRange> {
