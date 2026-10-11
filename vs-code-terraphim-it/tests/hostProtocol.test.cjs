@@ -174,3 +174,54 @@ test('failed export with clean source releases once and an obsolete duplicate ca
   assert.equal(bridge.receive(refusal),false); assert.equal(bridge.pending.proposal.id,fresh.id);
   bridge.receive(ack(fresh,2)); assert.equal(bridge.current.source,'B'); bridge.dispose();
 });
+
+
+test('captured native alternative removal/undo/redo outputs register typed KG synonyms after real file reopen', async () => {
+  const original = await fs.readFile(path.join(__dirname,'fixtures/native-three-alternatives.md'),'utf8');
+  const removed = await fs.readFile(path.join(__dirname,'fixtures/native-removed-alternative.md'),'utf8');
+  const { bridge } = await setup('native-captured', original);
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(),'terraphim-native-reopen-'));
+  try {
+    const output = path.join(directory,'writing.md');
+    for (const [revision, source, terms] of [
+      [1,original,['paperclip','eraser','thumbtack']],
+      [2,removed,['paperclip','eraser']],
+      [3,original,['paperclip','eraser','thumbtack']],
+      [4,removed,['paperclip','eraser']],
+    ]) {
+      if (revision > 1) bridge.receive({protocol:1,type:'sync',resource:bridge.current.resource,
+        session:bridge.current.session,revision,source});
+      await fs.writeFile(output,bridge.current.source);
+      const saved = await fs.readFile(output,'utf8');
+      assert.equal(saved, source);
+      const reopened = await realEngine('reopened-'+revision,saved);
+      try {
+        const annotations = JSON.parse(reopened.snapshot()).projection.annotations;
+        assert.equal(annotations.ghosts[0].anchor.text,'Ghost this aside.');
+        assert.equal(annotations.overflow,'Move this paragraph to Overflow.');
+        const group = annotations.synonymGroups[0], id = annotations.spans[0].id;
+        assert.equal(group.markdown,'synonyms:: '+terms.join(', ')+'\n');
+        for (const term of terms) assert.deepEqual(JSON.parse(reopened.synonyms_for(id,term)),terms);
+        assert.equal(new Set(terms.map(term=>group.thesaurus.data[term].id)).size,1);
+        if (!terms.includes('thumbtack')) assert.deepEqual(JSON.parse(reopened.synonyms_for(id,'thumbtack')),[]);
+      } finally { reopened.free(); }
+    }
+  } finally { bridge.dispose(); await fs.rm(directory,{recursive:true}); }
+});
+
+
+test('bundled local role enables real WASM protected trim and KG alternatives', async () => {
+  const engine = await realEngine('local-role');
+  try {
+    bindings.kg_clear_thesaurus();
+    bindings.open_document('This is a decision. It is really quite useful, and it is very helpful.');
+    assert.throws(() => bindings.trim_plan_json(), /role_required/);
+    const role = await fs.readFile(path.join(bundled,'roles/default.json'),'utf8');
+    bindings.kg_load_thesaurus(role);
+    const state = JSON.parse(bindings.kg_role_snapshot_json());
+    assert.equal(state.loaded,true); assert.equal(state.protectionReady,true);
+    assert.doesNotThrow(() => bindings.trim_plan_json());
+    const terms = bindings.kg_lookup_selection(10,18);
+    assert.ok(JSON.stringify(terms).includes('judgment'));
+  } finally { bindings.kg_clear_thesaurus(); engine.free(); }
+});

@@ -12,6 +12,12 @@
     md.alignDocumentModel(api);
     return api.save_document();
   };
+  function dispatchCommand(type) {
+    // Save/export must include pending annotation-only and debounced Overflow
+    // changes, then wait for their exact native ACK before the host command.
+    if (type === 'save' || type === 'export') bridge.submit(serialise());
+    bridge.command(type);
+  }
   function hostHistoryTarget(target) {
     return TerraphimHostBridge.ownsHistory({
       inSurface:editor.markdownEditor.surface.root.contains(target),
@@ -62,6 +68,15 @@
         bindings, assetBase:assets, allowExternalAssets:true, dirtyTitle:false,
         config:{ historyOwner:{ undo:() => bridge.command('undo'), redo:() => bridge.command('redo') }, hostManaged:true, fileSystemAccess:false, standalone:false, documentKey:message.resource },
       });
+      // The bundled local role enables KG alternatives and protected Lab trim.
+      // Keep editing available if role loading fails; Lab reports its disabled state.
+      try {
+        const role = await fetch(assets+'roles/default.json');
+        if (!role.ok) throw new Error(`Local role returned ${role.status}`);
+        editor.markdownEditor.loadThesaurus(await role.text());
+      } catch (error) {
+        notice.hidden = false; notice.textContent = `Terraphim local role unavailable: ${String(error)}`;
+      }
       editor.openDocument(bindings.host_presentation_source(message.source),message.resource);
       bridge = new TerraphimHostBridge({
         engine:new bindings.TerraphimHostSession(message.resource,message.session,message.revision,message.source),
@@ -82,10 +97,13 @@
       };
       if (startupSync) { bridge.receive(startupSync); startupSync = undefined; }
       editor.markdownEditor.surface.onChange(changed);
+      // Ghost/revive changes annotations without changing surface text.
+      // Submit the native transaction before Save/Undo can cross the host barrier.
+      container.addEventListener('te:ghosts-change',changed);
       container.addEventListener('te:overflow-change',changed);
       for (const [eventName, command] of [['te:save','save'],['te:open','open'],['te:markdown','export']]) {
         document.addEventListener(eventName,event => {
-          event.preventDefault(); bridge.command(command);
+          event.preventDefault(); dispatchCommand(command);
         });
       }
       document.addEventListener('keydown',event => {
@@ -97,7 +115,7 @@
         else if (key === 'o' && !event.shiftKey) command = 'open';
         else if (inSurface && key === 'z') command = event.shiftKey ? 'redo' : 'undo';
         else if (inSurface && key === 'y' && !event.shiftKey) command = 'redo';
-        if (command) { event.preventDefault(); event.stopImmediatePropagation(); bridge.command(command); }
+        if (command) { event.preventDefault(); event.stopImmediatePropagation(); dispatchCommand(command); }
       },true);
       container.addEventListener('beforeinput',event => {
         if (event.inputType !== 'historyUndo' && event.inputType !== 'historyRedo') return;

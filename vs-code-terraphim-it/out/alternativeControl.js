@@ -147,8 +147,10 @@ class AlternativeControlProvider {
                 else if (message.type === 'undo' || message.type === 'redo') {
                     await vscode.commands.executeCommand(message.type);
                 }
-                else if (message.type === 'save')
-                    await document.save();
+                else if (message.type === 'save') {
+                    if (!await document.save())
+                        throw new Error('Document save was cancelled or refused');
+                }
                 else if (message.type === 'open') {
                     const selected = await vscode.window.showOpenDialog({ canSelectMany: false, filters: { Markdown: ['md'] } });
                     if (selected?.[0] && !disposed)
