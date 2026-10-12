@@ -1064,6 +1064,134 @@ async fn graph_and_clean_exports_refuse_dangling_output_symlinks() {
     }
 }
 
+#[test]
+fn graph_and_clean_exports_refuse_source_changes_during_file_inspection() {
+    // Occupy the real blocking pool so the actual filesystem inspection waits.
+    // This schedules a real didChange/close/reopen after the export snapshot,
+    // without replacing the filesystem or introducing a production test hook.
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            for (command, suffix) in [
+                (commands::EXPORT_KNOWLEDGE_GRAPH, "knowledge-graph.json"),
+                (commands::EXPORT, "clean.md"),
+            ] {
+                for change in ["edit", "close", "reopen"] {
+                    let directory = tempfile::tempdir().unwrap();
+                    let source_path = directory.path().join("brief.md");
+                    let source = Url::from_file_path(&source_path).unwrap();
+                    let original = authored_graph_document();
+                    std::fs::write(&source_path, &original).unwrap();
+                    let target = directory.path().join(format!("brief.{suffix}"));
+                    let previous = "Previous output must remain unchanged.\n";
+                    std::fs::write(&target, previous).unwrap();
+                    let mut harness = Harness::start(
+                        ZED,
+                        json!({"lab": {"trigger": "command"}}),
+                        source.clone(),
+                        &original,
+                    )
+                    .await;
+                    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+                    let (release_tx, release_rx) = std::sync::mpsc::channel();
+                    let occupying = tokio::task::spawn_blocking(move || {
+                        entered_tx.send(()).unwrap();
+                        let _ = release_rx.recv();
+                    });
+                    entered_rx.await.unwrap();
+                    let (server, client) = (harness.service.inner(), &mut harness.client);
+                    let mut run = Box::pin(server.execute_command(ExecuteCommandParams {
+                        command: command.into(),
+                        arguments: vec![json!({"uri": source, "version": 1})],
+                        work_done_progress_params: Default::default(),
+                    }));
+                    assert!(futures::poll!(&mut run).is_pending());
+                    let updated = "Revised brief has no authored alternatives.\n";
+                    if change == "edit" {
+                        server
+                            .did_change(DidChangeTextDocumentParams {
+                                text_document: VersionedTextDocumentIdentifier {
+                                    uri: source.clone(),
+                                    version: 2,
+                                },
+                                content_changes: vec![TextDocumentContentChangeEvent {
+                                    range: None,
+                                    range_length: None,
+                                    text: updated.into(),
+                                }],
+                            })
+                            .await;
+                    } else {
+                        server
+                            .did_close(DidCloseTextDocumentParams {
+                                text_document: TextDocumentIdentifier {
+                                    uri: source.clone(),
+                                },
+                            })
+                            .await;
+                        if change == "reopen" {
+                            server
+                                .did_open(DidOpenTextDocumentParams {
+                                    text_document: TextDocumentItem {
+                                        uri: source.clone(),
+                                        language_id: "markdown".into(),
+                                        version: 1,
+                                        text: updated.into(),
+                                    },
+                                })
+                                .await;
+                        }
+                    }
+                    release_tx.send(()).unwrap();
+                    occupying.await.unwrap();
+                    let respond = async {
+                        let request = client.next("workspace/applyEdit").await;
+                        let params: ApplyWorkspaceEditParams =
+                            serde_json::from_value(request.params().cloned().unwrap()).unwrap();
+                        let (_, edits) = versioned_edits(&params.edit);
+                        let output =
+                            apply_edits_lsp(&std::fs::read_to_string(&target).unwrap(), &edits);
+                        std::fs::write(&target, output).unwrap();
+                        client.reply(&request, json!({"applied": true})).await;
+                        client
+                            .answer("window/showDocument", json!({"success": true}))
+                            .await;
+                        std::future::pending::<()>().await;
+                    };
+                    let result = tokio::time::timeout(Duration::from_secs(5), async {
+                        tokio::select! {
+                            result = run => result,
+                            () = respond => unreachable!("response waits for export completion"),
+                        }
+                    })
+                    .await
+                    .expect("export must finish after the inspection is released");
+                    assert_eq!(
+                        std::fs::read_to_string(&target).unwrap(),
+                        previous,
+                        "{command}: {change}"
+                    );
+                    assert_eq!(std::fs::read_to_string(&source_path).unwrap(), original);
+                    assert_eq!(
+                        result.unwrap_err().code,
+                        ErrorCode::ContentModified,
+                        "{command}: {change}"
+                    );
+                    assert!(
+                        client
+                            .quiet()
+                            .await
+                            .iter()
+                            .all(|request| request.method() != "workspace/applyEdit")
+                    );
+                }
+            }
+        });
+}
+
 #[tokio::test]
 async fn export_writes_the_clean_file_beside_the_document() {
     let mut harness = Harness::start(ZED, json!({}), uri(), &exportable()).await;

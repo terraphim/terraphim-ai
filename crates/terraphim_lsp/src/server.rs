@@ -1250,7 +1250,9 @@ impl TerraphimLspServer {
             && self.create_file.load(Ordering::Relaxed);
         let mut written = false;
         if let Some(target) = target.as_ref().filter(|_| can_write) {
-            written = self.write_export(&args.uri, target, &markdown).await;
+            written = self
+                .write_export(&args.uri, &document, target, &markdown)
+                .await?;
         }
         Ok(Some(serde_json::json!({
             "markdown": markdown,
@@ -1275,9 +1277,9 @@ impl TerraphimLspServer {
             && self.create_file.load(Ordering::Relaxed);
         let mut written = false;
         if let Some(target) = target.as_ref().filter(|_| can_write) {
-            self.checked_document(&args.uri, Some(document.version))
+            written = self
+                .write_export(&args.uri, &document, target, &json)
                 .await?;
-            written = self.write_export(&args.uri, target, &json).await;
         }
         Ok(Some(
             serde_json::json!({"graph": graph, "uri": target, "written": written}),
@@ -1343,12 +1345,19 @@ impl TerraphimLspServer {
     }
 
     /// Create (or replace) `target` with `markdown` through the client, then
-    /// show it when the client can. False when the client did not apply it.
-    async fn write_export(&self, source: &Url, target: &Url, markdown: &str) -> bool {
+    /// show it when the client can. False when the client did not apply it;
+    /// ContentModified when destination inspection outlives the source snapshot.
+    async fn write_export(
+        &self,
+        source: &Url,
+        snapshot: &OpenDocument,
+        target: &Url,
+        markdown: &str,
+    ) -> Result<bool> {
         if !self.export_target_is_separate(source, target).await {
             self.client.show_message(MessageType::WARNING,
                 "terraphim-lsp: choose an independent export file; the destination may alias the source or another open document.").await;
-            return false;
+            return Ok(false);
         }
         let open = self.documents.read().await.get(target).cloned();
         let disk = if let Ok(path) = target.to_file_path() {
@@ -1357,11 +1366,11 @@ impl TerraphimLspServer {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => {
                     log::warn!("terraphim_lsp: cannot inspect export target: {error}");
-                    return false;
+                    return Ok(false);
                 }
             }
         } else {
-            return false;
+            return Ok(false);
         };
         if let Some(document) = open.as_ref() {
             let generated = self.exported.read().await.get(target).cloned();
@@ -1370,7 +1379,7 @@ impl TerraphimLspServer {
             {
                 self.client.show_message(MessageType::WARNING,
                     "terraphim-lsp: the export buffer has unconfirmed changes; save or close it before exporting again.").await;
-                return false;
+                return Ok(false);
             }
         }
         let previous = open
@@ -1412,7 +1421,25 @@ impl TerraphimLspServer {
         // Refresh protection after inspecting output buffers and disk contents;
         // neither a newly opened alias nor a changed link may cross that work.
         if !self.export_target_is_separate(source, target).await {
-            return false;
+            return Ok(false);
+        }
+        // Filesystem checks above yield to didChange/close/open notifications.
+        // Check both version and text immediately before dispatch; reopening a
+        // different document at the same URI can restart its version sequence.
+        if !self
+            .documents
+            .read()
+            .await
+            .get(source)
+            .is_some_and(|current| {
+                current.version == snapshot.version && current.text == snapshot.text
+            })
+        {
+            return Err(tower_lsp::jsonrpc::Error {
+                code: tower_lsp::jsonrpc::ErrorCode::ContentModified,
+                message: "Source document changed or closed while preparing export".into(),
+                data: None,
+            });
         }
         let applied = match self.client.apply_edit(edit).await {
             Ok(response) => response.applied,
@@ -1441,7 +1468,7 @@ impl TerraphimLspServer {
                 log::debug!("terraphim_lsp: showDocument failed: {error}");
             }
         }
-        applied
+        Ok(applied)
     }
 
     /// "Stash in Overflow" for the selection `range` and "Pull back:
