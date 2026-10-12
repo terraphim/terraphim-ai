@@ -94,7 +94,7 @@ pub use engine::{
     AlternativeSet, Analysis, CoreError, KgEngine, Replacement, SynonymPosition, TermMatch,
     TextEdit, apply_edits,
 };
-pub use export::{ExportError, export_clean};
+pub use export::{ExportError, KnowledgeGraphExportError, export_clean, export_knowledge_graph};
 pub use ghost::{
     GhostAvailability, GhostEdited, GhostError, ghost_availability, ghost_range, revive_range,
 };

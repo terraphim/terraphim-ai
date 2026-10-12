@@ -13,6 +13,7 @@ license = "Apache-2.0"
 readme = "README.md"
 
 [dependencies]
+same-file = "1.0.6"
 # Pure analysis core (also consumed in-process by terraphim-editor as WASM).
 terraphim_lsp_core = { path = "../terraphim_lsp_core", version = "1.23.0", registry = "terraphim" }
 terraphim_types = { version = "1.22.2", registry = "terraphim" }
@@ -30,7 +31,7 @@ tempfile = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 futures = "0.3"
 # Reads back the blocks the add-alternative command writes.
-terraphim_alternatives = { git = "https://git.terraphim.cloud/terraphim/terraphim-editor.git", rev = "9a1b901", version = "0.1.0" }
+terraphim_alternatives = { git = "https://git.terraphim.cloud/terraphim/terraphim-editor.git", rev = "05d0aa50151c131db4a3b30b56aba67c00add5fc", version = "0.1.0" }
 criterion = "0.8"
 
 [[bench]]

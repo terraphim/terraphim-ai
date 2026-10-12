@@ -85,6 +85,10 @@ pub const TRIM_NEXT: &str = "terraphim.trim.next";
 /// `workspace/applyEdit`, and returns the text either way.
 pub const EXPORT: &str = "terraphim.export";
 
+/// Export document synonyms to `<stem>.knowledge-graph.json` via the client.
+/// Returns `{ graph, uri, written }`, preserving the original document and role.
+pub const EXPORT_KNOWLEDGE_GRAPH: &str = "terraphim.export_knowledge_graph";
+
 /// Every command the server executes, as advertised in
 /// `executeCommandProvider.commands`.
 pub const ALL: &[&str] = &[
@@ -97,6 +101,7 @@ pub const ALL: &[&str] = &[
     TRIM_MAKE_CUTS,
     TRIM_NEXT,
     EXPORT,
+    EXPORT_KNOWLEDGE_GRAPH,
 ];
 
 /// Arguments of [`ADD_ALTERNATIVE`].

@@ -1,24 +1,20 @@
 {
   "name": "terraphim-it",
   "displayName": "Terraphim It",
-  "description": "Apply Current Terraphim AI role to the current text",
-  "version": "0.0.4",
+  "description": "Intelligent Markdown editor with alternatives, knowledge-graph synonyms and role-based suggestions",
+  "version": "0.1.0",
   "publisher": "applied-knowledge-systems",
   "private": true,
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/terraphim/terraphim-ai"
   },
   "engines": {
-    "vscode": "^1.74.0"
+    "vscode": "^1.126.0"
   },
   "categories": [
     "AI",
-    "Programming Languages",
-    "Education",
-    "Machine Learning",
-    "Data Science",
     "Other",
     "Snippets"
   ],
@@ -56,6 +52,10 @@
       {
         "command": "terraphimIt.openAlternativeControl",
         "title": "Terraphim: Open Alternative Control"
+      },
+      {
+        "command": "terraphimIt.exportKnowledgeGraph",
+        "title": "Terraphim: Export Document Knowledge Graph"
       }
     ],
     "configuration": {
@@ -109,7 +109,11 @@
     "update-ontologies": "npx ad-generate ontologies",
     "build-rust": "wasm-pack build rust-lib --target nodejs",
     "test:host": "node --test tests/hostProtocol.test.cjs",
-    "test:assets": "python3 -m unittest discover -s tests -p editor_assets_test.py"
+    "test:assets": "python3 -m unittest discover -s tests -p \"*_test.py\"",
+    "test:export": "node --test tests/knowledgeGraphExport.test.cjs tests/exportIntent.test.cjs tests/exportTarget.test.cjs",
+    "editor:fetch": "python3 scripts/released_editor.py",
+    "package:vsix": "vsce package --pre-release --out terraphim-it.vsix",
+    "test:native": "node tests/runPackaged.cjs"
   },
   "devDependencies": {
     "@types/node": "^20.16.10",
@@ -117,7 +121,10 @@
     "@typescript-eslint/eslint-plugin": "^7.14.0",
     "@typescript-eslint/parser": "^7.14.0",
     "eslint": "^8.26.0",
-    "typescript": "^5.6"
+    "typescript": "^5.6",
+    "@vscode/vsce": "4.0.0",
+    "ovsx": "1.2.0",
+    "@vscode/test-electron": "3.1.0"
   },
   "dependencies": {
     "@tomic/cli": "0.40.0",

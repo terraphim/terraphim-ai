@@ -780,6 +780,288 @@ fn exportable() -> String {
 #[tokio::test]
 async fn export_is_advertised() {
     assert!(commands::ALL.contains(&commands::EXPORT));
+    assert!(commands::ALL.contains(&commands::EXPORT_KNOWLEDGE_GRAPH));
+}
+
+fn authored_graph_document() -> String {
+    let body = "Risk: delivery may slip.\n";
+    let added = terraphim_lsp::core::add_alternative(
+        body,
+        TextRange::from_bytes(body, 0, 4),
+        "Concern",
+        None,
+    )
+    .unwrap();
+    apply_edits(body, &[added.edit])
+}
+
+#[tokio::test]
+async fn knowledge_graph_export_uses_actual_registration_and_rejects_stale_versions() {
+    let mut harness = Harness::start(
+        Caps {
+            apply_edit: false,
+            ..ZED
+        },
+        json!({}),
+        uri(),
+        &authored_graph_document(),
+    )
+    .await;
+    let result = harness
+        .execute(commands::EXPORT_KNOWLEDGE_GRAPH, export_args(Some(1)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        result["graph"]["data"]["risk"]["id"],
+        result["graph"]["data"]["concern"]["id"]
+    );
+    assert!(result["graph"]["data"]["risk"]["id"].is_number());
+    assert_eq!(result["written"], false);
+    assert_eq!(result["uri"], "file:///tmp/notes.knowledge-graph.json");
+    let error = harness
+        .execute(commands::EXPORT_KNOWLEDGE_GRAPH, export_args(Some(7)))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::ContentModified);
+}
+
+#[tokio::test]
+async fn knowledge_graph_export_client_writes_actual_file_and_preserves_source() {
+    let directory = tempfile::tempdir().unwrap();
+    let source_path = directory.path().join("brief.md");
+    let source = Url::from_file_path(&source_path).unwrap();
+    let target = directory.path().join("brief.knowledge-graph.json");
+    let original = authored_graph_document();
+    std::fs::write(&source_path, &original).unwrap();
+    let mut harness = Harness::start(ZED, json!({}), source.clone(), &original).await;
+    let (server, client) = (harness.service.inner(), &mut harness.client);
+    let run = server.execute_command(ExecuteCommandParams {
+        command: commands::EXPORT_KNOWLEDGE_GRAPH.into(),
+        arguments: vec![json!({"uri": source, "version": 1})],
+        work_done_progress_params: Default::default(),
+    });
+    let respond = async {
+        let request = client.next("workspace/applyEdit").await;
+        let params: ApplyWorkspaceEditParams =
+            serde_json::from_value(request.params().cloned().unwrap()).unwrap();
+        let DocumentChanges::Operations(operations) = params.edit.document_changes.unwrap() else {
+            panic!("operations expected")
+        };
+        let [
+            DocumentChangeOperation::Op(ResourceOp::Create(create)),
+            DocumentChangeOperation::Edit(edit),
+        ] = operations.as_slice()
+        else {
+            panic!("create and edit expected")
+        };
+        assert_eq!(create.uri.to_file_path().unwrap(), target);
+        assert_eq!(create.options.as_ref().unwrap().overwrite, Some(false));
+        let edits: Vec<_> = edit
+            .edits
+            .iter()
+            .map(|edit| match edit {
+                OneOf::Left(edit) => edit.clone(),
+                _ => panic!("plain edit expected"),
+            })
+            .collect();
+        let output = apply_edits_lsp("", &edits);
+        std::fs::write(&target, &output).unwrap();
+        let actual: Value =
+            serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+        assert_eq!(actual["data"]["concern"]["nterm"], "risk");
+        client.reply(&request, json!({"applied": true})).await;
+        client
+            .answer("window/showDocument", json!({"success": true}))
+            .await;
+    };
+    let (result, ()) = tokio::join!(run, respond);
+    assert_eq!(result.unwrap().unwrap()["written"], true);
+    assert_eq!(std::fs::read_to_string(source_path).unwrap(), original);
+    let actual: Value = serde_json::from_slice(&std::fs::read(target).unwrap()).unwrap();
+    assert_eq!(
+        actual["data"]["risk"]["id"],
+        actual["data"]["concern"]["id"]
+    );
+}
+
+/// Exercise the real server request and apply any emitted edit to real files.
+/// A refusal must finish without sending an edit; before the alias guard this
+/// client writes through the link and the source-preservation assertion fails.
+async fn export_applying_to_disk(
+    harness: &mut Harness,
+    command: &str,
+    source: &Url,
+) -> (Value, usize) {
+    let (server, client) = (harness.service.inner(), &mut harness.client);
+    let mut applied = 0;
+    let run = server.execute_command(ExecuteCommandParams {
+        command: command.into(),
+        arguments: vec![json!({"uri": source, "version": 1})],
+        work_done_progress_params: Default::default(),
+    });
+    let respond = async {
+        loop {
+            let request = client.next("workspace/applyEdit").await;
+            let params: ApplyWorkspaceEditParams =
+                serde_json::from_value(request.params().cloned().unwrap()).unwrap();
+            let edits = match params.edit.document_changes.unwrap() {
+                DocumentChanges::Edits(edits) => edits,
+                DocumentChanges::Operations(operations) => operations
+                    .into_iter()
+                    .map(|operation| match operation {
+                        DocumentChangeOperation::Edit(edit) => edit,
+                        _ => panic!("an existing alias must not be recreated"),
+                    })
+                    .collect(),
+            };
+            for edit in edits {
+                let path = edit.text_document.uri.to_file_path().unwrap();
+                let before = std::fs::read_to_string(&path).unwrap();
+                let edits: Vec<_> = edit
+                    .edits
+                    .into_iter()
+                    .map(|edit| match edit {
+                        OneOf::Left(edit) => edit,
+                        _ => panic!("plain edit expected"),
+                    })
+                    .collect();
+                std::fs::write(&path, apply_edits_lsp(&before, &edits)).unwrap();
+                applied += 1;
+            }
+            client.reply(&request, json!({"applied": true})).await;
+            client
+                .answer("window/showDocument", json!({"success": true}))
+                .await;
+        }
+    };
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            result = run => result.unwrap().unwrap(),
+            () = respond => unreachable!("client response loop does not end"),
+        }
+    })
+    .await
+    .expect("an alias refusal completes without waiting for a client edit");
+    (result, applied)
+}
+
+async fn assert_export_alias_refused(
+    link: fn(&std::path::Path, &std::path::Path),
+    other_open: bool,
+) {
+    for (command, suffix) in [
+        (commands::EXPORT_KNOWLEDGE_GRAPH, "knowledge-graph.json"),
+        (commands::EXPORT, "clean.md"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let source_path = directory.path().join("brief.md");
+        let source = Url::from_file_path(&source_path).unwrap();
+        let original = authored_graph_document();
+        std::fs::write(&source_path, &original).unwrap();
+        let mut harness = Harness::start(ZED, json!({}), source.clone(), &original).await;
+        let protected_path = if other_open {
+            let path = directory.path().join("other.md");
+            std::fs::write(&path, "Saved other document.\n").unwrap();
+            harness
+                .server()
+                .did_open(DidOpenTextDocumentParams {
+                    text_document: TextDocumentItem {
+                        uri: Url::from_file_path(&path).unwrap(),
+                        language_id: "markdown".into(),
+                        version: 4,
+                        text: "Unsaved changes in another document.\n".into(),
+                    },
+                })
+                .await;
+            path
+        } else {
+            source_path.clone()
+        };
+        let protected_bytes = std::fs::read(&protected_path).unwrap();
+        let target = directory.path().join(format!("brief.{suffix}"));
+        link(&protected_path, &target);
+        let (result, applied) = export_applying_to_disk(&mut harness, command, &source).await;
+        assert_eq!(std::fs::read(&source_path).unwrap(), original.as_bytes());
+        assert_eq!(std::fs::read(&protected_path).unwrap(), protected_bytes);
+        assert_eq!(std::fs::read(&target).unwrap(), protected_bytes);
+        assert_eq!(
+            applied, 0,
+            "a protected alias must receive no workspace edit"
+        );
+        assert_eq!(result["written"], false);
+        if command == commands::EXPORT_KNOWLEDGE_GRAPH {
+            assert_eq!(result["graph"]["data"]["concern"]["nterm"], "risk");
+        }
+    }
+}
+
+#[tokio::test]
+async fn graph_and_clean_exports_refuse_source_hard_links() {
+    assert_export_alias_refused(
+        |source, target| std::fs::hard_link(source, target).unwrap(),
+        false,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn graph_and_clean_exports_refuse_dirty_open_document_hard_links() {
+    assert_export_alias_refused(
+        |source, target| std::fs::hard_link(source, target).unwrap(),
+        true,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn graph_and_clean_exports_refuse_source_symlinks() {
+    assert_export_alias_refused(
+        |source, target| std::os::unix::fs::symlink(source, target).unwrap(),
+        false,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn graph_and_clean_exports_refuse_dirty_open_document_symlinks() {
+    assert_export_alias_refused(
+        |source, target| std::os::unix::fs::symlink(source, target).unwrap(),
+        true,
+    )
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn graph_and_clean_exports_refuse_dangling_output_symlinks() {
+    for (command, suffix) in [
+        (commands::EXPORT_KNOWLEDGE_GRAPH, "knowledge-graph.json"),
+        (commands::EXPORT, "clean.md"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let source_path = directory.path().join("brief.md");
+        let source = Url::from_file_path(&source_path).unwrap();
+        let original = authored_graph_document();
+        std::fs::write(&source_path, &original).unwrap();
+        let mut harness = Harness::start(ZED, json!({}), source.clone(), &original).await;
+        let target = directory.path().join(format!("brief.{suffix}"));
+        let absent = directory.path().join("not-yet-created.md");
+        std::os::unix::fs::symlink(&absent, &target).unwrap();
+        let (result, applied) = export_applying_to_disk(&mut harness, command, &source).await;
+        assert_eq!(result["written"], false);
+        assert_eq!(applied, 0);
+        assert_eq!(std::fs::read_to_string(source_path).unwrap(), original);
+        assert!(!absent.exists());
+        assert!(
+            std::fs::symlink_metadata(target)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
 }
 
 #[tokio::test]

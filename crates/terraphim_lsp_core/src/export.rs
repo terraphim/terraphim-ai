@@ -10,6 +10,31 @@ use terraphim_alternatives::parse;
 
 use crate::diagnostic::DiagnosticCode;
 
+/// Why authored synonym groups could not be shared as a single thesaurus.
+#[derive(Debug, thiserror::Error)]
+pub enum KnowledgeGraphExportError {
+    /// Invalid annotations must be repaired before exporting.
+    #[error("invalid annotation block: {0}")]
+    InvalidBlock(String),
+    /// Conflicting concepts cannot be flattened without changing meaning.
+    #[error(transparent)]
+    ConflictingConcept(#[from] terraphim_alternatives::SynonymExportError),
+}
+
+/// Export attached document alternatives using Terraphim synonym parser/types.
+///
+/// The shared role and document remain unchanged. Detached groups are excluded.
+///
+/// # Errors
+/// Refuses malformed annotations and synonyms belonging to conflicting groups.
+pub fn export_knowledge_graph(
+    text: &str,
+) -> Result<terraphim_types::Thesaurus, KnowledgeGraphExportError> {
+    let document = parse(text)
+        .map_err(|error| KnowledgeGraphExportError::InvalidBlock(error.kind.to_string()))?;
+    Ok(document.export_synonym_thesaurus()?)
+}
+
 /// Why a document could not be exported. Nothing is produced rather than a
 /// text that might still hold ghosted words.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

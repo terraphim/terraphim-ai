@@ -5,18 +5,27 @@
   const container = document.getElementById('editor');
   const notice = document.getElementById('host-notice');
   const assets = document.body.dataset.assets;
-  let editor, bridge, bindings, loading, adopting = false, startupSync;
+  const exports = new TerraphimExportIntent();
+  let editor;
+  let bridge;
+  let bindings;
+  let loading;
+  let adopting = false;
+  let startupSync;
   const serialise = () => {
     const md = editor.markdownEditor;
     const api = md.documentApi();
     md.alignDocumentModel(api);
     return api.save_document();
   };
-  function dispatchCommand(type) {
+  function dispatchCommand(type, format = 'markdown') {
     // Save/export must include pending annotation-only and debounced Overflow
     // changes, then wait for their exact native ACK before the host command.
-    if (type === 'save' || type === 'export') bridge.submit(serialise());
-    bridge.command(type);
+    if (type === 'export' && !exports.begin(format)) return;
+    try {
+      if (type === 'save' || type === 'export') bridge.submit(serialise());
+      bridge.command(type);
+    } catch (error) { if (type === 'export') exports.clear(); fail(error); }
   }
   function hostHistoryTarget(target) {
     return TerraphimHostBridge.ownsHistory({
@@ -44,6 +53,7 @@
     } finally { adopting = false; }
   }
   function conflict(info) {
+    exports.clear();
     container.inert = true;
     vscode.setState({ resource:bridge.current.resource, draft:info.draft });
     notice.replaceChildren(); notice.hidden = false;
@@ -80,7 +90,7 @@
       editor.openDocument(bindings.host_presentation_source(message.source),message.resource);
       bridge = new TerraphimHostBridge({
         engine:new bindings.TerraphimHostSession(message.resource,message.session,message.revision,message.source),
-        send:m => vscode.postMessage(m), adopt, conflict,
+        send:m => vscode.postMessage(exports.attach(m)), adopt, conflict,
       });
       const changed = () => {
         if (adopting) return;
@@ -106,6 +116,16 @@
           event.preventDefault(); dispatchCommand(command);
         });
       }
+      // Retain the graph preview, but route downloads through the acknowledged
+      // native document and native save dialog instead of browser blobs.
+      document.addEventListener('click',event => {
+        const action = event.composedPath().find(node => node instanceof Element &&
+          node.matches('.te-files-graph [data-action="download-graph"], .te-files-graph [data-action="download-graph-text"]'));
+        if (action) {
+          event.preventDefault(); event.stopImmediatePropagation();
+          dispatchCommand('export',action.dataset.action === 'download-graph' ? 'knowledge-graph' : 'markdown');
+        }
+      },true);
       document.addEventListener('keydown',event => {
         if (event.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey) return;
         const key = event.key.toLowerCase();
@@ -142,6 +162,10 @@
       return;
     }
     try {
+      if (message.type === 'request-export' && message.resource === bridge.current.resource
+          && message.session === bridge.current.session && message.format === 'knowledge-graph') {
+        dispatchCommand('export','knowledge-graph'); return;
+      }
       if (message.type === 'export-request' && message.resource === bridge.current.resource
           && message.session === bridge.current.session) {
         if (message.id !== bridge.commandPending) return;
@@ -152,6 +176,7 @@
         }
       } else {
         const accepted = bridge.receive(message);
+        exports.settle(message,accepted);
         if (accepted && !bridge.paused && message.type === 'reject' && message.reason) {
           notice.hidden = false; notice.textContent = `Terraphim: ${message.reason}`;
         }
@@ -159,6 +184,6 @@
       }
     } catch (error) { fail(error); }
   });
-  window.addEventListener('pagehide',() => { bridge?.dispose(); editor?.destroy(); });
+  window.addEventListener('pagehide',() => { exports.clear(); bridge?.dispose(); editor?.destroy(); });
   vscode.postMessage({ protocol:1,type:'ready' });
 })();

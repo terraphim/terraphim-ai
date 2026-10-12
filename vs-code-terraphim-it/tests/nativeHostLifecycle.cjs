@@ -16,7 +16,7 @@ exports.run = async () => {
   const output = process.env.TERRAPHIM_NATIVE_LIFECYCLE_OUTPUT;
   assert.ok(output && path.isAbsolute(output), 'explicit isolated output directory required');
   await fs.mkdir(output); // Refuse reuse: retain every earlier output and failure receipt.
-  const report = {scope:'Native VS Code document persistence, history and custom-view lifecycle only; webview contents, save cancellation, all41 and upgrade/rollback unqualified', checks:[]};
+  const report = {scope:'Native VS Code document persistence, history, custom-view lifecycle and packaged Rust/WASM graph export from saved files; graph export is a core helper call, not a webview download or save-dialog interaction. Webview contents, save cancellation, all41 and upgrade/rollback unqualified', checks:[]};
   const uri = vscode.Uri.file(path.join(output,'actual-native-document.md'));
   const initial = 'Decision: review Café 😀.\r\nRisk: lost context.\r\n';
   const changed = 'Judgment: review Café 😀.\r\nRisk: lost context.\r\n';
@@ -44,6 +44,39 @@ exports.run = async () => {
     assert.equal(await fs.readFile(uri.fsPath,'utf8'),changed);
     await fs.copyFile(uri.fsPath,path.join(output,'saved-change.md'));
     report.checks.push('real native edit and save preserve Unicode and CRLF bytes');
+    const assets = path.join(extension.extensionPath,'media/editor');
+    const glue = await fs.readFile(path.join(assets,'terraphim_editor.js'));
+    const bindings = await import('data:text/javascript;base64,'+glue.toString('base64')+'#native-graph-input');
+    await bindings.default({module_or_path:await fs.readFile(path.join(assets,'terraphim_editor_bg.wasm'))});
+    const briefUri = vscode.Uri.file(path.join(output,'risk-concern.md'));
+    const brief = 'Risk: supplier delay. Decision: retain a backup supplier.\n';
+    await vscode.workspace.fs.writeFile(briefUri,Buffer.from(brief));
+    const briefDocument = await vscode.workspace.openTextDocument(briefUri);
+    const engine = new bindings.TerraphimHostSession(briefUri.toString(),'native-synonym-export',briefDocument.version,brief);
+    try {
+      const snapshot = JSON.parse(engine.snapshot());
+      const proposal = JSON.parse(engine.propose(JSON.stringify({...snapshot,id:1,command:'alt_create',
+        args:{kind:'word',start:0,end:4,text:'Concern'}})));
+      const annotate = new vscode.WorkspaceEdit();
+      annotate.replace(briefUri,new vscode.Range(briefDocument.positionAt(0),briefDocument.positionAt(brief.length)),proposal.source);
+      assert.equal(await vscode.workspace.applyEdit(annotate),true);
+      engine.acknowledge(1,briefDocument.version,briefDocument.getText());
+      assert.equal(await briefDocument.save(),true);
+      const savedBrief = await fs.readFile(briefUri.fsPath,'utf8');
+      assert.equal(savedBrief,proposal.source);
+      const committed = JSON.parse(engine.snapshot());
+      assert.equal(committed.projection.annotations.synonymGroups[0].markdown,'synonyms:: Risk, Concern\n');
+      const {exportKnowledgeGraph} = require(path.join(extension.extensionPath,'media/knowledge-graph.cjs'));
+      const graphUri = vscode.Uri.file(path.join(output,'risk-concern.knowledge-graph.json'));
+      await vscode.workspace.fs.writeFile(graphUri,Buffer.from(await exportKnowledgeGraph(savedBrief,assets)));
+      const savedGraph = JSON.parse(await fs.readFile(graphUri.fsPath,'utf8'));
+      assert.deepEqual(Object.keys(savedGraph.data).sort(),['concern','risk']);
+      assert.equal(savedGraph.data.risk.id,savedGraph.data.concern.id);
+      assert.equal(savedGraph.data.risk.nterm,savedGraph.data.concern.nterm);
+      assert.equal(await fs.readFile(briefUri.fsPath,'utf8'),savedBrief);
+      report.checks.push('installed Rust/WASM creates synonyms:: Risk, Concern; actual native document saves annotations; packaged host helper exports saved JSON with one shared concept and preserves source');
+    } finally {engine.free();}
+    assert.ok(vscode.window.state.focused,'Native undo/redo acceptance requires a focused VS Code window; the locked or background desktop cannot qualify history');
     await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
     await vscode.commands.executeCommand('undo'); await waitFor(()=>document.getText()===initial);
     assert.equal(await document.save(),true); assert.equal(await fs.readFile(uri.fsPath,'utf8'),initial);
@@ -59,12 +92,17 @@ exports.run = async () => {
     await waitFor(()=>customTabs().length===1);
     assert.equal(document.getText(),changed);
     report.checks.push('custom views dispose and reopen without modifying committed native source');
-    report.outputs = {};
-    for (const name of ['saved-change.md','saved-undo.md','saved-redo.md']) {
-      const bytes = await fs.readFile(path.join(output,name));
-      report.outputs[name]={bytes:bytes.length,sha256:digest(bytes)};
-    }
     report.result='PASS';
   } catch(error) {report.result='FAIL';report.error=String(error.stack || error);report.actualSourceAtFailure=document?.getText();report.ownDocumentDirty=document?.isDirty;report.activeOwnNativeEditor=vscode.window.activeTextEditor?.document.uri.toString()===uri.toString();throw error;}
-  finally {await fs.writeFile(path.join(output,'receipt.json'),JSON.stringify(report,null,2)+'\n');}
+  finally {
+    report.windowFocused = vscode.window.state.focused;
+    report.outputs = {};
+    for (const name of ['saved-change.md','saved-undo.md','saved-redo.md','risk-concern.md','risk-concern.knowledge-graph.json']) {
+      try {
+        const bytes = await fs.readFile(path.join(output,name));
+        report.outputs[name]={bytes:bytes.length,sha256:digest(bytes)};
+      } catch(error) {if(error.code !== 'ENOENT') throw error;}
+    }
+    await fs.writeFile(path.join(output,'receipt.json'),JSON.stringify(report,null,2)+'\n');
+  }
 };

@@ -19,10 +19,11 @@ use tower_lsp::{Client, LanguageServer, LspService, Server};
 use terraphim_lsp_core::{
     CutId, GhostEdited, GhostError, KgEngine, LabAction, LabConfig, LabFinding, LineIndex,
     OverflowEdited, OverflowError, ReanchorOutcome, Source, StoredAlternative, StoredSpan,
-    TextRange, TrimLevel, TrimPlan, TrimView, add_alternative, export_clean, ghost_availability,
-    ghost_range, lab_findings, overflow_paragraphs, pull_back, reanchor_block, revive_range,
-    select_alternative, split_annotation_block, stash_range, stored_anchor_ranges, stored_span_at,
-    trim_cuts, trim_done, trim_plan_for, trim_view,
+    TextRange, TrimLevel, TrimPlan, TrimView, add_alternative, export_clean,
+    export_knowledge_graph, ghost_availability, ghost_range, lab_findings, overflow_paragraphs,
+    pull_back, reanchor_block, revive_range, select_alternative, split_annotation_block,
+    stash_range, stored_anchor_ranges, stored_span_at, trim_cuts, trim_done, trim_plan_for,
+    trim_view,
 };
 use terraphim_types::Thesaurus;
 
@@ -1249,7 +1250,7 @@ impl TerraphimLspServer {
             && self.create_file.load(Ordering::Relaxed);
         let mut written = false;
         if let Some(target) = target.as_ref().filter(|_| can_write) {
-            written = self.write_export(target, &markdown).await;
+            written = self.write_export(&args.uri, target, &markdown).await;
         }
         Ok(Some(serde_json::json!({
             "markdown": markdown,
@@ -1258,9 +1259,97 @@ impl TerraphimLspServer {
         })))
     }
 
+    /// Share committed document synonym groups through the existing client edit path.
+    async fn export_graph(&self, args: ExportArgs) -> Result<Option<Value>> {
+        let document = self.checked_document(&args.uri, args.version).await?;
+        let graph = export_knowledge_graph(&document.text)
+            .map_err(|error| commands::invalid_params(error.to_string()))?;
+        let json = serde_json::to_string_pretty(&graph)
+            .map_err(|error| commands::invalid_params(error.to_string()))?;
+        let target = args.uri.to_file_path().ok().and_then(|path| {
+            let stem = path.file_stem()?.to_str()?;
+            Url::from_file_path(path.with_file_name(format!("{stem}.knowledge-graph.json"))).ok()
+        });
+        let can_write = self.apply_edit.load(Ordering::Relaxed)
+            && self.versioned_edits.load(Ordering::Relaxed)
+            && self.create_file.load(Ordering::Relaxed);
+        let mut written = false;
+        if let Some(target) = target.as_ref().filter(|_| can_write) {
+            self.checked_document(&args.uri, Some(document.version))
+                .await?;
+            written = self.write_export(&args.uri, target, &json).await;
+        }
+        Ok(Some(
+            serde_json::json!({"graph": graph, "uri": target, "written": written}),
+        ))
+    }
+
+    /// Refuse filesystem aliases even when their URI strings are different.
+    /// LSP does not report an authoritative dirty flag, so protect every other
+    /// open document. The exact output URI still uses the generated/disk-text
+    /// check below, allowing an unchanged output to be exported again.
+    async fn export_target_is_separate(&self, source: &Url, target: &Url) -> bool {
+        if source == target {
+            return false;
+        }
+        let Ok(target_path) = target.to_file_path() else {
+            return false;
+        };
+        let mut protected: Vec<PathBuf> = self
+            .documents
+            .read()
+            .await
+            .keys()
+            .filter(|uri| *uri != target)
+            .filter_map(|uri| uri.to_file_path().ok())
+            .collect();
+        if let Ok(path) = source.to_file_path() {
+            protected.push(path);
+        }
+        // same-file uses Unix device/inode and Windows volume/file identity;
+        // canonical paths alone cannot detect hard links. Its file opens run
+        // off the async executor, and all inspection errors fail closed.
+        let separate = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
+            let target_handle = match same_file::Handle::from_path(&target_path) {
+                Ok(handle) => handle,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    // A genuinely new path is safe to create without overwrite.
+                    // A dangling symlink is not a new independent output file.
+                    return match std::fs::symlink_metadata(&target_path) {
+                        Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => Ok(true),
+                        _ => Err(error),
+                    };
+                }
+                Err(error) => return Err(error),
+            };
+            for path in protected {
+                match same_file::Handle::from_path(path) {
+                    Ok(handle) if handle == target_handle => return Ok(false),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(true)
+        })
+        .await;
+        match separate {
+            Ok(Ok(value)) => value,
+            error => {
+                log::warn!("terraphim_lsp: cannot verify export target identity: {error:?}");
+                false
+            }
+        }
+    }
+
     /// Create (or replace) `target` with `markdown` through the client, then
     /// show it when the client can. False when the client did not apply it.
-    async fn write_export(&self, target: &Url, markdown: &str) -> bool {
+    async fn write_export(&self, source: &Url, target: &Url, markdown: &str) -> bool {
+        if !self.export_target_is_separate(source, target).await {
+            self.client.show_message(MessageType::WARNING,
+                "terraphim-lsp: choose an independent export file; the destination may alias the source or another open document.").await;
+            return false;
+        }
         let open = self.documents.read().await.get(target).cloned();
         let disk = if let Ok(path) = target.to_file_path() {
             match tokio::fs::read_to_string(path).await {
@@ -1320,6 +1409,11 @@ impl TerraphimLspServer {
             document_changes: Some(DocumentChanges::Operations(operations)),
             ..WorkspaceEdit::default()
         };
+        // Refresh protection after inspecting output buffers and disk contents;
+        // neither a newly opened alias nor a changed link may cross that work.
+        if !self.export_target_is_separate(source, target).await {
+            return false;
+        }
         let applied = match self.client.apply_edit(edit).await {
             Ok(response) => response.applied,
             Err(error) => {
@@ -1430,6 +1524,26 @@ impl TerraphimLspServer {
                 title,
                 command: commands::EXPORT.to_string(),
                 arguments: Some(vec![serde_json::json!({"uri": uri})]),
+            }),
+            ..CodeAction::default()
+        })
+    }
+
+    fn export_graph_action(&self, uri: &Url, document: &OpenDocument) -> Option<CodeAction> {
+        let graph = export_knowledge_graph(&document.text).ok()?;
+        if graph.is_empty() {
+            return None;
+        }
+        let title = "Export document knowledge graph".to_string();
+        Some(CodeAction {
+            title: title.clone(),
+            kind: Some(EXPORT_KIND),
+            command: Some(Command {
+                title,
+                command: commands::EXPORT_KNOWLEDGE_GRAPH.to_string(),
+                arguments: Some(vec![
+                    serde_json::json!({"uri": uri, "version": document.version}),
+                ]),
             }),
             ..CodeAction::default()
         })
@@ -2179,6 +2293,7 @@ impl LanguageServer for TerraphimLspServer {
         }
         if export {
             actions.extend(self.export_action(&uri, &document));
+            actions.extend(self.export_graph_action(&uri, &document));
         }
         let actions: Vec<CodeActionOrCommand> = actions
             .into_iter()
@@ -2235,6 +2350,10 @@ impl LanguageServer for TerraphimLspServer {
             commands::EXPORT => {
                 let args = commands::single_argument(&params.command, params.arguments)?;
                 self.export(args).await
+            }
+            commands::EXPORT_KNOWLEDGE_GRAPH => {
+                let args = commands::single_argument(&params.command, params.arguments)?;
+                self.export_graph(args).await
             }
             other => Err(commands::invalid_params(format!(
                 "unknown command {other:?}"

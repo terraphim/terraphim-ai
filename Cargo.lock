@@ -8054,7 +8054,7 @@ dependencies = [
 [[package]]
 name = "terraphim_alternatives"
 version = "0.1.0"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-editor.git?rev=9a1b901#9a1b901f10cafd1e19a6342191e5fe716939bff5"
+source = "git+https://git.terraphim.cloud/terraphim/terraphim-editor.git?rev=05d0aa50151c131db4a3b30b56aba67c00add5fc#05d0aa50151c131db4a3b30b56aba67c00add5fc"
 dependencies = [
  "serde",
  "serde_json",
@@ -8349,10 +8349,11 @@ dependencies = [
  "env_logger",
  "futures",
  "log",
+ "same-file",
  "serde",
  "serde_json",
  "tempfile",
- "terraphim_alternatives 0.1.0 (git+https://git.terraphim.cloud/terraphim/terraphim-editor.git?rev=9a1b901)",
+ "terraphim_alternatives 0.1.0 (git+https://git.terraphim.cloud/terraphim/terraphim-editor.git?rev=05d0aa50151c131db4a3b30b56aba67c00add5fc)",
  "terraphim_lsp_core",
  "terraphim_types",
  "tokio",
@@ -8367,7 +8368,7 @@ dependencies = [
  "criterion",
  "serde",
  "serde_json",
- "terraphim_alternatives 0.1.0 (git+https://git.terraphim.cloud/terraphim/terraphim-editor.git?rev=9a1b901)",
+ "terraphim_alternatives 0.1.0 (git+https://git.terraphim.cloud/terraphim/terraphim-editor.git?rev=05d0aa50151c131db4a3b30b56aba67c00add5fc)",
  "terraphim_automata 2.1.0",
  "terraphim_lab",
  "terraphim_types",
