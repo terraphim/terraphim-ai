@@ -140,12 +140,12 @@ async fn open(server: &TerraphimLspServer, text: &str) {
         .await;
 }
 
-async fn change(server: &TerraphimLspServer, text: &str) {
+async fn change(server: &TerraphimLspServer, text: &str, version: i32) {
     server
         .did_change(DidChangeTextDocumentParams {
             text_document: VersionedTextDocumentIdentifier {
                 uri: uri(),
-                version: 2,
+                version,
             },
             content_changes: vec![TextDocumentContentChangeEvent {
                 range: None,
@@ -192,7 +192,7 @@ async fn push_client_gets_pushes_only() {
     assert!(capabilities.diagnostic_provider.is_none());
     let server = service.inner();
     open(server, BROKEN).await;
-    change(server, &format!("edited {BROKEN}")).await;
+    change(server, &format!("edited {BROKEN}"), 2).await;
     lab_mark(server).await;
     let messages = inbox.drain().await;
     let pushes: Vec<&Value> = messages
@@ -211,7 +211,7 @@ async fn pull_client_is_never_pushed_and_is_refreshed() {
     assert!(capabilities.diagnostic_provider.is_some());
     let server = service.inner();
     open(server, BROKEN).await;
-    change(server, &format!("edited {BROKEN}")).await;
+    change(server, &format!("edited {BROKEN}"), 2).await;
     let messages = inbox.drain().await;
     assert_eq!(count(&messages, "textDocument/publishDiagnostics"), 0);
     assert_eq!(
@@ -222,7 +222,7 @@ async fn pull_client_is_never_pushed_and_is_refreshed() {
     assert_eq!(pull(server).await.len(), 1, "served by pull, once");
 
     // Results changing outside a client edit trigger one refresh.
-    change(server, LAB_DOC).await;
+    change(server, LAB_DOC, 3).await;
     lab_mark(server).await;
     let messages = inbox.drain().await;
     assert_eq!(count(&messages, "textDocument/publishDiagnostics"), 0);

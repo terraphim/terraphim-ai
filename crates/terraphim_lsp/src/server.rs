@@ -19,10 +19,11 @@ use tower_lsp::{Client, LanguageServer, LspService, Server};
 use terraphim_lsp_core::{
     CutId, GhostEdited, GhostError, KgEngine, LabAction, LabConfig, LabFinding, LineIndex,
     OverflowEdited, OverflowError, ReanchorOutcome, Source, StoredAlternative, StoredSpan,
-    TextRange, TrimLevel, TrimPlan, TrimView, add_alternative, export_clean, ghost_availability,
-    ghost_range, lab_findings, overflow_paragraphs, pull_back, reanchor_block, revive_range,
-    select_alternative, split_annotation_block, stash_range, stored_anchor_ranges, stored_span_at,
-    trim_cuts, trim_plan_for, trim_view,
+    TextRange, TrimLevel, TrimPlan, TrimView, add_alternative, export_clean,
+    export_knowledge_graph, ghost_availability, ghost_range, lab_findings, overflow_paragraphs,
+    pull_back, reanchor_block, revive_range, select_alternative, split_annotation_block,
+    stash_range, stored_anchor_ranges, stored_span_at, trim_cuts, trim_done, trim_plan_for,
+    trim_view,
 };
 use terraphim_types::Thesaurus;
 
@@ -87,7 +88,10 @@ pub struct TerraphimLspServer {
     /// Bumped by every thesaurus load; a load installs its result only if
     /// no newer load started meanwhile.
     kg_loads: AtomicU64,
+    cut_operations: Arc<AtomicU64>,
     documents: Arc<RwLock<HashMap<Url, OpenDocument>>>,
+    /// Last acknowledged generated text, used to refuse changed output buffers.
+    exported: RwLock<HashMap<Url, String>>,
     /// Whether the client accepts `WorkspaceEdit.documentChanges`
     /// (`workspace.workspaceEdit.documentChanges`), read at `initialize`.
     versioned_edits: Arc<AtomicBool>,
@@ -159,6 +163,8 @@ impl Kg {
 struct OpenDocument {
     text: String,
     version: i32,
+    /// Automatic reanchor reserved for this exact document version/incarnation.
+    reanchoring: Option<u64>,
     /// Lab actions requested for this document through `terraphim.lab.mark`,
     /// sorted. Kept across edits until `terraphim.lab.clear`.
     lab_actions: Vec<LabAction>,
@@ -203,6 +209,8 @@ struct OpenDocument {
 /// then rejects does not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PendingCut {
+    /// Unique across preview replacements at the same document version.
+    operation: u64,
     /// The version the edit was built for.
     version: i32,
     /// Whether the client answered `applied: true`.
@@ -382,7 +390,9 @@ impl TerraphimLspServer {
             launch,
             initial_thesaurus: std::sync::RwLock::new(None),
             kg_loads: AtomicU64::new(0),
+            cut_operations: Arc::new(AtomicU64::new(0)),
             documents: Arc::new(RwLock::new(HashMap::new())),
+            exported: RwLock::new(HashMap::new()),
             versioned_edits: Arc::new(AtomicBool::new(false)),
             inlay_hint_refresh: AtomicBool::new(false),
             prompts: Arc::new(AtomicBool::new(false)),
@@ -620,9 +630,17 @@ impl TerraphimLspServer {
     /// old text, are dropped.
     async fn store_document(&self, uri: &Url, text: &str, version: i32) {
         let mut documents = self.documents.write().await;
+        if documents
+            .get(uri)
+            .is_some_and(|document| version <= document.version)
+        {
+            log::debug!("terraphim_lsp: ignored non-increasing document version {version}");
+            return;
+        }
         let document = documents.entry(uri.clone()).or_default();
         document.text = text.to_string();
         document.version = version;
+        document.reanchoring = None;
         document.generation += 1;
         document.lab.clear();
         let cut = document.trim_made.as_deref() == Some(text)
@@ -1127,17 +1145,31 @@ impl TerraphimLspServer {
     /// that follows runs on the text the client now has, not on text the
     /// change is about to replace.
     async fn reanchor_on_save(&self, uri: &Url) {
-        // An automatic edit must be versioned, so the client rejects it
-        // when the document moved on; without `documentChanges` the edit
-        // would be plain `changes` and could land on newer text.
+        // Version the edit, but do not rely on clients rejecting an old
+        // version: some rebase against retained snapshots. Suppress duplicate
+        // automatic rewrites of the same snapshot before sending anything.
         if !self.apply_edit.load(Ordering::Relaxed) || !self.versioned_edits.load(Ordering::Relaxed)
         {
             return;
         }
-        let Some(document) = self.documents.read().await.get(uri).cloned() else {
-            return;
+        // Snapshot, computation and reservation share one lock. No task can
+        // reserve from a snapshot of a previous revision or a closed document.
+        let (document, outcome, operation) = {
+            let mut documents = self.documents.write().await;
+            let Some(document) = documents.get_mut(uri) else {
+                return;
+            };
+            if document.reanchoring.is_some() {
+                return;
+            }
+            let outcome = reanchor_block(&document.text);
+            let operation = self.cut_operations.fetch_add(1, Ordering::Relaxed);
+            if matches!(outcome, Ok(ReanchorOutcome::Rewritten(_))) {
+                document.reanchoring = Some(operation);
+            }
+            (document.clone(), outcome, operation)
         };
-        let edit = match reanchor_block(&document.text) {
+        let edit = match outcome {
             Ok(ReanchorOutcome::Rewritten(edit)) => edit,
             Ok(ReanchorOutcome::Unresolved(count)) => {
                 self.client
@@ -1160,7 +1192,18 @@ impl TerraphimLspServer {
             document.version,
             vec![convert::text_edit(&index, &edit)],
         );
-        match self.client.apply_edit(edit).await {
+        let response = self.client.apply_edit(edit).await;
+        // A negative acknowledgement permits retry. An old response cannot
+        // clear a newer operation (including one after close/reopen).
+        if !matches!(&response, Ok(response) if response.applied) {
+            let mut documents = self.documents.write().await;
+            if let Some(document) = documents.get_mut(uri)
+                && document.reanchoring == Some(operation)
+            {
+                document.reanchoring = None;
+            }
+        }
+        match response {
             Ok(response) if response.applied => {
                 self.wait_for_change(uri, document.version).await;
             }
@@ -1207,7 +1250,9 @@ impl TerraphimLspServer {
             && self.create_file.load(Ordering::Relaxed);
         let mut written = false;
         if let Some(target) = target.as_ref().filter(|_| can_write) {
-            written = self.write_export(target, &markdown).await;
+            written = self
+                .write_export(&args.uri, &document, target, &markdown)
+                .await?;
         }
         Ok(Some(serde_json::json!({
             "markdown": markdown,
@@ -1216,32 +1261,186 @@ impl TerraphimLspServer {
         })))
     }
 
+    /// Share committed document synonym groups through the existing client edit path.
+    async fn export_graph(&self, args: ExportArgs) -> Result<Option<Value>> {
+        let document = self.checked_document(&args.uri, args.version).await?;
+        let graph = export_knowledge_graph(&document.text)
+            .map_err(|error| commands::invalid_params(error.to_string()))?;
+        let json = serde_json::to_string_pretty(&graph)
+            .map_err(|error| commands::invalid_params(error.to_string()))?;
+        let target = args.uri.to_file_path().ok().and_then(|path| {
+            let stem = path.file_stem()?.to_str()?;
+            Url::from_file_path(path.with_file_name(format!("{stem}.knowledge-graph.json"))).ok()
+        });
+        let can_write = self.apply_edit.load(Ordering::Relaxed)
+            && self.versioned_edits.load(Ordering::Relaxed)
+            && self.create_file.load(Ordering::Relaxed);
+        let mut written = false;
+        if let Some(target) = target.as_ref().filter(|_| can_write) {
+            written = self
+                .write_export(&args.uri, &document, target, &json)
+                .await?;
+        }
+        Ok(Some(
+            serde_json::json!({"graph": graph, "uri": target, "written": written}),
+        ))
+    }
+
+    /// Refuse filesystem aliases even when their URI strings are different.
+    /// LSP does not report an authoritative dirty flag, so protect every other
+    /// open document. The exact output URI still uses the generated/disk-text
+    /// check below, allowing an unchanged output to be exported again.
+    async fn export_target_is_separate(&self, source: &Url, target: &Url) -> bool {
+        if source == target {
+            return false;
+        }
+        let Ok(target_path) = target.to_file_path() else {
+            return false;
+        };
+        let mut protected: Vec<PathBuf> = self
+            .documents
+            .read()
+            .await
+            .keys()
+            .filter(|uri| *uri != target)
+            .filter_map(|uri| uri.to_file_path().ok())
+            .collect();
+        if let Ok(path) = source.to_file_path() {
+            protected.push(path);
+        }
+        // same-file uses Unix device/inode and Windows volume/file identity;
+        // canonical paths alone cannot detect hard links. Its file opens run
+        // off the async executor, and all inspection errors fail closed.
+        let separate = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
+            let target_handle = match same_file::Handle::from_path(&target_path) {
+                Ok(handle) => handle,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    // A genuinely new path is safe to create without overwrite.
+                    // A dangling symlink is not a new independent output file.
+                    return match std::fs::symlink_metadata(&target_path) {
+                        Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => Ok(true),
+                        _ => Err(error),
+                    };
+                }
+                Err(error) => return Err(error),
+            };
+            for path in protected {
+                match same_file::Handle::from_path(path) {
+                    Ok(handle) if handle == target_handle => return Ok(false),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(true)
+        })
+        .await;
+        match separate {
+            Ok(Ok(value)) => value,
+            error => {
+                log::warn!("terraphim_lsp: cannot verify export target identity: {error:?}");
+                false
+            }
+        }
+    }
+
     /// Create (or replace) `target` with `markdown` through the client, then
-    /// show it when the client can. False when the client did not apply it.
-    async fn write_export(&self, target: &Url, markdown: &str) -> bool {
-        let edit = WorkspaceEdit {
-            document_changes: Some(DocumentChanges::Operations(vec![
-                DocumentChangeOperation::Op(ResourceOp::Create(CreateFile {
+    /// show it when the client can. False when the client did not apply it;
+    /// ContentModified when destination inspection outlives the source snapshot.
+    async fn write_export(
+        &self,
+        source: &Url,
+        snapshot: &OpenDocument,
+        target: &Url,
+        markdown: &str,
+    ) -> Result<bool> {
+        if !self.export_target_is_separate(source, target).await {
+            self.client.show_message(MessageType::WARNING,
+                "terraphim-lsp: choose an independent export file; the destination may alias the source or another open document.").await;
+            return Ok(false);
+        }
+        let open = self.documents.read().await.get(target).cloned();
+        let disk = if let Ok(path) = target.to_file_path() {
+            match tokio::fs::read_to_string(path).await {
+                Ok(text) => Some(text),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    log::warn!("terraphim_lsp: cannot inspect export target: {error}");
+                    return Ok(false);
+                }
+            }
+        } else {
+            return Ok(false);
+        };
+        if let Some(document) = open.as_ref() {
+            let generated = self.exported.read().await.get(target).cloned();
+            if generated.as_deref() != Some(&document.text)
+                && disk.as_deref() != Some(&document.text)
+            {
+                self.client.show_message(MessageType::WARNING,
+                    "terraphim-lsp: the export buffer has unconfirmed changes; save or close it before exporting again.").await;
+                return Ok(false);
+            }
+        }
+        let previous = open
+            .as_ref()
+            .map(|d| d.text.as_str())
+            .or(disk.as_deref())
+            .unwrap_or("");
+        let end = convert::position(&LineIndex::new(previous), previous.len());
+        let mut operations = Vec::new();
+        if open.is_none() && disk.is_none() {
+            operations.push(DocumentChangeOperation::Op(ResourceOp::Create(
+                CreateFile {
                     uri: target.clone(),
                     options: Some(CreateFileOptions {
-                        overwrite: Some(true),
+                        overwrite: Some(false),
                         ignore_if_exists: None,
                     }),
                     annotation_id: None,
-                })),
-                DocumentChangeOperation::Edit(TextDocumentEdit {
-                    text_document: OptionalVersionedTextDocumentIdentifier {
-                        uri: target.clone(),
-                        version: None,
-                    },
-                    edits: vec![OneOf::Left(TextEdit {
-                        range: Range::default(),
-                        new_text: markdown.to_string(),
-                    })],
-                }),
-            ])),
+                },
+            )));
+        }
+        operations.push(DocumentChangeOperation::Edit(TextDocumentEdit {
+            text_document: OptionalVersionedTextDocumentIdentifier {
+                uri: target.clone(),
+                version: open.as_ref().map(|d| d.version),
+            },
+            edits: vec![OneOf::Left(TextEdit {
+                range: Range {
+                    start: Position::default(),
+                    end,
+                },
+                new_text: markdown.to_string(),
+            })],
+        }));
+        let edit = WorkspaceEdit {
+            document_changes: Some(DocumentChanges::Operations(operations)),
             ..WorkspaceEdit::default()
         };
+        // Refresh protection after inspecting output buffers and disk contents;
+        // neither a newly opened alias nor a changed link may cross that work.
+        if !self.export_target_is_separate(source, target).await {
+            return Ok(false);
+        }
+        // Filesystem checks above yield to didChange/close/open notifications.
+        // Check both version and text immediately before dispatch; reopening a
+        // different document at the same URI can restart its version sequence.
+        if !self
+            .documents
+            .read()
+            .await
+            .get(source)
+            .is_some_and(|current| {
+                current.version == snapshot.version && current.text == snapshot.text
+            })
+        {
+            return Err(tower_lsp::jsonrpc::Error {
+                code: tower_lsp::jsonrpc::ErrorCode::ContentModified,
+                message: "Source document changed or closed while preparing export".into(),
+                data: None,
+            });
+        }
         let applied = match self.client.apply_edit(edit).await {
             Ok(response) => response.applied,
             Err(error) => {
@@ -1249,6 +1448,12 @@ impl TerraphimLspServer {
                 false
             }
         };
+        if applied {
+            self.exported
+                .write()
+                .await
+                .insert(target.clone(), markdown.to_string());
+        }
         if applied && self.show_document.load(Ordering::Relaxed) {
             let shown = self
                 .client
@@ -1263,7 +1468,7 @@ impl TerraphimLspServer {
                 log::debug!("terraphim_lsp: showDocument failed: {error}");
             }
         }
-        applied
+        Ok(applied)
     }
 
     /// "Stash in Overflow" for the selection `range` and "Pull back:
@@ -1346,6 +1551,26 @@ impl TerraphimLspServer {
                 title,
                 command: commands::EXPORT.to_string(),
                 arguments: Some(vec![serde_json::json!({"uri": uri})]),
+            }),
+            ..CodeAction::default()
+        })
+    }
+
+    fn export_graph_action(&self, uri: &Url, document: &OpenDocument) -> Option<CodeAction> {
+        let graph = export_knowledge_graph(&document.text).ok()?;
+        if graph.is_empty() {
+            return None;
+        }
+        let title = "Export document knowledge graph".to_string();
+        Some(CodeAction {
+            title: title.clone(),
+            kind: Some(EXPORT_KIND),
+            command: Some(Command {
+                title,
+                command: commands::EXPORT_KNOWLEDGE_GRAPH.to_string(),
+                arguments: Some(vec![
+                    serde_json::json!({"uri": uri, "version": document.version}),
+                ]),
             }),
             ..CodeAction::default()
         })
@@ -1655,6 +1880,7 @@ impl TerraphimLspServer {
             show_document: self.show_document.load(Ordering::Relaxed),
             apply_edit: self.apply_edit.load(Ordering::Relaxed),
             versioned_edits: self.versioned_edits.load(Ordering::Relaxed),
+            cut_operations: Arc::clone(&self.cut_operations),
         }
     }
 
@@ -1900,6 +2126,8 @@ impl LanguageServer for TerraphimLspServer {
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         let uri = params.text_document.uri;
         let text = params.text_document.text;
+        // Opening starts a new client version sequence, including version 0.
+        self.documents.write().await.remove(&uri);
         self.store_document(&uri, &text, params.text_document.version)
             .await;
         if self.settings().lab.trigger == LabTrigger::Save {
@@ -2014,6 +2242,16 @@ impl LanguageServer for TerraphimLspServer {
         }
         if let Some(span) = &stored {
             sections.push(stored_section(span));
+            if let Some(group) = terraphim_lsp_core::stored_synonym_group_at(&text, offset) {
+                let current = &text[span.range.bytes()];
+                let membership = group
+                    .synonyms_of(current)
+                    .iter()
+                    .map(|term| format!("- {term} → concept 1"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                sections.push(format!("**Document KG synonyms** (span `{}`; local concept 1)\n\n```markdown\n{}```\n\n{}", group.span_id, group.markdown, membership));
+            }
         }
         if let Some(matched) = matched {
             let synonyms: Vec<String> = self
@@ -2082,6 +2320,7 @@ impl LanguageServer for TerraphimLspServer {
         }
         if export {
             actions.extend(self.export_action(&uri, &document));
+            actions.extend(self.export_graph_action(&uri, &document));
         }
         let actions: Vec<CodeActionOrCommand> = actions
             .into_iter()
@@ -2138,6 +2377,10 @@ impl LanguageServer for TerraphimLspServer {
             commands::EXPORT => {
                 let args = commands::single_argument(&params.command, params.arguments)?;
                 self.export(args).await
+            }
+            commands::EXPORT_KNOWLEDGE_GRAPH => {
+                let args = commands::single_argument(&params.command, params.arguments)?;
+                self.export_graph(args).await
             }
             other => Err(commands::invalid_params(format!(
                 "unknown command {other:?}"
@@ -2226,6 +2469,7 @@ struct Card {
     show_document: bool,
     apply_edit: bool,
     versioned_edits: bool,
+    cut_operations: Arc<AtomicU64>,
 }
 
 impl Card {
@@ -2271,7 +2515,90 @@ impl Card {
                         return;
                     }
                 }
+                CARD_DONE => {
+                    self.persist_fades(&uri, version).await;
+                    return;
+                }
                 _ => return,
+            }
+        }
+    }
+
+    /// Promote the current review into durable ghosts through one versioned
+    /// block edit. A rejected/stale edit leaves the preview available.
+    async fn persist_fades(&self, uri: &Url, version: i32) {
+        let Some(document) = self.current(uri, version).await else {
+            return;
+        };
+        if !self.apply_edit || !self.versioned_edits {
+            self.client.show_message(MessageType::WARNING,
+                "terraphim-lsp: this editor cannot persist Trim Done with versioned edits; the preview remains temporary.").await;
+            return;
+        }
+        let Some(view) = document.trim.as_ref() else {
+            return;
+        };
+        let promoted = match trim_done(&document.text, view) {
+            Ok(promoted) => promoted,
+            Err(error) => {
+                self.client
+                    .show_message(MessageType::WARNING, error.to_string())
+                    .await;
+                return;
+            }
+        };
+        let expected =
+            terraphim_lsp_core::apply_edits(&document.text, std::slice::from_ref(&promoted.edit));
+        let operation = self.cut_operations.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut documents = self.documents.write().await;
+            let Some(stored) = documents.get_mut(uri) else {
+                return;
+            };
+            if stored.version != version
+                || stored.generation != document.generation
+                || stored.trim_cutting.is_some()
+            {
+                return;
+            }
+            stored.trim_cutting = Some(PendingCut {
+                operation,
+                version,
+                applied: false,
+            });
+        }
+        let edit = workspace_edit(
+            uri,
+            version,
+            vec![convert::text_edit(
+                &LineIndex::new(&document.text),
+                &promoted.edit,
+            )],
+            true,
+        );
+        let applied = self
+            .client
+            .apply_edit(edit)
+            .await
+            .is_ok_and(|response| response.applied);
+        let mut documents = self.documents.write().await;
+        if let Some(stored) = documents.get_mut(uri)
+            && stored
+                .trim_cutting
+                .is_some_and(|pending| pending.operation == operation)
+        {
+            if !applied {
+                stored.trim_cutting = None;
+            } else if stored.text == expected {
+                end_preview(stored);
+                stored.generation += 1;
+            } else if stored.version == version {
+                // Acknowledgement first: only this exact promoted text ends
+                // the preview, not an unrelated subsequent user edit.
+                stored.trim_made = Some(Arc::from(expected));
+                stored.trim_cutting = None;
+            } else {
+                stored.trim_cutting = None;
             }
         }
     }
@@ -2358,6 +2685,7 @@ impl Card {
     /// lock, so what is sent is exactly the state that was checked. The
     /// preview ends as described at [`PendingCut`].
     async fn apply_cuts(&self, uri: &Url, version: i32, generation: u64) {
+        let operation = self.cut_operations.fetch_add(1, Ordering::Relaxed);
         let edit = {
             let mut documents = self.documents.write().await;
             if documents
@@ -2381,6 +2709,7 @@ impl Card {
                 }
                 let (edit, _) = self.cuts_edit(uri, document)?;
                 document.trim_cutting = Some(PendingCut {
+                    operation,
                     version,
                     applied: false,
                 });
@@ -2420,7 +2749,7 @@ impl Card {
         let Some(document) = documents.get_mut(uri) else {
             return;
         };
-        if document.trim_cutting.map(|pending| pending.version) != Some(version) {
+        if document.trim_cutting.map(|pending| pending.operation) != Some(operation) {
             return;
         }
         if !applied {

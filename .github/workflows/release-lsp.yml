@@ -9,6 +9,12 @@
 # (zed-terraphim docs/design/z2-z4-remaining-design.md, step 6 and AC11):
 #   terraphim-lsp-<target>, terraphim-lsp-universal-apple-darwin, checksums.txt
 #
+# Deployment topology: this source is currently private Gitea code. Installing
+# this workflow into public GitHub and binding an exact public provenance tag
+# are separate reviewed prerequisites; do not mirror private history to run it.
+# The publisher fails closed when that exact source tag is absent or different.
+# See docs/plans/lsp-release-hardening-20261014.md.
+#
 # Every job that runs cargo uses a self-hosted runner: the private Cargo
 # registry on git.terraphim.cloud is reachable only from the tailnet, so
 # GitHub-hosted runners get 403 on crate downloads (design section 9).
@@ -87,7 +93,8 @@ jobs:
           if OBJECT_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" 2>/dev/null)"; then
             OBJECT_SHA="$(jq -r '.object.sha' <<<"$OBJECT_JSON")"
             OBJECT_TYPE="$(jq -r '.object.type' <<<"$OBJECT_JSON")"
-            while [[ "$OBJECT_TYPE" == "tag" ]]; do
+            for _ in 1 2 3 4 5; do
+              [[ "$OBJECT_TYPE" == "tag" ]] || break
               TAG_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${OBJECT_SHA}")"
               OBJECT_SHA="$(jq -r '.object.sha' <<<"$TAG_JSON")"
               OBJECT_TYPE="$(jq -r '.object.type' <<<"$TAG_JSON")"
@@ -105,6 +112,15 @@ jobs:
             exit 1
           fi
 
+          if [[ "$PUBLISH" == "true" && "$SOURCE_SHA" != "$WORKFLOW_SHA" ]]; then
+            echo "::error::Publishing must run the workflow from the exact source tag"
+            exit 1
+          fi
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Invalid resolved source SHA"
+            exit 1
+          fi
+
           {
             echo "tag=$TAG"
             echo "source_sha=$SOURCE_SHA"
@@ -116,8 +132,20 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ steps.source.outputs.source_sha }}
-          fetch-depth: 1
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Require exact reviewed source before builds
+        env:
+          TAG: ${{ steps.source.outputs.tag }}
+          SOURCE: ${{ steps.source.outputs.source_sha }}
+          PUBLISH: ${{ steps.source.outputs.publish }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$PUBLISH" == true ]]; then args+=(--require-tag); fi
+          python3 .github/scripts/release/publish_lsp_release.py source \
+            --tag "$TAG" --source "$SOURCE" "${args[@]}"
 
       - name: Check tag version against the crate version
         id: version
@@ -150,9 +178,54 @@ jobs:
               out.write(f"version={version}\n")
           PY
 
+  qualify:
+    name: Qualify exact LSP source and saved-export tests
+    needs: resolve
+    runs-on: [self-hosted, Linux, X64, bigbox]
+    timeout-minutes: 90
+    env:
+      CARGO_REGISTRIES_TERRAPHIM_TOKEN: ${{ secrets.CARGO_REGISTRIES_TERRAPHIM_TOKEN }}
+      RUSTC_WRAPPER: ''
+      RUSTC_WORKSPACE_WRAPPER: ''
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.resolve.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pinned Rust toolchain and isolated qualification cache
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+          LANE="$RUNNER_TEMP/lsp-qualification-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$LANE/home" "$LANE/target"
+          {
+            echo "CARGO_HOME=$LANE/home"
+            echo "CARGO_TARGET_DIR=$LANE/target"
+          } >> "$GITHUB_ENV"
+      - name: Run locked LSP and core qualification with retained command logs
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SOURCE: ${{ needs.resolve.outputs.source_sha }}
+          PUBLISH: ${{ needs.resolve.outputs.publish }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$PUBLISH" == true ]]; then args+=(--require-tag); fi
+          python3 .github/scripts/release/publish_lsp_release.py qualify \
+            --tag "$TAG" --source "$SOURCE" --qualification qualification "${args[@]}"
+      - name: Preserve successful and failed source qualification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: lsp-qualification-${{ needs.resolve.outputs.source_sha }}
+          path: qualification/*
+          if-no-files-found: error
+
   build-linux:
     name: Build ${{ matrix.target }}
-    needs: resolve
+    needs: [resolve, qualify]
     runs-on: [self-hosted, Linux, X64, bigbox]
     strategy:
       fail-fast: false
@@ -286,7 +359,7 @@ jobs:
 
   build-macos:
     name: Build macOS (aarch64, x86_64, universal)
-    needs: resolve
+    needs: [resolve, qualify]
     # Apple Silicon runner (Klarian-147); x86_64-apple-darwin cross-compiles.
     runs-on: [self-hosted, macOS]
     outputs:
@@ -307,12 +380,6 @@ jobs:
             echo "RUSTC_WRAPPER="
             echo "RUSTC_WORKSPACE_WRAPPER="
           } >> "$GITHUB_ENV"
-
-      - name: Cleanup self-hosted runner
-        run: |
-          find /tmp -name "*.keychain-db" -mmin +60 -delete 2>/dev/null || true
-          find /tmp -name "signing.keychain*" -delete 2>/dev/null || true
-          find /tmp -name "certificate.p12" -delete 2>/dev/null || true
 
       - name: Checkout source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -411,10 +478,18 @@ jobs:
           echo "::add-mask::$CERT_PASSWORD"
 
           # Sign a copy so a failure part-way leaves the shipped binary intact.
-          WORK="$RUNNER_TEMP/lsp-sign"
-          rm -rf "$WORK" && mkdir -p "$WORK"
+          if ! WORK="$(mktemp -d "$RUNNER_TEMP/lsp-sign.XXXXXX")"; then
+            echo "::warning::Could not create signing directory; shipping the universal binary unsigned"
+            echo "signing=unsigned" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          cleanup_signing() {
+            security delete-keychain "$WORK/signing.keychain-db" 2>/dev/null || true
+            rm -rf "$WORK"
+          }
+          trap cleanup_signing EXIT
           cp "$ASSET" "$WORK/"
-          if ./scripts/sign-macos-binary.sh "$WORK/$(basename "$ASSET")" \
+          if RUNNER_TEMP="$WORK" ./scripts/sign-macos-binary.sh "$WORK/$(basename "$ASSET")" \
                "$APPLE_ID" "$APPLE_TEAM_ID" "$APPLE_APP_PASSWORD" "$CERT_BASE64" "$CERT_PASSWORD" &&
              codesign --verify --strict --verbose=2 "$WORK/$(basename "$ASSET")"; then
             cp "$WORK/$(basename "$ASSET")" "$ASSET"
@@ -423,7 +498,6 @@ jobs:
             echo "::warning::Signing or notarisation failed; shipping the universal binary unsigned"
             echo "signing=unsigned" >> "$GITHUB_OUTPUT"
           fi
-          rm -rf "$WORK"
 
       - name: Upload raw binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -434,9 +508,21 @@ jobs:
 
   checksums:
     name: Assemble assets and checksums
-    needs: [resolve, build-linux, build-macos]
+    needs: [resolve, qualify, build-linux, build-macos]
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout exact source for the manifest
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.resolve.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download exact-source qualification
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: lsp-qualification-${{ needs.resolve.outputs.source_sha }}
+          path: qualification
       - name: Download raw binaries
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -462,29 +548,55 @@ jobs:
             diff <(echo "$expected") <(echo "$actual") || true
             exit 1
           fi
-          chmod +x -- *
+          chmod +x ./*
           sha256sum -- * > checksums.txt
           cat checksums.txt
+
+      - name: Bind frozen asset hashes to exact source and qualification
+        env:
+          TAG: ${{ needs.resolve.outputs.tag }}
+          SOURCE: ${{ needs.resolve.outputs.source_sha }}
+          PUBLISH: ${{ needs.resolve.outputs.publish }}
+          SIGNING: ${{ needs.build-macos.outputs.signing }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$PUBLISH" == true ]]; then args+=(--require-tag); fi
+          python3 .github/scripts/release/publish_lsp_release.py assemble \
+            --tag "$TAG" --source "$SOURCE" --assets release-assets \
+            --qualification qualification --signing "$SIGNING" "${args[@]}"
 
       - name: Upload release assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: release-assets
+          name: lsp-release-assets-${{ needs.resolve.outputs.source_sha }}
           path: release-assets/*
           if-no-files-found: error
 
   release:
     name: Create GitHub pre-release
-    needs: [resolve, build-macos, checksums]
+    needs: [resolve, qualify, build-macos, checksums]
     if: needs.resolve.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Checkout exact qualified source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.resolve.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download exact-source qualification
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: lsp-qualification-${{ needs.resolve.outputs.source_sha }}
+          path: qualification
+
       - name: Download release assets
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: release-assets
+          name: lsp-release-assets-${{ needs.resolve.outputs.source_sha }}
           path: release-assets
 
       - name: Write release notes
@@ -492,6 +604,7 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
           VERSION: ${{ needs.resolve.outputs.version }}
           SIGNING: ${{ needs.build-macos.outputs.signing }}
+          SOURCE: ${{ needs.resolve.outputs.source_sha }}
         run: |
           set -euo pipefail
           if [[ "$SIGNING" == "signed" ]]; then
@@ -510,6 +623,9 @@ jobs:
               echo "- \`$(basename "$f")\`"
             done
             echo "- \`checksums.txt\`: SHA-256 of every binary above"
+            echo "- \`lsp-release-manifest.json\`: exact source, qualification and frozen asset hashes"
+            echo
+            echo "Qualified source commit: \`$SOURCE\`."
             echo
             echo "$MAC_NOTE"
             echo
@@ -528,18 +644,21 @@ jobs:
           } > release-notes.md
           cat release-notes.md
 
-      - name: Create or update the pre-release
+      - name: Publish qualified immutable bytes and verify anonymous downloads
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          SOURCE: ${{ needs.resolve.outputs.source_sha }}
         run: |
-          set -euo pipefail
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --title "$TAG" --notes-file release-notes.md --prerelease
-          else
-            gh release create "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" \
-              --verify-tag --prerelease --latest=false \
-              --title "$TAG" --notes-file release-notes.md
-          fi
+          python3 .github/scripts/release/publish_lsp_release.py publish \
+            --repo "$GITHUB_REPOSITORY" --tag "$TAG" --source "$SOURCE" \
+            --assets release-assets --qualification qualification \
+            --notes release-notes.md --receipt publication.json
+
+      - name: Preserve publication and failure evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: lsp-publication-${{ needs.resolve.outputs.source_sha }}-${{ github.run_attempt }}
+          path: publication.json
+          if-no-files-found: error

@@ -94,13 +94,13 @@ pub use engine::{
     AlternativeSet, Analysis, CoreError, KgEngine, Replacement, SynonymPosition, TermMatch,
     TextEdit, apply_edits,
 };
-pub use export::{ExportError, export_clean};
+pub use export::{ExportError, KnowledgeGraphExportError, export_clean, export_knowledge_graph};
 pub use ghost::{
     GhostAvailability, GhostEdited, GhostError, ghost_availability, ghost_range, revive_range,
 };
 pub use lab::{
     LabAction, LabFinding, LabFix, TrimCutRange, TrimCuts, TrimPreview, TrimView, code_for_mark,
-    lab_findings, severity_for_mark, trim_cuts, trim_plan_for, trim_preview, trim_view,
+    lab_findings, severity_for_mark, trim_cuts, trim_done, trim_plan_for, trim_preview, trim_view,
 };
 pub use offset::{LineIndex, LinePosition, TextOffset, TextRange, utf16_len};
 pub use overflow::{
@@ -125,3 +125,6 @@ pub use terraphim_lab::{CutId, LabConfig, LabError, MarkKind, TrimLevel, TrimPla
 
 /// Re-exported so callers can build a thesaurus without a direct dependency.
 pub use terraphim_types::Thesaurus;
+
+/// Authored span registration through the shared KG synonym types.
+pub use stored::stored_synonym_group_at;

@@ -920,8 +920,8 @@ async fn walk_through_from_the_card_steps_and_comes_back() {
 }
 
 #[tokio::test]
-async fn done_or_dismissing_the_card_leaves_the_fades() {
-    for reply in [Some("Done"), None] {
+async fn dismissing_the_card_leaves_temporary_fades() {
+    for reply in [None] {
         let mut session = Session::start(ZED).await;
         session.preview("sharper").await;
         let fades = session.fades(ZED).await;
@@ -1050,4 +1050,130 @@ async fn trim_original_clears_and_keeps_are_forgotten() {
         .await
         .unwrap();
     assert_eq!(none, None, "nothing to walk");
+}
+
+#[tokio::test]
+async fn done_persists_fades_in_annotation_block_and_reopen_restores_them() {
+    for change_first in [true, false] {
+        let mut session = Session::start(ZED).await;
+        session.preview("sharper").await;
+        let fades = session.fades(ZED).await;
+        assert!(!fades.is_empty());
+        let card = card(&mut session).await;
+        choose(&mut session, &card, Some("Done")).await;
+        let request =
+            tokio::time::timeout(Duration::from_secs(1), session.next("workspace/applyEdit"))
+                .await
+                .expect("Done must persist its fading, not only dismiss the card");
+        let params: ApplyWorkspaceEditParams =
+            serde_json::from_value(request.params().cloned().unwrap()).unwrap();
+        let Some(DocumentChanges::Edits(edits)) = params.edit.document_changes else {
+            panic!("versioned edits")
+        };
+        assert_eq!(edits[0].text_document.version, Some(1));
+        let mut saved = session.text.clone();
+        let index = LineIndex::new(&saved);
+        let mut replacements: Vec<_> = edits[0]
+            .edits
+            .iter()
+            .map(|e| {
+                let OneOf::Left(e) = e else { panic!() };
+                let at = |p: Position| {
+                    index.byte_offset(LinePosition {
+                        line: p.line,
+                        character: p.character,
+                    })
+                };
+                (at(e.range.start), at(e.range.end), e.new_text.clone())
+            })
+            .collect();
+        replacements.sort_by_key(|e| std::cmp::Reverse(e.0));
+        for (start, end, text) in replacements {
+            saved.replace_range(start..end, &text);
+        }
+        let document = terraphim_alternatives::parse(&saved).unwrap();
+        assert_eq!(document.body, DOC, "Done never rewrites the body");
+        assert!(!document.annotations.ghosts.is_empty());
+        if change_first {
+            session.change(saved.clone()).await;
+            session.reply(&request, json!({"applied":true})).await;
+        } else {
+            session.reply(&request, json!({"applied":true})).await;
+            session.quiet().await;
+            session.change(saved.clone()).await;
+        }
+        session
+            .server()
+            .did_close(DidCloseTextDocumentParams {
+                text_document: TextDocumentIdentifier { uri: uri() },
+            })
+            .await;
+        session
+            .server()
+            .did_open(DidOpenTextDocumentParams {
+                text_document: TextDocumentItem {
+                    uri: uri(),
+                    language_id: "markdown".into(),
+                    version: 1,
+                    text: saved,
+                },
+            })
+            .await;
+        let report = session
+            .server()
+            .diagnostic(DocumentDiagnosticParams {
+                text_document: TextDocumentIdentifier { uri: uri() },
+                identifier: None,
+                previous_result_id: None,
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .await
+            .unwrap();
+        let value = serde_json::to_value(report).unwrap();
+        assert!(
+            value["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["code"] == "ghosted"),
+            "{value}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn older_done_acknowledgement_cannot_clear_newer_same_version_operation() {
+    for old_first in [true, false] {
+        let mut session = Session::start(ZED).await;
+        session.preview("slight").await;
+        let first_card = card(&mut session).await;
+        choose(&mut session, &first_card, Some("Done")).await;
+        let first = session.next("workspace/applyEdit").await;
+        session.preview("sharper").await;
+        let second_card = card(&mut session).await;
+        choose(&mut session, &second_card, Some("Done")).await;
+        let second = session.next("workspace/applyEdit").await;
+        let params: ApplyWorkspaceEditParams =
+            serde_json::from_value(second.params().cloned().unwrap()).unwrap();
+        let (version, edits) = versioned_edits(&params.edit);
+        assert_eq!(version, Some(1));
+        let saved = apply(&session.text, &edits);
+        if old_first {
+            session.reply(&first, json!({"applied":false})).await;
+            session.quiet().await;
+        }
+        session.reply(&second, json!({"applied":true})).await;
+        session.quiet().await;
+        if !old_first {
+            session.reply(&first, json!({"applied":false})).await;
+            session.quiet().await;
+        }
+        session.change(saved).await;
+        session.save().await;
+        assert!(
+            session.fades(ZED).await.is_empty(),
+            "confirmed newer Done ends its preview even after refreshing Lab"
+        );
+    }
 }
