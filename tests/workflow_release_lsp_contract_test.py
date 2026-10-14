@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/release-lsp.yml"
 COMPREHENSIVE = ROOT / ".github/workflows/release-comprehensive.yml"
 TOOLCHAIN = ROOT / "rust-toolchain.toml"
+PUBLISHER = ROOT / ".github/scripts/release/publish_lsp_release.py"
 
 LINUX_TARGETS = {
     "x86_64-unknown-linux-gnu",
@@ -112,12 +113,12 @@ class ReleaseLspWorkflowContract(unittest.TestCase):
                 self.assertIn("self-hosted", runs_on(job), name)
             else:
                 self.assertEqual(runs_on(job), "ubuntu-latest", name)
-        self.assertEqual(cargo_jobs, {"build-linux", "build-macos"})
+        self.assertEqual(cargo_jobs, {"qualify", "build-linux", "build-macos"})
         self.assertEqual(
             runs_on(self.jobs["build-linux"]), "[self-hosted, Linux, X64, bigbox]"
         )
         self.assertEqual(runs_on(self.jobs["build-macos"]), "[self-hosted, macOS]")
-        for name in ("build-linux", "build-macos"):
+        for name in ("qualify", "build-linux", "build-macos"):
             self.assertIn(
                 "CARGO_REGISTRIES_TERRAPHIM_TOKEN: "
                 "${{ secrets.CARGO_REGISTRIES_TERRAPHIM_TOKEN }}",
@@ -176,6 +177,16 @@ class ReleaseLspWorkflowContract(unittest.TestCase):
         self.assertIn("-output dist/terraphim-lsp-universal-apple-darwin", mac)
         self.assertNotIn("pc-windows", self.text)
 
+    def test_signing_cleanup_owns_only_its_unique_job_directory(self) -> None:
+        mac = self.jobs["build-macos"]
+        self.assertNotIn("find /tmp", mac)
+        sign = step_run(mac, "Sign and notarise the universal binary (best effort)")
+        self.assertIn('mktemp -d "$RUNNER_TEMP/lsp-sign.XXXXXX"', sign)
+        self.assertIn("trap cleanup_signing EXIT", sign)
+        self.assertIn('RUNNER_TEMP="$WORK" ./scripts/sign-macos-binary.sh', sign)
+        self.assertIn('security delete-keychain "$WORK/signing.keychain-db"', sign)
+        self.assertNotIn('rm -rf "$WORK" &&', sign)
+
     def test_signing_never_blocks_the_macos_build(self) -> None:
         mac = self.jobs["build-macos"]
         self.assertIn("continue-on-error: true", step(mac, "Install 1Password CLI"))
@@ -183,7 +194,7 @@ class ReleaseLspWorkflowContract(unittest.TestCase):
         self.assertIn("! command -v op", sign)
         self.assertNotIn("set -e", sign)
         self.assertNotIn("exit 1", sign)
-        self.assertEqual(sign.count('echo "signing=unsigned"'), 3)
+        self.assertEqual(sign.count('echo "signing=unsigned"'), 4)
 
     def test_version_is_checked_against_the_built_binary(self) -> None:
         self.assertIn(
@@ -193,6 +204,28 @@ class ReleaseLspWorkflowContract(unittest.TestCase):
             '[[ "$ACTUAL" != "terraphim-lsp $VERSION" ]]', self.jobs["build-macos"]
         )
 
+    def test_publication_refuses_replacement_and_requires_independent_readback(self) -> None:
+        release = self.jobs["release"]
+        self.assertNotIn("--clobber", release)
+        self.assertIn("publish_lsp_release.py publish", release)
+        self.assertIn("--receipt publication.json", release)
+        self.assertIn("if: always()", release)
+
+    def test_reviewed_source_and_qualification_precede_release(self) -> None:
+        resolve = self.jobs["resolve"]
+        self.assertIn("Require exact reviewed source before builds", resolve)
+        self.assertIn("publish_lsp_release.py source", resolve)
+        self.assertIn("--require-tag", resolve)
+        qualify = self.jobs["qualify"]
+        self.assertIn("publish_lsp_release.py qualify", qualify)
+        self.assertIn("if: always()", qualify)
+        from tests.lsp_release_test import publication
+        self.assertIn(("cargo", "test", "--locked", "-p", "terraphim_lsp_core", "-p", "terraphim_lsp", "--all-features"), publication.COMMANDS)
+        self.assertIn(("cargo", "clippy", "--locked", "-p", "terraphim_lsp_core", "-p", "terraphim_lsp", "--all-targets", "--all-features", "--", "-D", "warnings"), publication.COMMANDS)
+        for name in ("build-linux", "build-macos"):
+            self.assertIn("needs: [resolve, qualify]", self.jobs[name])
+        self.assertIn("needs: [resolve, qualify, build-macos, checksums]", self.jobs["release"])
+
     def test_release_is_a_token_scoped_prerelease_only_when_publishing(self) -> None:
         self.assertRegex(self.text, r"(?m)^permissions:\n  contents: read$")
         self.assertEqual(self.text.count("contents: write"), 1)
@@ -200,13 +233,12 @@ class ReleaseLspWorkflowContract(unittest.TestCase):
         self.assertIn("contents: write", release)
         self.assertIn("if: needs.resolve.outputs.publish == 'true'", release)
         self.assertIn("GH_TOKEN: ${{ github.token }}", release)
-        script = step_run(release, "Create or update the pre-release")
-        for command in ("gh release create", "gh release edit"):
-            with self.subTest(command=command):
-                invocation = shell_command(script, command)
-                self.assertIn("--prerelease", invocation)
-                self.assertIn('--title "$TAG"', invocation)
-        self.assertIn("--verify-tag", shell_command(script, "gh release create"))
+        publisher = PUBLISHER.read_text()
+        self.assertIn('"--draft", "--prerelease", "--latest=false"', publisher)
+        self.assertIn('"--verify-tag"', publisher)
+        self.assertNotIn("--clobber", publisher)
+        self.assertIn("verify_remote_tag(repo, tag, source)", publisher)
+        self.assertIn("anonymous_download(", publisher)
         # A personal token would let the publication trigger `release:` workflows.
         self.assertNotRegex(self.text, r"secrets\.(GH_|GITHUB_|.*PAT)")
 
