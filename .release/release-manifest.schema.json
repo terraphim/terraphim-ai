@@ -257,10 +257,60 @@
             }
           },
           "else": {
-            "properties": {
-              "signature": {
-                "type": "string",
-                "minLength": 1
+            "if": {
+              "properties": {
+                "format": {
+                  "enum": [
+                    "deb",
+                    "rpm",
+                    "pkg.tar.zst"
+                  ]
+                }
+              },
+              "required": [
+                "format"
+            ]
+            },
+            "then": {
+              "properties": {
+                "signature": {
+                  "type": "string",
+                  "const": "detached-manifest-signature"
+                }
+              }
+            },
+            "else": {
+              "if": {
+                "properties": {
+                  "format": {
+                    "enum": [
+                      "tar.gz",
+                      "zip"
+                    ]
+                  }
+                },
+                "required": [
+                  "format"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "signature": {
+                    "type": "string",
+                    "minLength": 1,
+                    "not": {
+                      "const": "detached-manifest-signature"
+                    }
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "signature": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
               }
             }
           }

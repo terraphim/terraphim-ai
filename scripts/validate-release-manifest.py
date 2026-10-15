@@ -180,6 +180,11 @@ def validate_business_invariants(manifest: Any) -> None:
             raise ValidationError(f"{path}.signature: non-rb assets require a signature")
 
 
+DETACHED_PACKAGE_FORMATS = frozenset({"deb", "rpm", "pkg.tar.zst"})
+DETACHED_PACKAGE_SIGNATURE_MARKER = "detached-manifest-signature"
+EMBEDDED_SIGNATURE_FORMATS = frozenset({"tar.gz", "zip"})
+
+
 def validate_signature_invariants(manifest: Any) -> None:
     if not isinstance(manifest, dict) or not isinstance(manifest.get("assets"), list):
         return
@@ -192,9 +197,39 @@ def validate_signature_invariants(manifest: Any) -> None:
             raise ValidationError(f"assets[{index}].signature: non-rb assets require a signature")
 
 
+def validate_detached_marker_invariants(manifest: Any) -> None:
+    """Per-format marker rule (Gitea #3494): deb/rpm/pkg.tar.zst assets MUST
+    carry the literal `detached-manifest-signature` marker in `signature`;
+    tar.gz/zip assets MUST NOT carry that marker (they keep their
+    embedded-signature contract). rb assets are signature-exempt with empty
+    `signature`; the marker is reserved for the package formats above."""
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("assets"), list):
+        return
+
+    for index, asset in enumerate(manifest["assets"]):
+        if not isinstance(asset, dict):
+            continue
+        fmt = asset.get("format")
+        signature = asset.get("signature")
+        if fmt in DETACHED_PACKAGE_FORMATS:
+            if signature != DETACHED_PACKAGE_SIGNATURE_MARKER:
+                raise ValidationError(
+                    f"assets[{index}].signature: {fmt!r} assets require the "
+                    f"{DETACHED_PACKAGE_SIGNATURE_MARKER!r} marker, got {signature!r}"
+                )
+        elif fmt in EMBEDDED_SIGNATURE_FORMATS:
+            if isinstance(signature, str) and signature == DETACHED_PACKAGE_SIGNATURE_MARKER:
+                raise ValidationError(
+                    f"assets[{index}].signature: {fmt!r} assets carry an "
+                    f"embedded zipsign signature and must not use the "
+                    f"{DETACHED_PACKAGE_SIGNATURE_MARKER!r} marker"
+                )
+
+
 def validate_release_manifest(manifest: Any, schema: dict[str, Any] | None = None) -> None:
     checked_schema = schema if schema is not None else validate_schema_file()
     validate_signature_invariants(manifest)
+    validate_detached_marker_invariants(manifest)
     validate_against_schema(manifest, checked_schema)
     validate_business_invariants(manifest)
 
