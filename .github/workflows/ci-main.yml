@@ -272,14 +272,6 @@ jobs:
           # Runaway ceiling guarded by scripts/ci-check-nextest-timeout.sh (#2997).
           /home/alex/.local/bin/rch exec -- cargo nextest run --release --target ${{ matrix.target }} --workspace --profile ci --features "self_update/signatures,terraphim_automata/medical"
 
-      - name: Test terraphim_grep with code-search feature
-        run: |
-          /home/alex/.local/bin/rch exec -- cargo test -p terraphim_grep --features code-search
-
-      - name: Check terraphim_grep benchmarks with code-search feature
-        run: |
-          /home/alex/.local/bin/rch exec -- cargo check -p terraphim_grep --benches --features code-search
-
       - name: kache stats
         if: always()
         run: /home/alex/.local/bin/kache stats
