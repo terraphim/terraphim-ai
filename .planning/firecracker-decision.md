@@ -467,7 +467,11 @@ are the deliverable and are the only files in the spike commit.
 
 Hand-off state:
 
-- Branch: `task/ws4-firecracker-decision` at `3c0687f2be096631e9694c45cf5563eab3b9ae8c`.
+- Branch: `task/ws4-firecracker-decision` — current head at the tip of this
+  branch (see `git log -1 --format=%H`); the planning documents
+  (`.planning/firecracker-decision.md` and `.planning/firecracker-api-mapping.md`)
+  are the merged/current branch content and remain the single source of truth,
+  so this handoff line never carries a hard-coded revision that can go stale.
 - Decision: **PENDING** — three options offered, recommendation is (a)
   advisory.
 - Next action: stakeholder picks one of (a), (b), (c) on
