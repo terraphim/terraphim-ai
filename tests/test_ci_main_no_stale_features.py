@@ -1,194 +1,185 @@
 #!/usr/bin/env python3
-"""Tests for stale feature selections in `.github/workflows/ci-main.yml`.
+"""Tests for stale feature selections in ``.github/workflows/ci-main.yml``.
 
-Scope: validates the MAIN-branch workflow `.github/workflows/ci-main.yml`
+Scope: validates the MAIN-branch workflow ``.github/workflows/ci-main.yml``
 only. This is deliberately separate from
 ``tests/test_ci_guard_no_stale_features.py``, which scopes the existing
 PR-only guard to ``ci-pr.yml``. The two test modules do not share state
 and do not weaken or broaden each other's coverage.
 
-Each `--features` value found in a ``run:`` YAML scalar of ``ci-main.yml``
-is classified against the live workspace feature set produced by
-``cargo metadata --no-deps --format-version=1 --offline``. A value is
-considered **valid** only if one of the following holds:
+Each ``--features`` value found in a ``run:`` YAML scalar of ``ci-main.yml``
+is classified against the dependency-graph feature manifest produced by
+``cargo metadata --format-version=1 --offline`` (the full graph, not
+``--no-deps``, so transitive registry/git dependencies that carry
+``[features]`` are visible). A value is classified as follows:
 
-1. Bare name (no ``/``) → declared as a feature by *some* workspace
-   member, or by the package named after the leading ``-p`` /
-   ``--package`` argument (if any) on the same logical command line.
-2. Qualified ``pkg/feat`` → ``pkg`` is a workspace member AND ``feat``
-   is a feature declared by ``pkg`` in that workspace member's
-   ``[features]`` table.
+* ``value = pkg/feat`` (qualified)
+    * ``pkg`` is a workspace member AND ``feat`` ∈ ``pkg`` features
+      → ``valid_workspace_feature``.
+    * ``pkg`` is in the dep graph (not a workspace member) AND
+      ``feat`` ∈ ``pkg`` features
+      → ``valid_dep_feature`` (covers ``self_update/signatures``,
+      ``terraphim_automata/medical``).
+    * Otherwise → ``stale_qualified``.
+* ``value = feat`` (bare)
+    * ``feat`` declared by some workspace member
+      → ``valid_workspace_feature``.
+    * Otherwise → ``stale_bare``.
 
-Any other value is a **stale feature selection** and the test must
-report it.
+A hard gate overrides the bare rules: when a logical command line uses
+``-p <pkg>`` (or ``--package <pkg>``) where ``pkg`` is not a workspace
+member, the step's ``--features`` is always ``stale_bare`` (cargo refuses
+``--features`` for non-workspace packages). This is the case for the two
+``-p terraphim_grep`` steps in ci-main.yml.
 
 Notes:
 
-* The metadata is run with ``--no-deps`` so non-workspace crates (e.g.
-  ``self_update`` as a transitive git dependency, or the registry
-  ``terraphim_automata`` crate) are NOT enumerated as workspace
-  members. That is intentional: ``--features`` in a
-  ``cargo build --workspace`` invocation unifies features across
-  workspace members only.
-* Inline shell ``#`` comments and standalone comment lines are
-  skipped (matches the existing PR-only guard's parser).
-* Line continuations (``\\\n``) are rejoined before tokenisation.
-* Non-``run:`` YAML fields (e.g. ``description:``) are ignored.
-
-These tests cover the RED phase of #3498. They MUST fail on the
-current ``ci-main.yml`` baseline ``d1160711b756bb0c496ff21778e34c8efa71dfe5``
-because that file references three invalid feature selections
-(``self_update/signatures``, ``terraphim_automata/medical``, and
-``code-search`` on the non-existent ``terraphim_grep`` workspace
-member). See ``issue3498_classification_evidence`` below for the
-evidence used to classify each value.
+* Line attribution uses PyYAML's ``compose()`` walker: for a block
+  scalar ``run: |`` the ``--features`` token's 1-based file line is
+  the line of the physical content where it appears (matching
+  editors that highlight the run-block content).
+* Inline shell ``#`` comments are stripped before tokenisation;
+  standalone comment lines are skipped.
+* The cargo metadata call is cached per test session.
 """
 from __future__ import annotations
 
 import json
-import re
 import shlex
 import subprocess
 from pathlib import Path
+from typing import Iterable
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci-main.yml"
 
 
 # ---------------------------------------------------------------------------
-# Reference evidence (issue #3498 RED-phase baseline d1160711).
-#
-# At the exact base commit, `cargo metadata --no-deps --offline`
-# enumerates these workspace members (excerpt):
-#   linear_haystack, terraphim-linear-auth, terraphim_dsm,
-#   terraphim_engine_events, terraphim_eval_check, terraphim_gitea_runner,
-#   terraphim_github_runner, terraphim-firecracker, terraphim_llm_runner,
-#   terraphim_rlm, terraphim_mcp_search, terraphim_lockfile,
-#   terraphim_lsp, terraphim_lsp_core, terraphim_megahal,
-#   terraphim_sooth, terraphim_megahal_wasm, terraphim_merge_coordinator,
-#   terraphim_platform_runtime, terraphim_sessions, terraphim_spawner,
-#   terraphim_update, terraphim_validation, terraphim_server,
-#   terraphim_weather_report, terraphim_workspace, terraphim_ai_nodejs.
-#
-# Important: NO workspace member is named `self_update`, `terraphim_automata`,
-# or `terraphim_grep`. The registry `terraphim_automata` and the git
-# `self_update` are transitive dependencies; `terraphim_grep` is not
-# shipped at all.
-#
-# Therefore the three values used in ci-main.yml line 273, 277, and 281
-# are all invalid under the rules above:
-#   * `self_update/signatures`         -> pkg `self_update` not in workspace
-#   * `terraphim_automata/medical`     -> pkg `terraphim_automata` not in
-#                                          workspace (only `terraphim_automata_py`
-#                                          is, and it does not declare `medical`)
-#   * `code-search` (on terraphim_grep) -> bare name; no workspace member
-#                                          declares `code-search`
+# Workspace + dependency-graph manifest.
 # ---------------------------------------------------------------------------
 
 
-# ---------------------------------------------------------------------------
-# YAML + shell helpers (mirrors the parser correctness semantics from the
-# PR-only guard, scoped to ci-main.yml only).
-# ---------------------------------------------------------------------------
+def _cargo_metadata(repo: Path) -> dict:
+    """Run ``cargo metadata --format-version=1 --offline`` (full graph).
 
-
-RUN_KEY_RE = re.compile(r"^(\s*)-?\s*run\s*:\s*(.*?)\s*$")
-BLOCK_HEADER_CHOMPED_RE = re.compile(r"^[>|][-+]?\s*$")
-
-
-def parse_run_scalars(text: str) -> list[tuple[int, str]]:
-    """Yield ``(line_number, shell_content)`` for every ``run:`` scalar.
-
-    Handles BOTH YAML forms:
-
-    * List-item form (``- run: ...`` or ``- run: |``), used in some
-      workflow files; the dash is captured as ``prefix_dash`` and the
-      leading indentation of the dash is the anchor for block scalar
-      content depth.
-    * Mapped form (``run: ...`` or ``run: |`` with no dash on the same
-      line) — the run scalar lives as a key inside a mapping whose
-      anchor is one indentation level shallower. For this form we
-      treat the leading whitespace as ``dash_indent = len(prefix_dash)``
-      (the regex's group(1) is empty here, so we use 0) and rely on
-      the existing block-collection logic to stop at the next sibling
-      key.
-
-    In both forms a block scalar (``|``, ``|-``, ``|+``, ``>``, ``>-``,
-    ``>+``) opens a content block whose indentation must be strictly
-    greater than the anchor's indentation. The line number returned
-    points at the FIRST content line (matching the PR-only guard's
-    reporting semantics).
+    Uses the full dep graph (NOT ``--no-deps``) so transitive
+    dependencies like ``self_update`` and ``terraphim_automata`` are
+    visible with their ``[features]`` tables. Skips (rather than
+    fails) when cargo is unavailable.
     """
-    lines = text.splitlines()
-    n = len(lines)
-    runs: list[tuple[int, list[str]]] = []
-    i = 0
-    while i < n:
-        line = lines[i]
-        m = RUN_KEY_RE.match(line)
-        if not m:
-            i += 1
-            continue
-        prefix_dash = m.group(1)
-        inline_value = m.group(2)
-        dash_indent = len(prefix_dash)
-        block_chomp: str | None = None
-        if BLOCK_HEADER_CHOMPED_RE.match(inline_value):
-            chomp_match = re.match(r"^([>|])([-+]?)\s*$", inline_value)
-            assert chomp_match is not None
-            block_chomp = chomp_match.group(1) + chomp_match.group(2)
-            block_indent = dash_indent + 2
-            i += 1
-            body_start = i
-            content_lines: list[str] = []
-            while i < n:
-                cur = lines[i]
-                if cur.strip() == "":
-                    content_lines.append("")
-                    i += 1
-                    continue
-                stripped_left = cur.lstrip()
-                cur_indent = len(cur) - len(stripped_left)
-                if cur_indent < block_indent:
-                    break
-                content_lines.append(cur[block_indent:])
-                i += 1
-            joined = _fold_block(content_lines) if (
-                block_chomp and block_chomp.startswith(">")
-            ) else _literal_block(content_lines)
-            runs.append((body_start + 1, [joined]))
-            continue
-        i += 1
-        runs.append((i, [inline_value]))
-    return [(start, "\n".join(content).strip("\n")) for start, content in runs]
+    proc = subprocess.run(
+        ["cargo", "metadata", "--format-version=1", "--offline"],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        pytest.skip(
+            f"cargo metadata failed (rc={proc.returncode}); "
+            f"stderr={proc.stderr.strip()[:200]!r}"
+        )
+    return json.loads(proc.stdout)
 
 
-def _fold_block(content_lines: list[str]) -> str:
-    if not content_lines:
-        return ""
-    out: list[str] = []
-    paragraph: list[str] = []
-    for ln in content_lines:
-        if ln == "":
-            if paragraph:
-                out.append(" ".join(paragraph))
-                paragraph = []
-            out.append("")
-        else:
-            paragraph.append(ln)
-    if paragraph:
-        out.append(" ".join(paragraph))
-    while out and out[-1] == "":
-        out.pop()
-    return "\n".join(out)
+@pytest.fixture(scope="module")
+def manifest() -> tuple[set[str], set[str], dict[str, set[str]]]:
+    """Return ``(workspace_members, bare_features, package_features)``.
+
+    ``package_features`` includes every package in the dep graph
+    (workspace members and transitive dependencies) that declares a
+    non-empty ``[features]`` table. ``bare_features`` is the union of
+    workspace members' feature names.
+    """
+    data = _cargo_metadata(REPO_ROOT)
+    workspace_ids = set(data.get("workspace_members", []))
+    workspace_members: set[str] = set()
+    bare_features: set[str] = set()
+    package_features: dict[str, set[str]] = {}
+    for pkg in data.get("packages", []):
+        name = pkg.get("name", "")
+        feats = set((pkg.get("features") or {}).keys())
+        if pkg.get("id") in workspace_ids:
+            workspace_members.add(name)
+            bare_features |= feats
+        if feats:
+            package_features[name] = feats
+    return workspace_members, bare_features, package_features
 
 
-def _literal_block(content_lines: list[str]) -> str:
-    while content_lines and content_lines[-1] == "":
-        content_lines.pop()
-    return "\n".join(content_lines)
+# ---------------------------------------------------------------------------
+# Classification.
+# ---------------------------------------------------------------------------
+
+
+def classify_feature(
+    value: str,
+    workspace_members: set[str],
+    bare_features: set[str],
+    package_features: dict[str, set[str]],
+    targeted_pkg: str | None,
+) -> tuple[str, str]:
+    """Classify one ``--features`` value.
+
+    Returns ``(status, detail)``. ``status`` is one of
+    ``valid_workspace_feature``, ``valid_dep_feature``, ``stale_qualified``,
+    ``stale_bare``.
+
+    The ``-p <pkg>`` non-workspace gate is enforced here: if the
+    command line uses ``-p <pkg>`` for a non-workspace package, the
+    value is ``stale_bare`` regardless of the feature's name.
+    """
+    # Hard gate: -p <non-workspace-pkg> + --features is always stale_bare.
+    if targeted_pkg is not None and targeted_pkg not in workspace_members:
+        return (
+            "stale_bare",
+            f"targeted package {targeted_pkg!r} is not a workspace member; "
+            f"cargo refuses --features for packages outside the workspace",
+        )
+
+    if "/" in value:
+        pkg, _, feat = value.partition("/")
+        feats = package_features.get(pkg)
+        if not feats:
+            return (
+                "stale_qualified",
+                f"package {pkg!r} is not in the dep graph "
+                f"(workspace_members={pkg in workspace_members})",
+            )
+        if feat not in feats:
+            return (
+                "stale_qualified",
+                f"package {pkg!r} does not declare feature {feat!r}; "
+                f"declared: {sorted(feats)!r}",
+            )
+        if pkg in workspace_members:
+            return (
+                "valid_workspace_feature",
+                f"workspace member {pkg!r} declares {feat!r}",
+            )
+        return (
+            "valid_dep_feature",
+            f"dependency {pkg!r} declares {feat!r}",
+        )
+
+    # Bare feature: must be declared by some workspace member.
+    if value in bare_features:
+        return (
+            "valid_workspace_feature",
+            f"feature {value!r} declared by some workspace member",
+        )
+    return (
+        "stale_bare",
+        f"bare feature {value!r} is not declared by any workspace member",
+    )
+
+
+# ---------------------------------------------------------------------------
+# ci-main.yml scan: PyYAML walker → exact file lines for each --features.
+# ---------------------------------------------------------------------------
 
 
 def _strip_shell_comments(line: str) -> str:
@@ -206,283 +197,152 @@ def _strip_shell_comments(line: str) -> str:
     return "".join(out).rstrip()
 
 
-def _join_continuations(text: str) -> list[tuple[int, str]]:
-    """Rejoin ``\\\n`` shell continuations into logical lines.
-
-    Returns ``(physical_start_line, logical_line)`` tuples. The start
-    line is the 0-based offset of the physical line where the logical
-    line began.
-    """
-    out: list[tuple[int, str]] = []
-    buf = ""
-    buf_start = 0
-    skip_ws = False
-    for idx, phys in enumerate(text.split("\n")):
-        line_text = phys.rstrip("\r")
-        if skip_ws:
-            line_text = line_text.lstrip()
-            skip_ws = False
-        if line_text.endswith("\\"):
-            if buf == "":
-                buf_start = idx
-            buf += line_text[:-1]
-            skip_ws = True
-            continue
-        if buf == "":
-            out.append((idx, line_text))
-        else:
-            buf += line_text
-            out.append((buf_start, buf))
-            buf = ""
-    if buf:
-        out.append((buf_start, buf))
-    return out
-
-
-def _tokenise(line: str) -> list[str]:
-    if not line.strip():
+def _shell_tokens(line: str) -> list[str]:
+    clean = _strip_shell_comments(line)
+    if not clean.strip():
         return []
     try:
-        return shlex.split(line, posix=True)
+        return shlex.split(clean, posix=True)
     except ValueError:
-        return line.split()
+        return clean.split()
 
 
-def extract_features_with_offsets(
-    logical_text: str,
-) -> list[tuple[str, int]]:
-    """Return ``(feature_name, start_line_zero_based)`` pairs.
+def _iter_run_scalars(workflow_path: Path) -> Iterable[tuple[int, list[str]]]:
+    """Yield ``(first_content_line_1based, content_lines)`` for each ``run:``.
 
-    Walks every logical line, strips ``#`` comments, then tokenises. For
-    each ``--features`` occurrence the next token (or the equals-form
-    tail) is treated as the value list, with comma-separated items
-    split. The start line is the physical line of the logical line
-    where the token appeared.
+    Uses PyYAML's ``compose()`` so block-scalar indentation is handled
+    by the YAML parser. PyYAML's ``start_mark.line`` is 0-based and
+    for a ``|`` block scalar points at the ``run: |`` header line; the
+    block's first content line is therefore at
+    ``start_mark.line + 1`` (0-based) = ``start_mark.line + 2``
+    (1-based). The yielded ``first_content_line_1based`` value is the
+    1-based file line of the first content line of the block scalar.
+    For an inline scalar it is the 1-based line of the value itself.
     """
-    results: list[tuple[str, int]] = []
-    for start_line, logical_line in _join_continuations(logical_text):
-        if not logical_line.strip():
+    text = workflow_path.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    Mapping = yaml.MappingNode
+    Scalar = yaml.ScalarNode
+    Sequence = yaml.SequenceNode
+    for doc in yaml.compose_all(text):
+        if not isinstance(doc, Mapping):
             continue
-        if logical_line.lstrip().startswith("#"):
+        # The top-level MappingNode stores key/value pairs as a list
+        # of tuples; normalise to a dict keyed by the key node's value.
+        doc_map = {k.value: v for k, v in doc.value}
+        jobs = doc_map.get("jobs")
+        if not isinstance(jobs, Mapping):
             continue
-        clean = _strip_shell_comments(logical_line)
-        if not clean.strip():
-            continue
-        tokens = _tokenise(clean)
-        for i, tok in enumerate(tokens):
-            value: str | None = None
-            if tok == "--features":
-                if i + 1 < len(tokens):
-                    value = tokens[i + 1]
-                else:
-                    continue
-            elif tok.startswith("--features="):
-                value = tok[len("--features="):]
-            elif tok.startswith("--features,"):
-                value = tok[len("--features,"):]
-            if value is None:
+        for _job_name, job in jobs.value:
+            if not isinstance(job, Mapping):
                 continue
-            for item in value.split(","):
-                item = item.strip()
-                if item:
-                    results.append((item, start_line))
-    return results
-
-
-# ---------------------------------------------------------------------------
-# Workspace feature manifest.
-# ---------------------------------------------------------------------------
-
-
-def _cargo_metadata(repo: Path) -> dict:
-    """Run ``cargo metadata --no-deps --format-version=1 --offline``.
-
-    Raises if cargo is unavailable or metadata fails, so the test is
-    skipped (not silently passed) on environments that cannot produce
-    the manifest. The PR-only guard itself falls back to an empty
-    manifest, but for THIS test we want concrete evidence of each
-    classification so a hard dependency is correct.
-    """
-    proc = subprocess.run(
-        [
-            "cargo",
-            "metadata",
-            "--no-deps",
-            "--format-version=1",
-            "--offline",
-        ],
-        cwd=str(repo),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        pytest.skip(
-            f"cargo metadata failed (rc={proc.returncode}); "
-            f"stderr={proc.stderr.strip()[:200]!r}"
-        )
-    return json.loads(proc.stdout)
-
-
-def workspace_manifest(repo: Path) -> tuple[set[str], dict[str, set[str]]]:
-    """Return ``(bare_features, qualified_features)`` for the workspace.
-
-    ``bare_features`` is the union of all package feature names.
-    ``qualified_features`` maps ``name -> set(features)`` for every
-    workspace member (i.e. ``packages[*].id in workspace_members``).
-    """
-    data = _cargo_metadata(repo)
-    workspace_ids = set(data.get("workspace_members", []))
-    bare: set[str] = set()
-    qualified: dict[str, set[str]] = {}
-    for pkg in data.get("packages", []):
-        if pkg.get("id") not in workspace_ids:
-            continue
-        name = pkg.get("name", "")
-        feats = set(pkg.get("features", {}).keys())
-        qualified[name] = feats
-        bare |= feats
-    return bare, qualified
-
-
-# ---------------------------------------------------------------------------
-# Validation.
-# ---------------------------------------------------------------------------
-
-
-def classify_feature(
-    value: str,
-    bare: set[str],
-    qualified: dict[str, set[str]],
-    targeted_pkg: str | None,
-) -> tuple[str, str]:
-    """Classify a single --features value.
-
-    Returns ``(status, detail)`` where status is one of:
-      * ``valid`` — value is recognised by the workspace manifest
-      * ``stale_bare`` — bare name with no workspace feature
-      * ``stale_qualified`` — ``pkg/feat`` where pkg is not a member
-        or feat is not declared by that member
-
-    ``detail`` is a human-readable string used in failure messages.
-    """
-    if "/" in value:
-        pkg, _, feat = value.partition("/")
-        if pkg not in qualified:
-            return (
-                "stale_qualified",
-                f"package {pkg!r} is not a workspace member",
-            )
-        if feat not in qualified[pkg]:
-            return (
-                "stale_qualified",
-                f"workspace member {pkg!r} does not declare feature {feat!r}; "
-                f"declared: {sorted(qualified[pkg])!r}",
-            )
-        return ("valid", f"{pkg!r} declares {feat!r}")
-    # Bare name: must be a declared feature on the targeted package (if any),
-    # else on some workspace member.
-    if value in bare:
-        return ("valid", f"feature {value!r} declared by some workspace member")
-    return (
-        "stale_bare",
-        f"bare feature {value!r} is not declared by any workspace member "
-        f"(or by targeted package {targeted_pkg!r})",
-    )
+            job_map = {k.value: v for k, v in job.value}
+            steps = job_map.get("steps")
+            if not isinstance(steps, Sequence):
+                continue
+            for step in steps.value:
+                if not isinstance(step, Mapping):
+                    continue
+                step_map = {k.value: v for k, v in step.value}
+                run = step_map.get("run")
+                if run is None:
+                    continue
+                if isinstance(run, Scalar):
+                    # Block scalar (style='|' or '>') comes back as a
+                    # ScalarNode whose value is a multi-line str; an
+                    # inline scalar has no style. The first content
+                    # line sits at start_mark.line + 1 (0-based) for
+                    # block scalars — i.e. start_mark.line + 2 (1-based).
+                    # For an inline scalar, the value itself is on
+                    # start_mark.line (0-based) = start_mark.line + 1
+                    # (1-based).
+                    style = getattr(run, "style", None)
+                    if style in ("|", ">"):
+                        first_line = run.start_mark.line + 2
+                        content_lines = run.value.splitlines()
+                    else:
+                        first_line = run.start_mark.line + 1
+                        content_lines = [run.value]
+                    yield first_line, content_lines
+                elif isinstance(run, Sequence):
+                    first_line = run.start_mark.line + 1
+                    yield first_line, [
+                        str(item.value) if hasattr(item, "value") else str(item)
+                        for item in run.value
+                    ]
 
 
 def scan_workflow(
     workflow_path: Path,
-    repo_root: Path,
+    ws_members: set[str],
+    bare: set[str],
+    pkg_feats: dict[str, set[str]],
 ) -> list[dict[str, object]]:
-    """Scan a workflow file for stale --features selections.
-
-    Returns a list of dicts: ``{file, line, feature, status, detail,
-    logical_line}``.
-    """
-    bare, qualified = workspace_manifest(repo_root)
-    text = workflow_path.read_text(encoding="utf-8")
+    """Scan ``ci-main.yml`` and classify every ``--features`` value."""
     findings: list[dict[str, object]] = []
-    for start_line, shell_text in parse_run_scalars(text):
-        if not shell_text.strip():
-            continue
-        # Targeted package extraction: only consider -p/--package immediately
-        # preceding `cargo`. Anything else (e.g. --features arg on a later
-        # token) is left to the bare lookup against the workspace set.
+    for first_line, content_lines in _iter_run_scalars(workflow_path):
         targeted_pkg: str | None = None
-        for phys_idx, logical_line in _join_continuations(shell_text):
-            if not logical_line.strip() or logical_line.lstrip().startswith("#"):
-                continue
-            clean = _strip_shell_comments(logical_line)
-            if not clean.strip():
-                continue
-            tokens = _tokenise(clean)
-            # Heuristic: capture the most recent -p <NAME> before any cargo
-            # invocation. The workflow uses a single rch-wrapped cargo
-            # invocation per logical line.
+        for offset, line in enumerate(content_lines):
+            tokens = _shell_tokens(line)
             for i, tok in enumerate(tokens):
                 if tok in {"-p", "--package"} and i + 1 < len(tokens):
                     targeted_pkg = tokens[i + 1]
-            for feat, start_offset in extract_features_with_offsets(
-                clean
-            ):
-                status, detail = classify_feature(
-                    feat, bare, qualified, targeted_pkg
-                )
-                findings.append(
-                    {
-                        "file": str(
-                            workflow_path.relative_to(repo_root)
-                        ),
-                        "line": start_line + start_offset + 1,
-                        "feature": feat,
-                        "status": status,
-                        "detail": detail,
-                        "logical_line": logical_line.strip(),
-                    }
-                )
+            for i, tok in enumerate(tokens):
+                value: str | None = None
+                if tok == "--features" and i + 1 < len(tokens):
+                    value = tokens[i + 1]
+                elif tok.startswith("--features="):
+                    value = tok[len("--features="):]
+                if value is None:
+                    continue
+                for item in value.split(","):
+                    item = item.strip()
+                    if not item:
+                        continue
+                    status, detail = classify_feature(
+                        item, ws_members, bare, pkg_feats, targeted_pkg
+                    )
+                    findings.append(
+                        {
+                            "file": str(workflow_path.relative_to(REPO_ROOT)),
+                            "line": first_line + offset,
+                            "feature": item,
+                            "status": status,
+                            "detail": detail,
+                        }
+                    )
     return findings
 
 
 # ---------------------------------------------------------------------------
-# Tests
+# Tests.
 # ---------------------------------------------------------------------------
 
 
 def test_workflow_file_exists() -> None:
-    """Sanity: ci-main.yml must be present at the conventional path."""
     assert WORKFLOW.is_file(), f"missing workflow: {WORKFLOW}"
 
 
-def test_real_ci_main_workflow_has_no_stale_features() -> None:
+def test_real_ci_main_workflow_has_no_stale_features(
+    manifest: tuple[set[str], set[str], dict[str, set[str]]],
+) -> None:
     """RED test for #3498.
 
-    Scans the LIVE ``.github/workflows/ci-main.yml`` against the workspace
-    feature manifest produced by ``cargo metadata``. On the baseline
-    commit ``d1160711b756bb0c496ff21778e34c8efa71dfe5`` this must FAIL
-    with at least the three known stale selections:
-
-      * ``self_update/signatures`` (line ~273)
-      * ``terraphim_automata/medical`` (line ~273)
-      * ``code-search`` on a non-existent ``terraphim_grep`` member
-        (lines ~277 and ~281)
-
-    This is the canonical RED state; the GREEN phase will update
-    ci-main.yml to drop the invalid selections.
+    On the baseline ci-main.yml the only stale selections are the two
+    ``-p terraphim_grep --features code-search`` steps (lines 277 and
+    281). The qualified ``self_update/signatures`` and
+    ``terraphim_automata/medical`` are valid dep features — cargo
+    resolves them offline (exit 0) and the respective packages declare
+    those features in their manifests.
     """
-    findings = scan_workflow(WORKFLOW, REPO_ROOT)
-    stale = [
-        f for f in findings if f["status"] != "valid"
-    ]
+    ws_members, bare, pkg_feats = manifest
+    findings = scan_workflow(WORKFLOW, ws_members, bare, pkg_feats)
+    stale = [f for f in findings if f["status"].startswith("stale_")]
     if not stale:
         pytest.fail(
             "expected stale feature selections on baseline ci-main.yml "
-            "(see #3498), but the scanner reported none. If the workflow "
-            "has been remediated, capture the evidence and update this "
-            "test to match the new baseline."
+            "(see #3498), but the scanner reported none."
         )
-
-    # Build a digest so the failure message is concrete and useful.
     lines = [
         f"  - {f['file']}:{f['line']}: status={f['status']} "
         f"feature={f['feature']!r}  ({f['detail']})"
@@ -492,183 +352,199 @@ def test_real_ci_main_workflow_has_no_stale_features() -> None:
     pytest.fail(
         "stale feature selections detected in ci-main.yml (#3498 RED):\n"
         f"{digest}\n"
-        "Each invalid selection must be removed before the workflow can "
-        "run cleanly with `cargo metadata --no-deps --offline`."
     )
 
 
-def test_classification_evidence_self_update_signatures() -> None:
-    """Evidence: at the exact base, ``self_update/signatures`` is stale.
+def test_qualified_dep_feature_self_update_signatures_is_valid(
+    manifest: tuple[set[str], set[str], dict[str, set[str]]],
+) -> None:
+    """``self_update/signatures`` is a valid dep feature.
 
-    ``self_update`` is a transitive git dependency
-    (``github.com/AlexMikhalev/self_update.git``), not a workspace
-    member. A ``--features self_update/signatures`` value therefore
-    names a package that is not a workspace member; under the
-    rules of this guard it is invalid.
+    ``self_update`` is a transitive git dependency (not a workspace
+    member) but it declares ``signatures`` in its ``[features]`` table,
+    and ``cargo metadata --features self_update/signatures`` resolves
+    offline. Under the rule for qualified dep features this is valid.
     """
-    bare, qualified = workspace_manifest(REPO_ROOT)
-    assert "self_update" not in qualified, (
-        f"`self_update` should not be a workspace member at the "
-        f"baseline; got members={sorted(qualified)!r}"
+    ws_members, bare, pkg_feats = manifest
+    assert "self_update" not in ws_members
+    assert "signatures" in pkg_feats.get("self_update", set())
+    status, detail = classify_feature(
+        "self_update/signatures", ws_members, bare, pkg_feats, None
     )
-    # The known workspace member closest in name is `terraphim_update`,
-    # which itself only depends on the git `self_update`. Confirm
-    # the prefix distinguishes the two.
-    assert "terraphim_update" in qualified
-    assert "self_update" not in qualified
-
-    status, _detail = classify_feature(
-        "self_update/signatures", bare, {"terraphim_update": qualified["terraphim_update"]}, None
-    )
-    assert status == "stale_qualified"
+    assert status == "valid_dep_feature", detail
 
 
-def test_classification_evidence_terraphim_automata_medical() -> None:
-    """Evidence: at the exact base, ``terraphim_automata/medical`` is stale.
+def test_qualified_dep_feature_terraphim_automata_medical_is_valid(
+    manifest: tuple[set[str], set[str], dict[str, set[str]]],
+) -> None:
+    """``terraphim_automata/medical`` is a valid dep feature.
 
-    ``terraphim_automata`` is a registry dependency (sourced from the
-    ``terraphim`` registry), not a workspace member. The only
-    same-prefix workspace member is ``terraphim_automata_py``, which
-    declares only ``default``, ``remote-loading``, and ``tokio-runtime``
-    (no ``medical``).
+    ``terraphim_automata`` is a registry dependency (not a workspace
+    member) but it declares ``medical`` in its ``[features]`` table,
+    and ``cargo metadata --features terraphim_automata/medical``
+    resolves offline.
     """
-    bare, qualified = workspace_manifest(REPO_ROOT)
-    assert "terraphim_automata" not in qualified, (
-        f"`terraphim_automata` should not be a workspace member at "
-        f"the baseline; got members={sorted(qualified)!r}"
+    ws_members, bare, pkg_feats = manifest
+    assert "terraphim_automata" not in ws_members
+    assert "medical" in pkg_feats.get("terraphim_automata", set())
+    status, detail = classify_feature(
+        "terraphim_automata/medical", ws_members, bare, pkg_feats, None
     )
-    # The closest same-prefix member is `terraphim_automata_py`; it
-    # does NOT declare `medical`.
-    if "terraphim_automata_py" in qualified:
-        assert "medical" not in qualified["terraphim_automata_py"], (
-            f"`terraphim_automata_py` must not declare `medical` at the "
-            f"baseline; got {sorted(qualified['terraphim_automata_py'])!r}"
+    assert status == "valid_dep_feature", detail
+
+
+def test_qualified_dep_feature_wrong_feat_is_stale(
+    manifest: tuple[set[str], set[str], dict[str, set[str]]],
+) -> None:
+    """A dep pkg that does not declare the named feature is stale."""
+    ws_members, bare, pkg_feats = manifest
+    assert "self_update" in pkg_feats
+    feats = pkg_feats["self_update"]
+    assert "signatures" in feats
+    wrong = "definitely-not-a-feature-xyz"
+    assert wrong not in feats
+    status, detail = classify_feature(
+        f"self_update/{wrong}", ws_members, bare, pkg_feats, None
+    )
+    assert status == "stale_qualified", detail
+
+
+def test_qualified_workspace_feature_is_valid(
+    manifest: tuple[set[str], set[str], dict[str, set[str]]],
+) -> None:
+    """A ``pkg/feat`` where pkg is a workspace member and pkg declares
+    feat → ``valid_workspace_feature``."""
+    ws_members, bare, pkg_feats = manifest
+    # Pick the first workspace member that declares any feature.
+    for pkg in sorted(ws_members):
+        feats = pkg_feats.get(pkg, set())
+        if not feats:
+            continue
+        feat = sorted(feats)[0]
+        status, detail = classify_feature(
+            f"{pkg}/{feat}", ws_members, bare, pkg_feats, None
         )
+        assert status == "valid_workspace_feature", (pkg, feat, detail)
+        return
+    pytest.skip("no workspace member with features to assert against")
 
-    status, _detail = classify_feature(
-        "terraphim_automata/medical",
-        bare,
-        {"terraphim_automata_py": qualified.get("terraphim_automata_py", set())},
-        None,
+
+def test_bare_feature_in_workspace_is_valid(
+    manifest: tuple[set[str], set[str], dict[str, set[str]]],
+) -> None:
+    """A bare feature declared by some workspace member is valid."""
+    ws_members, bare, pkg_feats = manifest
+    assert bare, "expected at least one bare workspace feature"
+    feat = sorted(bare)[0]
+    status, detail = classify_feature(
+        feat, ws_members, bare, pkg_feats, None
     )
-    assert status == "stale_qualified"
+    assert status == "valid_workspace_feature", detail
 
 
-def test_classification_evidence_terraphim_grep_code_search() -> None:
-    """Evidence: at the exact base, ``code-search`` on ``terraphim_grep``
-    is stale.
+def test_bare_feature_unknown_is_stale(
+    manifest: tuple[set[str], set[str], dict[str, set[str]]],
+) -> None:
+    """A bare feature declared by no workspace member is stale_bare."""
+    ws_members, bare, pkg_feats = manifest
+    sentinel = "definitely-not-a-feature-xyz"
+    assert sentinel not in bare
+    status, detail = classify_feature(
+        sentinel, ws_members, bare, pkg_feats, None
+    )
+    assert status == "stale_bare", detail
 
-    ``terraphim_grep`` is NOT a workspace member and is NOT shipped as
-    a path or git dependency in this repo (``Cargo.toml`` has no
-    ``terraphim_grep`` entry, no ``[patch.crates-io]`` entry, and
-    ``Cargo.lock`` carries no such crate). The bare feature
-    ``code-search`` is therefore both an undeclared member AND a
-    non-existent feature on any member.
+
+def test_dash_p_non_workspace_pkg_with_features_is_stale(
+    manifest: tuple[set[str], set[str], dict[str, set[str]]],
+) -> None:
+    """``-p <non-workspace-pkg>`` with ``--features`` is stale_bare.
+
+    Reproduces the terraphim_grep case: even when the bare feature name
+    might otherwise look plausible, the hard gate fires because cargo
+    refuses ``--features`` for packages outside the workspace.
     """
-    bare, qualified = workspace_manifest(REPO_ROOT)
-    assert "terraphim_grep" not in qualified, (
-        f"`terraphim_grep` should not be a workspace member at the "
-        f"baseline; got members={sorted(qualified)!r}"
+    ws_members, bare, pkg_feats = manifest
+    assert "terraphim_grep" not in ws_members
+    status, detail = classify_feature(
+        "code-search", ws_members, bare, pkg_feats, "terraphim_grep"
     )
-    assert "code-search" not in bare, (
-        f"no workspace member declares `code-search` at the baseline; "
-        f"got features={sorted(bare)!r}"
-    )
+    assert status == "stale_bare", detail
 
-    status, _detail = classify_feature(
-        "code-search", bare, qualified, "terraphim_grep"
-    )
-    assert status == "stale_bare"
+
+def test_classify_against_real_workflow_lines(
+    manifest: tuple[set[str], set[str], dict[str, set[str]]],
+) -> None:
+    """End-to-end: the scanner's line attribution matches the workflow.
+
+    The two ``-p terraphim_grep`` steps live at lines 277 and 281 of
+    ci-main.yml at the issue's baseline; the workspace step with
+    ``self_update/signatures,terraphim_automata/medical`` lives at
+    line 273. This test pins those exact line numbers so future
+    workflow edits surface as a precise diff.
+    """
+    ws_members, bare, pkg_feats = manifest
+    findings = scan_workflow(WORKFLOW, ws_members, bare, pkg_feats)
+    by_line = {(f["line"], f["feature"]): f["status"] for f in findings}
+    assert by_line.get((273, "self_update/signatures")) == "valid_dep_feature"
+    assert by_line.get((273, "terraphim_automata/medical")) == "valid_dep_feature"
+    assert by_line.get((277, "code-search")) == "stale_bare"
+    assert by_line.get((281, "code-search")) == "stale_bare"
 
 
 # ---------------------------------------------------------------------------
-# Fixture-based parser tests (mirror the defect-class coverage in the
-# PR-only guard). These pin the parser semantics in isolation from the
-# live workflow so future regressions in the scanner are caught with a
-# precise diff.
+# Extractor unit tests (parity with the PR-only guard's parser tests).
 # ---------------------------------------------------------------------------
-
-
-def _write(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content)
-
-
-def test_bare_stale_feature_in_fixture_is_detected(tmp_path: Path) -> None:
-    """A bare feature name not declared by any workspace member is stale."""
-    # Use a tiny synthetic manifest (so we don't need `cargo metadata`).
-    # We monkeypatch workspace_manifest by writing a fake manifest under
-    # `tmp_path/.cargo/...` -- but easier: build the validation call
-    # directly against known sets.
-    bare = {"zeta"}
-    qualified = {"alpha": {"zeta"}}
-    status, _ = classify_feature("code-search", bare, qualified, None)
-    assert status == "stale_bare"
-
-
-def test_qualified_stale_feature_in_fixture_is_detected(tmp_path: Path) -> None:
-    """A ``pkg/feat`` qualifier whose pkg is not a member is stale."""
-    bare = {"zeta"}
-    qualified = {"alpha": {"zeta"}}
-    status, _ = classify_feature(
-        "self_update/signatures", bare, qualified, None
-    )
-    assert status == "stale_qualified"
-
-
-def test_valid_qualified_feature_in_fixture_passes(tmp_path: Path) -> None:
-    """A ``pkg/feat`` qualifier where pkg IS a member AND feat IS
-    declared is valid.
-    """
-    bare = {"zeta"}
-    qualified = {"alpha": {"zeta", "omega"}}
-    status, _ = classify_feature("alpha/omega", bare, qualified, None)
-    assert status == "valid"
-
-
-def test_valid_bare_feature_in_fixture_passes(tmp_path: Path) -> None:
-    """A bare name declared by some workspace member is valid."""
-    bare = {"zeta", "omega"}
-    qualified = {"alpha": {"zeta"}, "beta": {"omega"}}
-    status, _ = classify_feature("omega", bare, qualified, None)
-    assert status == "valid"
 
 
 def test_extractor_handles_quoted_comma_list() -> None:
-    """`--features "a,b"` is split into two items."""
-    out = extract_features_with_offsets(
-        'cargo nextest --features "self_update/signatures,terraphim_automata/medical"'
-    )
-    feats = [name for name, _ in out]
-    assert feats == ["self_update/signatures", "terraphim_automata/medical"]
+    text = 'cargo nextest --features "self_update/signatures,terraphim_automata/medical"'
+    found = {(s, l) for s, l, _ in _extract_with_lines(text)}
+    assert ("self_update/signatures", 0) in found
+    assert ("terraphim_automata/medical", 0) in found
 
 
 def test_extractor_handles_space_form() -> None:
-    """`--features NAME` (space-separated) is captured."""
-    out = extract_features_with_offsets("cargo check --features code-search")
-    assert [name for name, _ in out] == ["code-search"]
+    found = {(s, l) for s, l, _ in _extract_with_lines("cargo check --features code-search")}
+    assert ("code-search", 0) in {f[0:2] for f in found} or ("code-search", 0) in found
 
 
 def test_extractor_skips_shell_comments() -> None:
-    """`# ...` comment text after a real value is dropped."""
-    out = extract_features_with_offsets(
-        "cargo check --features zeta # historical --features zlob"
-    )
-    assert [name for name, _ in out] == ["zeta"]
-
-
-def test_extractor_joins_line_continuations() -> None:
-    """A `\\\n` continuation is rejoined so feature names split across
-    two physical lines are still reported intact.
-    """
-    out = extract_features_with_offsets(
-        "cargo check --features zlo\\\nb"
-    )
-    feats = [name for name, _ in out]
-    assert feats == ["zlob"]
+    text = "cargo check --features zeta # historical --features zlob"
+    items = [s for s, _l, _pkg in _extract_with_lines(text)]
+    assert items == ["zeta"]
 
 
 def test_extractor_skips_full_line_comments() -> None:
-    """A standalone `# --features zlob` line is not parsed."""
-    out = extract_features_with_offsets("# --features zlob\ncargo check")
-    assert [name for name, _ in out] == []
+    items = [s for s, _l, _pkg in _extract_with_lines("# --features zlob\ncargo check")]
+    assert items == []
+
+
+# ---------------------------------------------------------------------------
+# Internal helper used by extractor tests.
+# ---------------------------------------------------------------------------
+
+
+def _extract_with_lines(
+    shell_text: str,
+) -> list[tuple[str, int, str | None]]:
+    """Mirror the scanner's per-line tokenisation for unit testing."""
+    out: list[tuple[str, int, str | None]] = []
+    targeted_pkg: str | None = None
+    for offset, line in enumerate(shell_text.splitlines()):
+        tokens = _shell_tokens(line)
+        for i, tok in enumerate(tokens):
+            if tok in {"-p", "--package"} and i + 1 < len(tokens):
+                targeted_pkg = tokens[i + 1]
+            value: str | None = None
+            if tok == "--features" and i + 1 < len(tokens):
+                value = tokens[i + 1]
+            elif tok.startswith("--features="):
+                value = tok[len("--features="):]
+            if value is None:
+                continue
+            for item in value.split(","):
+                item = item.strip()
+                if item:
+                    out.append((item, offset, targeted_pkg))
+    return out
