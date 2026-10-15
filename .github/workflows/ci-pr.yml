@@ -278,7 +278,7 @@ jobs:
             ${{ runner.os }}-cargo-
 
       - name: Clippy Check
-        run: /home/alex/.local/bin/rch exec -- cargo clippy --workspace --all-targets --features zlob -- -D warnings
+        run: /home/alex/.local/bin/rch exec -- cargo clippy --workspace --all-targets -- -D warnings
         env:
           RUST_BACKTRACE: 1
 
@@ -356,9 +356,12 @@ jobs:
       - name: Enforce terraphim_agent server-mode feature contract
         run: ./scripts/ci-guard-terraphim-agent-server-mode.sh
 
+      - name: Enforce no-stale-features guard for PR workflow
+        run: ./scripts/ci-guard-no-stale-features.sh
+
       - name: Compile workspace (test build — catches all codegen errors)
         run: |
-          /home/alex/.local/bin/rch exec -- cargo test --workspace --all-targets --no-run --features zlob
+          /home/alex/.local/bin/rch exec -- cargo test --workspace --all-targets --no-run
 
       - name: sccache stats
         if: always()
@@ -430,7 +433,7 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: |
-          /home/alex/.local/bin/rch exec -- cargo doc --no-deps --workspace --features zlob
+          /home/alex/.local/bin/rch exec -- cargo doc --no-deps --workspace
 
       - name: sccache stats
         if: always()
@@ -567,10 +570,10 @@ jobs:
 
       - name: Run unit tests
         run: |
-          # Run unit tests via nextest (rocksdb feature disabled in CI, zlob enabled for fff-search)
+          # Run unit tests via nextest (rocksdb feature disabled in CI; no other workspace features are pinned for this lane)
           # slow-timeout/fail-fast live in .config/nextest.toml [profile.default] (inherited by [profile.ci]).
           # Runaway ceiling guarded by scripts/ci-check-nextest-timeout.sh (#2997).
-          /home/alex/.local/bin/rch exec -- cargo nextest run --workspace --profile ci --lib --bins --features zlob
+          /home/alex/.local/bin/rch exec -- cargo nextest run --workspace --profile ci --lib --bins
 
       - name: sccache stats
         if: always()
@@ -663,10 +666,10 @@ jobs:
           TEST_FILTER="${{ github.event.inputs.test-name }}"
           if [[ -n "${TEST_FILTER}" ]]; then
             echo "Reproducing flake with filter: ${TEST_FILTER}"
-            /home/alex/.local/bin/rch exec -- cargo nextest run --workspace --profile flaky-repro --features zlob "${TEST_FILTER}"
+            /home/alex/.local/bin/rch exec -- cargo nextest run --workspace --profile flaky-repro "${TEST_FILTER}"
           else
             echo "Running full workspace serially with retries (no filter supplied)"
-            /home/alex/.local/bin/rch exec -- cargo nextest run --workspace --profile flaky-repro --lib --bins --features zlob
+            /home/alex/.local/bin/rch exec -- cargo nextest run --workspace --profile flaky-repro --lib --bins
           fi
 
       - name: sccache stats
