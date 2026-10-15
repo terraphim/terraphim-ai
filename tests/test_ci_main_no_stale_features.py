@@ -326,33 +326,29 @@ def test_workflow_file_exists() -> None:
 def test_real_ci_main_workflow_has_no_stale_features(
     manifest: tuple[set[str], set[str], dict[str, set[str]]],
 ) -> None:
-    """RED test for #3498.
+    """GREEN assertion for #3498.
 
-    On the baseline ci-main.yml the only stale selections are the two
-    ``-p terraphim_grep --features code-search`` steps (lines 277 and
-    281). The qualified ``self_update/signatures`` and
-    ``terraphim_automata/medical`` are valid dep features — cargo
+    After removing the two ``-p terraphim_grep --features code-search``
+    steps from ci-main.yml, the scanner must report zero stale feature
+    selections. The qualified ``self_update/signatures`` and
+    ``terraphim_automata/medical`` remain valid dep features — cargo
     resolves them offline (exit 0) and the respective packages declare
     those features in their manifests.
     """
     ws_members, bare, pkg_feats = manifest
     findings = scan_workflow(WORKFLOW, ws_members, bare, pkg_feats)
     stale = [f for f in findings if f["status"].startswith("stale_")]
-    if not stale:
+    if stale:
+        lines = [
+            f"  - {f['file']}:{f['line']}: status={f['status']} "
+            f"feature={f['feature']!r}  ({f['detail']})"
+            for f in stale
+        ]
+        digest = "\n".join(lines)
         pytest.fail(
-            "expected stale feature selections on baseline ci-main.yml "
-            "(see #3498), but the scanner reported none."
+            "stale feature selections detected in ci-main.yml (#3498 GREEN):\n"
+            f"{digest}\n"
         )
-    lines = [
-        f"  - {f['file']}:{f['line']}: status={f['status']} "
-        f"feature={f['feature']!r}  ({f['detail']})"
-        for f in stale
-    ]
-    digest = "\n".join(lines)
-    pytest.fail(
-        "stale feature selections detected in ci-main.yml (#3498 RED):\n"
-        f"{digest}\n"
-    )
 
 
 def test_qualified_dep_feature_self_update_signatures_is_valid(
@@ -477,19 +473,21 @@ def test_classify_against_real_workflow_lines(
 ) -> None:
     """End-to-end: the scanner's line attribution matches the workflow.
 
-    The two ``-p terraphim_grep`` steps live at lines 277 and 281 of
-    ci-main.yml at the issue's baseline; the workspace step with
-    ``self_update/signatures,terraphim_automata/medical`` lives at
-    line 273. This test pins those exact line numbers so future
-    workflow edits surface as a precise diff.
+    The workspace step with ``self_update/signatures,terraphim_automata/
+    medical`` lives at line 273 of ci-main.yml. The two former
+    ``-p terraphim_grep`` steps (lines 277 and 281 in the #3498
+    baseline) have been removed, so the scanner must no longer report
+    those (line, feature) pairs. This test pins the surviving line
+    attribution so future workflow edits surface as a precise diff.
     """
     ws_members, bare, pkg_feats = manifest
     findings = scan_workflow(WORKFLOW, ws_members, bare, pkg_feats)
     by_line = {(f["line"], f["feature"]): f["status"] for f in findings}
     assert by_line.get((273, "self_update/signatures")) == "valid_dep_feature"
     assert by_line.get((273, "terraphim_automata/medical")) == "valid_dep_feature"
-    assert by_line.get((277, "code-search")) == "stale_bare"
-    assert by_line.get((281, "code-search")) == "stale_bare"
+    # The two stale --features code-search steps were removed for #3498.
+    assert (277, "code-search") not in by_line
+    assert (281, "code-search") not in by_line
 
 
 # ---------------------------------------------------------------------------
