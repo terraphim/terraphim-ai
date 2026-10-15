@@ -78,6 +78,15 @@ DOWNSTREAM_CHANNEL_OS = {
 SIGNATURE_EXEMPT_FORMATS = frozenset({"rb", "deb", "rpm", "pkg.tar.zst"})
 SIGNED_MARKER = "zipsign-embedded-ed25519"
 
+# Literal marker the coordinator writes into `asset.signature` for every
+# staged asset whose `format` is in DETACHED_PACKAGE_FORMATS (Gitea #3494).
+# zipsign cannot sign these container formats, so the detached manifest
+# signature (separate zipsign output over manifest.json) binds their
+# integrity instead. tar.gz and zip retain their embedded-signature
+# contract; this marker is reserved for the package formats only.
+DETACHED_PACKAGE_FORMATS = frozenset({"deb", "rpm", "pkg.tar.zst"})
+DETACHED_PACKAGE_SIGNATURE_MARKER = "detached-manifest-signature"
+
 # zipsign (https://github.com/Kijewski/zipsign) only understands the two
 # container formats below -- it is not a general-purpose signer. Formats the
 # coordinator must publish but zipsign cannot sign (deb, rpm, pkg.tar.zst) are
@@ -776,6 +785,21 @@ def cmd_sign_assets(args: argparse.Namespace) -> dict[str, Any]:
             for index, asset in enumerate(assets):
                 fmt = asset.get("format")
                 if fmt in SIGNATURE_EXEMPT_FORMATS:
+                    # Package formats (deb / rpm / pkg.tar.zst) cannot be
+                    # signed by zipsign, so the detached manifest signature
+                    # (separate zipsign output over manifest.json) covers
+                    # their integrity instead. We stamp the literal marker
+                    # into `asset.signature` here so the on-wire contract is
+                    # explicit and the validator can confirm every published
+                    # package format carries it. rb assets keep their
+                    # signature-exempt empty `signature` field unchanged
+                    # (the homebrew tap contract).
+                    if (
+                        fmt in DETACHED_PACKAGE_FORMATS
+                        and asset.get("signature") != DETACHED_PACKAGE_SIGNATURE_MARKER
+                    ):
+                        asset["signature"] = DETACHED_PACKAGE_SIGNATURE_MARKER
+                        changed = True
                     continue
                 name = safe_asset_name(str(asset["name"]))
                 subcommand = _zipsign_subcommand_for_format(index, name, fmt)
