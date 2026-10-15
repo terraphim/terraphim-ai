@@ -2,11 +2,25 @@
 """Tests for scripts/ci-guard-no-stale-features.sh.
 
 Scope: validates the PR workflow `.github/workflows/ci-pr.yml` only.
-The guard parses both `--features NAME` and `--features=NAME` syntaxes,
-including comma-separated lists like `--features "a,b,c"`, and confirms
-each extracted feature name is declared by some workspace member.
+The guard parses shell-level `--features` arguments from executable
+``run:`` YAML scalars (folded ``>``, literal ``|``, plain scalars)
+and confirms each extracted feature name is declared by some
+workspace member.
 
-Comment-only lines (whose first non-whitespace char is `#`) are skipped.
+Supported `--features` forms:
+  * ``--features NAME``
+  * ``--features=NAME``
+  * ``--features="NAME"`` (quoted equals)
+  * ``--features 'NAME'`` (quoted equals, single)
+  * ``--features "a,b,c"`` (quoted comma list, double or single)
+  * ``--features a,b,c`` (unquoted comma list)
+  * ``--features a b c`` (whitespace-separated list)
+
+Lines whose first non-whitespace character is `#` are skipped.
+Inline shell comments (a `#` inside a `run:` scalar) are stripped.
+YAML fields that are not `run:` (e.g. `description:`) are ignored.
+A missing `.github/workflows/ci-pr.yml` makes the guard exit nonzero.
+
 A synthetic Cargo workspace fixture isolates the test from the live
 repository: `cargo metadata` is called inside the fixture so the
 workspace feature set is small, finite, and known.
@@ -288,6 +302,482 @@ def test_guard_scoped_to_pull_request_workflows(tmp_path: Path) -> None:
         """
     )
     _write(tmp_path / ".github" / "workflows" / "ci-main.yml", push_only)
-    # No ci-pr.yml at all -- guard should pass (nothing to check).
+    # No ci-pr.yml at all -- guard should now FAIL CLOSED (P1#3): absence
+    # of the target must exit nonzero with an explicit error.
     proc = _run_guard(tmp_path)
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.returncode != 0, (
+        f"guard must fail closed when ci-pr.yml is missing; output="
+        f"{proc.stdout + proc.stderr!r}"
+    )
+    combined = (proc.stdout + proc.stderr).lower()
+    assert "ci-pr.yml" in combined or "missing" in combined or "absent" in combined, (
+        f"missing-target error must mention the target file; got "
+        f"{proc.stdout + proc.stderr!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# P1#2 — Parser correctness: defect-class coverage for shell + YAML forms.
+# These tests pin behaviour the previous regex-based scanner either
+# skipped (false negative) or wrongly flagged (false positive).
+# ---------------------------------------------------------------------------
+
+
+def test_quoted_equals_form_stale_feature_triggers_violation(tmp_path: Path) -> None:
+    """`--features="zlob"` (quoted equals) must be detected.
+
+    The previous regex stopped at the opening quote and missed the value
+    entirely; this regression test pins that quoted-equals parses.
+    """
+    _make_workspace(tmp_path, {"alpha": ["zeta"]})
+    workflow = textwrap.dedent(
+        """\
+        name: CI
+        on: pull_request
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              - run: cargo check --features="zlob"
+        """
+    )
+    _write(tmp_path / ".github" / "workflows" / "ci-pr.yml", workflow)
+    proc = _run_guard(tmp_path)
+    assert proc.returncode != 0, (
+        f"guard must fail when --features=\"zlob\" is referenced; "
+        f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    )
+    combined = proc.stdout + proc.stderr
+    assert "zlob" in combined, f"expected 'zlob' in output, got: {combined!r}"
+
+
+def test_folded_yaml_run_scalar_stale_feature_triggers_violation(
+    tmp_path: Path,
+) -> None:
+    """A `run: >` (folded) scalar with `--features zlob` on a continuation
+    line must still be detected once YAML folding is normalised.
+    """
+    _make_workspace(tmp_path, {"alpha": ["zeta"]})
+    workflow = textwrap.dedent(
+        """\
+        name: CI
+        on: pull_request
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              - run: >
+                  cargo check
+                  --features zlob
+        """
+    )
+    _write(tmp_path / ".github" / "workflows" / "ci-pr.yml", workflow)
+    proc = _run_guard(tmp_path)
+    assert proc.returncode != 0, (
+        f"folded YAML scalar with stale feature must fail; "
+        f"output={proc.stdout + proc.stderr!r}"
+    )
+    combined = proc.stdout + proc.stderr
+    assert "zlob" in combined, f"expected 'zlob' in output, got: {combined!r}"
+
+
+def test_literal_yaml_run_scalar_stale_feature_triggers_violation(
+    tmp_path: Path,
+) -> None:
+    """A `run: |` (literal block) scalar with `--features zlob` on its own
+    line must be detected.
+    """
+    _make_workspace(tmp_path, {"alpha": ["zeta"]})
+    workflow = textwrap.dedent(
+        """\
+        name: CI
+        on: pull_request
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              - run: |
+                  cargo check --features zlob
+                  cargo build
+        """
+    )
+    _write(tmp_path / ".github" / "workflows" / "ci-pr.yml", workflow)
+    proc = _run_guard(tmp_path)
+    assert proc.returncode != 0, (
+        f"literal YAML scalar with stale feature must fail; "
+        f"output={proc.stdout + proc.stderr!r}"
+    )
+    combined = proc.stdout + proc.stderr
+    assert "zlob" in combined
+
+
+def test_line_continuation_breaks_stale_feature(tmp_path: Path) -> None:
+    """A backslash-newline continuation must not split a feature name
+    across physical lines. The shell sees one logical `--features zlob`
+    argument even though it spans two physical lines.
+    """
+    _make_workspace(tmp_path, {"alpha": ["zeta"]})
+    workflow = (
+        "name: CI\n"
+        "on: pull_request\n"
+        "jobs:\n"
+        "  build:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - run: |\n"
+        "          cargo check --features zlo\\\n"
+        "          b\n"
+    )
+    _write(tmp_path / ".github" / "workflows" / "ci-pr.yml", workflow)
+    proc = _run_guard(tmp_path)
+    assert proc.returncode != 0, (
+        f"line continuation across stale feature must fail; "
+        f"output={proc.stdout + proc.stderr!r}"
+    )
+    combined = proc.stdout + proc.stderr
+    assert "zlob" in combined, (
+        f"expected the rejoined 'zlob' feature name in output, "
+        f"got: {combined!r}"
+    )
+
+
+def test_unquoted_comma_list_with_valid_features_passes(tmp_path: Path) -> None:
+    """`--features zeta,omega` (unquoted comma list, all valid) must pass.
+
+    The previous scanner captured `zeta,omega` as a single feature name
+    and falsely flagged a violation. This pins that unquoted comma lists
+    are split before lookup.
+    """
+    _make_workspace(tmp_path, {"alpha": ["zeta"], "beta": ["omega"]})
+    workflow = textwrap.dedent(
+        """\
+        name: CI
+        on: pull_request
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              - run: cargo check --features zeta,omega
+        """
+    )
+    _write(tmp_path / ".github" / "workflows" / "ci-pr.yml", workflow)
+    proc = _run_guard(tmp_path)
+    assert proc.returncode == 0, (
+        f"unquoted comma list of valid features must pass; "
+        f"output={proc.stdout + proc.stderr!r}"
+    )
+
+
+def test_unquoted_comma_list_with_one_stale_triggers_violation(
+    tmp_path: Path,
+) -> None:
+    """`--features zeta,zlob` (unquoted list, one stale) must flag zlob."""
+    _make_workspace(tmp_path, {"alpha": ["zeta"]})
+    workflow = textwrap.dedent(
+        """\
+        name: CI
+        on: pull_request
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              - run: cargo check --features zeta,zlob
+        """
+    )
+    _write(tmp_path / ".github" / "workflows" / "ci-pr.yml", workflow)
+    proc = _run_guard(tmp_path)
+    assert proc.returncode != 0, (
+        f"unquoted comma list with one stale must fail; "
+        f"output={proc.stdout + proc.stderr!r}"
+    )
+    combined = proc.stdout + proc.stderr
+    assert "zlob" in combined
+
+
+def test_inline_shell_comment_with_stale_text_is_ignored(tmp_path: Path) -> None:
+    """`--features zlob # historical note` after a real `--features zeta`
+    must not flag zlob: it's inside a shell `#` comment.
+
+    Previously the scanner saw `--features zlob` on the same physical
+    line as a real run command and flagged zlob even though the shell
+    never sees it.
+    """
+    _make_workspace(tmp_path, {"alpha": ["zeta"]})
+    workflow = textwrap.dedent(
+        """\
+        name: CI
+        on: pull_request
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              - run: cargo check --features zeta # previously --features zlob
+        """
+    )
+    _write(tmp_path / ".github" / "workflows" / "ci-pr.yml", workflow)
+    proc = _run_guard(tmp_path)
+    assert proc.returncode == 0, (
+        f"inline shell comment must not be parsed as a command; "
+        f"output={proc.stdout + proc.stderr!r}"
+    )
+
+
+def test_non_command_yaml_field_with_stale_text_is_ignored(
+    tmp_path: Path,
+) -> None:
+    """`description:` (or any non-`run:` field) containing `--features zlob`
+    must not be inspected. Only `run:` scalars are executable.
+    """
+    _make_workspace(tmp_path, {"alpha": ["zeta"]})
+    workflow = textwrap.dedent(
+        """\
+        name: CI
+        on: pull_request
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              - name: Build
+                description: Documented --features zlob flag
+                run: cargo check --features zeta
+        """
+    )
+    _write(tmp_path / ".github" / "workflows" / "ci-pr.yml", workflow)
+    proc = _run_guard(tmp_path)
+    assert proc.returncode == 0, (
+        f"non-`run:` YAML field with stale text must be ignored; "
+        f"output={proc.stdout + proc.stderr!r}"
+    )
+
+
+def test_full_line_comment_with_stale_feature_is_ignored(tmp_path: Path) -> None:
+    """A standalone `# --features zlob` comment line must be skipped.
+
+    Regression: the original `test_comment_lines_are_skipped` used a
+    comment that did NOT contain a real `--features` token, so it could
+    not exercise the regex used to skip comment text. This test pins
+    that a comment containing `--features zlob` is still skipped.
+    """
+    _make_workspace(tmp_path, {"alpha": ["zeta"]})
+    workflow = textwrap.dedent(
+        """\
+        name: CI
+        on: pull_request
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              # the old --features zlob flag was removed
+              - run: cargo check --features zeta
+        """
+    )
+    _write(tmp_path / ".github" / "workflows" / "ci-pr.yml", workflow)
+    proc = _run_guard(tmp_path)
+    assert proc.returncode == 0, (
+        f"comment line containing --features zlob must be skipped; "
+        f"output={proc.stdout + proc.stderr!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# P1#3 — Missing target must fail closed.
+# ---------------------------------------------------------------------------
+
+
+def test_missing_target_file_fails_closed(tmp_path: Path) -> None:
+    """Absence of `.github/workflows/ci-pr.yml` must exit nonzero.
+
+    The previous behaviour was to print "PASS: no PR workflow file to
+    validate" and exit 0, which silently green-lights a missing target.
+    After remediation: the guard refuses to validate and exits nonzero.
+    """
+    _make_workspace(tmp_path, {"alpha": ["zeta"]})
+    # No .github/workflows directory at all.
+    proc = _run_guard(tmp_path)
+    assert proc.returncode != 0, (
+        f"guard must exit nonzero when ci-pr.yml is missing; "
+        f"output={proc.stdout + proc.stderr!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# P1#1 — Workflow scheduling: guard runs unconditionally and `pr-summary`
+# fails when `changes` fails. These are static checks on the YAML file
+# so the structural assertions live alongside the guard tests.
+# ---------------------------------------------------------------------------
+
+
+def _read_ci_pr_workflow() -> str:
+    return (REPO_ROOT / ".github" / "workflows" / "ci-pr.yml").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_guard_step_lives_under_unconditional_changes_job() -> None:
+    """The stale-feature guard step must run inside the `changes` job, which
+    always runs (no `if:` gating). Running it inside `rust-compile` skipped
+    the guard for non-Rust paths.
+    """
+    text = _read_ci_pr_workflow()
+    # Find the `changes:` job block by balancing indentation at column 2.
+    lines = text.splitlines()
+    in_changes = False
+    in_changes_steps = False
+    guard_step_changes = False
+    for i, line in enumerate(lines):
+        if line.startswith("  changes:"):
+            in_changes = True
+            continue
+        if in_changes:
+            # Top-level sibling jobs end the `changes:` block.
+            if line.startswith("  ") and not line.startswith("    "):
+                # Blank lines end the block too.
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if stripped.endswith(":") and not stripped.startswith("steps"):
+                    in_changes = False
+                    in_changes_steps = False
+                    continue
+            if line.startswith("    steps:"):
+                in_changes_steps = True
+                continue
+            if in_changes_steps and line.startswith("      - name:"):
+                if "ci-guard-no-stale-features" in line or any(
+                    "ci-guard-no-stale-features" in lines[j]
+                    for j in range(i, min(i + 6, len(lines)))
+                ):
+                    guard_step_changes = True
+
+    assert guard_step_changes, (
+        "the stale-feature guard step must run inside the `changes` job "
+        "(which is unconditional) so it runs for every dispatch regardless "
+        "of which paths changed"
+    )
+
+
+def test_pr_summary_fails_when_changes_fails() -> None:
+    """`pr-summary` must declare a dependency on `changes.result` and
+    fail (exit 1) if `changes.result == 'failure'`. Otherwise a guard
+    failure in the unconditional path would still produce a green
+    summary.
+    """
+    text = _read_ci_pr_workflow()
+    lines = text.splitlines()
+    # Locate the `pr-summary:` block.
+    in_summary = False
+    in_summary_block = False
+    block_lines: list[str] = []
+    for line in lines:
+        if line.startswith("  pr-summary:"):
+            in_summary = True
+            in_summary_block = True
+            continue
+        if in_summary_block:
+            if line.startswith("  ") and not line.startswith("    "):
+                stripped = line.strip()
+                if stripped and stripped.endswith(":") and not stripped.startswith(
+                    "needs"
+                ):
+                    break
+            block_lines.append(line)
+    block = "\n".join(block_lines)
+
+    # 1) pr-summary's needs: list must include `changes`.
+    needs_inline = re.search(r"needs:\s*\[([^\]]+)\]", block)
+    needs_multi = re.search(
+        r"needs:\s*\n((?:\s*-\s*[^\n]+\n)+)", block
+    )
+    needs_text = ""
+    if needs_inline:
+        needs_text = needs_inline.group(1)
+    elif needs_multi:
+        needs_text = needs_multi.group(1)
+    assert needs_text, (
+        f"pr-summary must declare a `needs:` block (inline or multi-line) "
+        f"listing dependencies; got block: {block!r}"
+    )
+    assert re.search(r"\bchanges\b", needs_text), (
+        f"pr-summary needs must include `changes`; got {needs_text!r}"
+    )
+
+    # 2) The summary step's run-script must inspect needs.changes.result
+    #    and exit nonzero when it equals "failure", so a guard failure in
+    #    the unconditional path can never produce a green summary.
+    assert "needs.changes.result" in block, (
+        "pr-summary step must reference `needs.changes.result` so a guard "
+        "failure in the unconditional path is reported as a PR-validation "
+        "failure (green summary must not silently mask a red guard)"
+    )
+    assert '== "failure"' in block and '"failure"' in block, (
+        f"pr-summary must branch on `== \"failure\"` for at least one needs "
+        f"job's result; got block: {block!r}"
+    )
+
+
+def test_rust_compile_no_longer_runs_guard_step() -> None:
+    """After remediation, the stale-feature guard step must NOT also live
+    inside `rust-compile` (it's now unconditional in `changes`).
+    """
+    text = _read_ci_pr_workflow()
+    lines = text.splitlines()
+    in_compile = False
+    in_compile_steps = False
+    guard_in_compile = False
+    for i, line in enumerate(lines):
+        if line.startswith("  rust-compile:"):
+            in_compile = True
+            continue
+        if in_compile:
+            if line.startswith("  ") and not line.startswith("    "):
+                stripped = line.strip()
+                if stripped and stripped.endswith(":") and not stripped.startswith(
+                    "steps"
+                ):
+                    in_compile = False
+                    in_compile_steps = False
+                    continue
+            if line.startswith("    steps:"):
+                in_compile_steps = True
+                continue
+            if in_compile_steps and line.startswith("      - name:"):
+                if "ci-guard-no-stale-features" in line or any(
+                    "ci-guard-no-stale-features" in lines[j]
+                    for j in range(i, min(i + 6, len(lines)))
+                ):
+                    guard_in_compile = True
+
+    assert not guard_in_compile, (
+        "the stale-feature guard step must not be duplicated inside "
+        "`rust-compile`; it now runs unconditionally in `changes`"
+    )
+
+
+def test_ci_main_workflow_unchanged_outside_scope(tmp_path: Path) -> None:
+    """`ci-main.yml` is explicitly out of scope for this guard. A fixture
+    that only ships `ci-main.yml` (and no `ci-pr.yml`) must fail closed
+    because the target is missing -- and the existing `ci-main.yml`
+    references in the live tree must remain untouched.
+    """
+    _make_workspace(tmp_path, {"alpha": ["zeta"]})
+    push_only = textwrap.dedent(
+        """\
+        name: Main CI
+        on:
+          push:
+            branches: [main]
+        jobs:
+          build:
+            runs-on: ubuntu-latest
+            steps:
+              - run: cargo check --features zlob
+        """
+    )
+    _write(tmp_path / ".github" / "workflows" / "ci-main.yml", push_only)
+    proc = _run_guard(tmp_path)
+    # ci-pr.yml missing => fail closed regardless of ci-main.yml content.
+    assert proc.returncode != 0, proc.stdout + proc.stderr
+
+    live_main = REPO_ROOT / ".github" / "workflows" / "ci-main.yml"
+    assert live_main.is_file(), "ci-main.yml must continue to exist on disk"
+    # We do NOT inspect its content for stale features -- out of scope.
