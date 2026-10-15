@@ -93,6 +93,13 @@ jobs:
             echo "should_run_full_ci=false" >> $GITHUB_OUTPUT
           fi
 
+      # Stale-feature guard (#3492): runs unconditionally in `changes` so
+      # every dispatch is covered regardless of which paths changed.
+      # Previously lived inside `rust-compile`, which silently skipped it
+      # for frontend-only and docs-only PRs.
+      - name: Enforce no-stale-features guard for PR workflow
+        run: ./scripts/ci-guard-no-stale-features.sh
+
   # Build frontend (frontend-only changes)
   build-frontend:
     name: Build Frontend
@@ -355,9 +362,6 @@ jobs:
 
       - name: Enforce terraphim_agent server-mode feature contract
         run: ./scripts/ci-guard-terraphim-agent-server-mode.sh
-
-      - name: Enforce no-stale-features guard for PR workflow
-        run: ./scripts/ci-guard-no-stale-features.sh
 
       - name: Compile workspace (test build — catches all codegen errors)
         run: |
@@ -935,7 +939,8 @@ jobs:
           echo "| Atty Guard | ${{ needs.atty-guard.result || 'skipped' }} | cargo tree -i atty -- blocks reintroduction of removed unmaintained crate (#3072) |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
 
-          if [[ "${{ needs.rust-format.result }}" == "failure" ]] || \
+          if [[ "${{ needs.changes.result }}" == "failure" ]] || \
+             [[ "${{ needs.rust-format.result }}" == "failure" ]] || \
              [[ "${{ needs.rustdoc.result }}" == "failure" ]] || \
              [[ "${{ needs.rust-clippy.result }}" == "failure" ]] || \
              [[ "${{ needs.rust-compile.result }}" == "failure" ]] || \
