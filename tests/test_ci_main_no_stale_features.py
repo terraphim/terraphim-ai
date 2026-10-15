@@ -67,8 +67,17 @@ def _cargo_metadata(repo: Path) -> dict:
 
     Uses the full dep graph (NOT ``--no-deps``) so transitive
     dependencies like ``self_update`` and ``terraphim_automata`` are
-    visible with their ``[features]`` tables. Skips (rather than
-    fails) when cargo is unavailable.
+    visible with their ``[features]`` tables.
+
+    Fail-closed contract: a non-zero return code or invalid JSON from
+    ``cargo metadata`` MUST propagate as a hard test failure
+    (``pytest.fail``), never as ``pytest.skip``. The default guard's
+    purpose is to *catch* stale feature selections; silently skipping
+    would let the guard disappear while the suite still reports
+    success. Callers should treat any non-empty return value as an
+    authoritative dependency-graph manifest — if cargo cannot produce
+    one, the test must fail loudly with the return code and a bounded
+    stderr diagnostic so the failure mode is actionable.
     """
     proc = subprocess.run(
         ["cargo", "metadata", "--format-version=1", "--offline"],
@@ -78,11 +87,149 @@ def _cargo_metadata(repo: Path) -> dict:
         check=False,
     )
     if proc.returncode != 0:
-        pytest.skip(
-            f"cargo metadata failed (rc={proc.returncode}); "
-            f"stderr={proc.stderr.strip()[:200]!r}"
+        stderr = proc.stderr.strip()
+        # Bound the diagnostic so a noisy cargo error does not bury the
+        # assertion in unrelated output. 512 chars is enough to surface
+        # the first error line plus immediate context.
+        bounded_stderr = stderr[:512] + ("...[truncated]" if len(stderr) > 512 else "")
+        pytest.fail(
+            "cargo metadata failed (rc="
+            f"{proc.returncode}); cannot build dependency-graph manifest "
+            "for the default no-stale-features guard. stderr="
+            f"{bounded_stderr!r}"
         )
-    return json.loads(proc.stdout)
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        bounded_stdout = proc.stdout[:512] + (
+            "...[truncated]" if len(proc.stdout) > 512 else ""
+        )
+        pytest.fail(
+            "cargo metadata produced non-JSON output (rc="
+            f"{proc.returncode}); cannot build dependency-graph "
+            f"manifest for the default no-stale-features guard: {exc}. "
+            f"stdout={bounded_stdout!r}"
+        )
+
+
+def test_cargo_metadata_fails_closed_when_subprocess_returns_nonzero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The helper must hard-fail, not skip, when ``subprocess.run`` errors.
+
+    This is the regression guard for the #3498 independent-review
+    blocking finding: the previous implementation called
+    ``pytest.skip`` on a non-zero return code, which let the
+    no-stale-features guard disappear without surfacing as a test
+    failure. The helper is called by the module-scoped ``manifest``
+    fixture that backs every guard test; if it skip()s instead of
+    failing, pytest exits 0 even though the guard was never
+    exercised.
+
+    We monkey-patch ``subprocess.run`` (the name as bound in this
+    module's namespace at import time) to return a non-zero
+    ``CompletedProcess`` and assert that the helper raises a hard
+    ``Failed`` outcome — never a ``Skipped`` outcome — with a
+    diagnostic that carries the return code plus a bounded stderr
+    snippet.
+
+    Why this distinguishes skip from fail: ``pytest.skip`` raises
+    ``_pytest.outcomes.Skipped`` and ``pytest.fail`` raises
+    ``_pytest.outcomes.Failed``; these are sibling classes under
+    ``OutcomeException`` and never one another's subclasses. We
+    catch both, then assert the type. Under the OLD helper this
+    test would itself be reported as ``SKIPPED`` (the skip bubbles
+    through ``pytest.raises`` when its expected type doesn't
+    match); under the NEW helper it is reported as ``PASSED``.
+    Either way a reviewer can read the reported outcome in CI and
+    know the contract holds.
+    """
+    sentinel_stderr = (
+        "error: failed to load manifest for workspace member `crates/foo`\n"
+        "  Caused by:\n    feature `nope` is not declared\n"
+    )
+
+    class _FakeProc:
+        returncode = 101
+        stdout = ""
+        stderr = sentinel_stderr
+
+    def _fake_run(*args: object, **kwargs: object) -> _FakeProc:
+        return _FakeProc()
+
+    monkeypatch.setattr(
+        "tests.test_ci_main_no_stale_features.subprocess.run", _fake_run
+    )
+
+    try:
+        _cargo_metadata(REPO_ROOT)
+    except BaseException as exc:
+        raised = exc
+    else:
+        pytest.fail(
+            "guard helper returned normally on cargo metadata error; "
+            "must hard-fail, not no-op"
+        )
+        raised = None  # unreachable; appeases type checkers
+
+    # Hard failure path — distinct from any skip outcome. ``pytest.fail``
+    # raises ``_pytest.outcomes.Failed``; ``pytest.skip`` raises
+    # ``_pytest.outcomes.Skipped``. They share ``OutcomeException`` as
+    # a common ancestor but each is a distinct leaf class.
+    assert isinstance(raised, pytest.fail.Exception), (
+        f"guard helper must hard-fail (raised a real Failed outcome); "
+        f"got {type(raised).__name__}: {raised!r}. A Skipped outcome here "
+        f"would let the no-stale-features guard disappear from the suite "
+        f"while pytest still exits 0."
+    )
+    assert not isinstance(raised, pytest.skip.Exception), (
+        "guard helper must NEVER raise Skipped; that is the regression "
+        "this test guards against (#3498 independent-review blocking "
+        "finding)"
+    )
+    msg = str(raised)
+    # Return code must appear verbatim so CI log triage is unambiguous.
+    assert "rc=101" in msg, msg
+    # Bounded stderr diagnostic must carry the cargo error. The
+    # diagnostic embeds the stderr via its repr, so multi-line strings
+    # surface as escaped ``\\n`` in the message text; we therefore
+    # check for the leading and trailing non-blank lines rather than a
+    # full substring match.
+    for sentinel_line in (
+        "error: failed to load manifest for workspace member `crates/foo`",
+        "feature `nope` is not declared",
+    ):
+        assert sentinel_line in msg, (sentinel_line, msg)
+    # The diagnostic must reference the guard contract so a reader
+    # understands why the test failed rather than why a feature was
+    # considered stale.
+    assert "no-stale-features guard" in msg, msg
+
+
+def test_cargo_metadata_fails_closed_when_subprocess_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The helper must hard-fail (not skip) when ``subprocess.run`` raises.
+
+    Covers the failure mode where ``cargo`` itself is missing from
+    ``PATH`` (e.g. fresh CI runner with no Rust toolchain installed):
+    ``subprocess.run`` raises ``FileNotFoundError`` rather than
+    returning a non-zero ``CompletedProcess``. Either way the guard
+    must fail closed.
+    """
+    def _fake_run(*args: object, **kwargs: object) -> object:
+        raise FileNotFoundError(2, "No such file or directory", "cargo")
+
+    monkeypatch.setattr(
+        "tests.test_ci_main_no_stale_features.subprocess.run", _fake_run
+    )
+
+    # ``FileNotFoundError`` propagates as a real Python error → hard
+    # failure (pytest reports ERROR, not SKIP). This is the secondary
+    # assertion: any exception raised inside the helper counts as a
+    # hard failure, never a silent skip.
+    with pytest.raises(FileNotFoundError):
+        _cargo_metadata(REPO_ROOT)
 
 
 @pytest.fixture(scope="module")
