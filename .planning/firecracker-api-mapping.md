@@ -125,23 +125,46 @@ Symbols **not present anywhere** in `terraphim_firecracker`:
 - `VmManager::get_vm_client(&str) -> ???`
 - `VmManager::stop_vm(&str, bool)`
 
-## 2. Mapping table (fcctl_core surface used by `firecracker.rs` → in-tree reality)
+## 2. Reusable in-tree types vs. missing / mismatched private manager APIs
 
-Each row references the `firecracker.rs` line where the symbol appears. The
-"Status" column marks the gap explicitly per the brief.
+The split below separates (a) types that can be used **as-is** by a
+rewritten `firecracker.rs` from (b) APIs that the private `fcctl_core`
+manager exposes but the in-tree `terraphim_firecracker` manager does not,
+either because the type is missing, the signature is different, or the
+semantics collapse.
 
-| `firecracker.rs` use | File:line | In-tree equivalent | Status |
+### 2.1 Reusable in-tree types (signature-compatible with `firecracker.rs`)
+
+| In-tree item | Source | Compatible with `firecracker.rs` use |
+|---|---|---|
+| `terraphim_firecracker::PoolConfig` | `terraphim_firecracker/src/pool/mod.rs:67-101` | Field-for-field match with `firecracker.rs:209-215` (`min_pool_size`, `max_pool_size`, `target_pool_size`, `allocation_timeout`, `..Default::default()`). **OK after removing the `firecracker.rs`-only stub at lines 196-226.** |
+| `terraphim_firecracker::Sub2SecondOptimizer` | `terraphim_firecracker/src/performance/optimizer.rs:18-25` | `Sub2SecondOptimizer::new()` matches `firecracker.rs:217`. **OK.** |
+| `terraphim_firecracker::VmPoolManager` | `terraphim_firecracker/src/pool/mod.rs:23-37` | Type re-exported at `terraphim_firecracker/src/lib.rs:64-66`. The field type at `firecracker.rs:63` (`parking_lot::RwLock<Option<Arc<VmPoolManager>>>`) is fine if a real pool is ever returned — today `ensure_pool` (lines 196-226) returns `Err` and never returns a `VmPoolManager`. **Type-only OK; runtime path is a stub.** |
+
+These three names are the only items imported on `firecracker.rs:30`
+(`use terraphim_firecracker::{PoolConfig, Sub2SecondOptimizer, VmPoolManager};`).
+The reuse surface is therefore exactly **three types**.
+
+### 2.2 Missing or mismatched private manager APIs (the gaps)
+
+Every row below names a private `fcctl_core` API that the in-tree
+`terraphim_firecracker` manager does **not** provide in a
+signature-compatible form. "API gap" means the type/symbol does not exist
+in-tree; "semantic mismatch" means the in-tree surface is shaped
+differently and the call would need an adapter or a different return
+value; "structural mismatch" means the type exists but the field set or
+the type of a field differs.
+
+| `fcctl_core` / private-manager use | File:line | In-tree equivalent | Status |
 |---|---|---|---|
 | `use fcctl_core::firecracker::models::SnapshotType;` | `firecracker.rs:26` | none — no `SnapshotType` in `terraphim_firecracker` | **API GAP** |
 | `use fcctl_core::snapshot::SnapshotManager;` | `firecracker.rs:27` | none — no snapshot manager in `terraphim_firecracker` (pool has `snapshot_id: Option<String>` on `PrewarmedVm` but no public type) | **API GAP** |
 | `use fcctl_core::vm::VmManager;` | `firecracker.rs:28` | `terraphim_firecracker::VmManager` is a **trait** with a different surface (no `new()`, no `get_vm_ip`, no `get_vm_client`, no `stop_vm(_, bool)`) | **SEMANTIC MISMATCH** |
 | `vm_manager: tokio::sync::Mutex<Option<VmManager>>` | `firecracker.rs:56` | in-tree `VmManager` is a trait object (`Arc<dyn VmManager>`); holding it in `Mutex<Option<...>>` is awkward but workable behind a concrete `Sub2SecondVmManager` | refactor required |
 | `snapshot_manager: tokio::sync::Mutex<Option<SnapshotManager>>` | `firecracker.rs:60` | no in-tree type | **API GAP** |
-| `pool_manager: parking_lot::RwLock<Option<Arc<VmPoolManager>>>` | `firecracker.rs:63` | `VmPoolManager` exists with `allocate_vm` / `shutdown`; the field type is fine |
+| `pool_manager: parking_lot::RwLock<Option<Arc<VmPoolManager>>>` | `firecracker.rs:63` | `VmPoolManager` exists with `allocate_vm` / `shutdown`; the field type is fine | OK (type only; see 2.1) |
 | `VmManager::new(&firecracker_bin, &socket_base_path, None)` | `firecracker.rs:163` | no constructor; only `Sub2SecondVmManager::new(socket_dir, storage)` exists (`vm/mod.rs:144`) and it ignores the binary path. Real Firecracker invocation goes through `FirecrackerClient::new(socket_dir)` which is a stub | **API GAP + SEMANTIC MISMATCH** |
 | `SnapshotManager::new(&snapshots_dir, None)` | `firecracker.rs:181` | no in-tree type | **API GAP** |
-| `PoolConfig { min_pool_size, max_pool_size, target_pool_size, allocation_timeout, ..Default::default() }` | `firecracker.rs:209-215` | `PoolConfig` exists but field names match (`min_pool_size`, `max_pool_size`, `target_pool_size`, `allocation_timeout`). `..Default::default()` works | **OK** (after removing `firecracker.rs`-only stub) |
-| `Arc::new(Sub2SecondOptimizer::new())` | `firecracker.rs:217` | `Sub2SecondOptimizer::new()` exists | **OK** |
 | `vm_manager.get_vm_ip("placeholder").ok()` | `firecracker.rs:246` | no `get_vm_ip` on the in-tree trait; `Vm::ip_address: Option<String>` is set on a `Vm` returned from `create_vm` | **SEMANTIC MISMATCH** — would need to be derived from a `Vm` record returned at allocation time, not fetched after the fact |
 | `fcctl_core::firecracker::VmConfig { kernel_path, rootfs_path, vcpus, memory_mb, initrd_path, boot_args, vm_type: VmType::Minimal }` | `firecracker.rs:257-265` | in-tree `VmConfig` is a different struct (no `initrd_path`, `vm_type` is a free-form `String` not an enum) | **STRUCTURAL MISMATCH** |
 | `vm_manager.create_vm(&vm_config, None).await` | `firecracker.rs:267` | in-tree `VmManager::create_vm(&self, config: &VmConfig)` — **one** arg, no second `Option<>` | **API GAP** |
@@ -151,25 +174,119 @@ Each row references the `firecracker.rs` line where the symbol appears. The
 | `snapshot_manager.list_snapshots(Some(&vm_id)).await` | `firecracker.rs:674, 734` | no `list_snapshots` API | **API GAP** |
 | `snapshot_manager.delete_snapshot(&id, true)` | `firecracker.rs:703, 740` | no `delete_snapshot` API | **API GAP** |
 | `vm_manager.stop_vm(vm_id, true)` | `firecracker.rs:797` | in-tree `stop_vm(&str)` takes no second arg | **API GAP** (minor; the second arg was `force` in fcctl-core) |
-| `terraphim_firecracker::{PoolConfig, Sub2SecondOptimizer, VmPoolManager}` (use) | `firecracker.rs:30` | names exist | **OK** |
+| `terraphim_firecracker::{PoolConfig, Sub2SecondOptimizer, VmPoolManager}` (use) | `firecracker.rs:30` | names exist (see 2.1) | **OK** |
 | `super::is_kvm_available()` | `firecracker.rs:101, 770` | defined in `crates/terraphim_rlm/src/executor/mod.rs:77-79` | **OK** |
 | `SshExecutor` (existing inherent + trait methods) | `firecracker.rs:32, 122-125, 410, 427, 429` | unrelated to Firecracker APIs — same file | n/a |
 
-### Aggregate
+### 2.3 Counting unit (declared)
 
-- 5 distinct `fcctl_core` symbols are referenced: 0 map cleanly to a working
-  in-tree replacement.
-- 12 distinct method/function uses of `VmManager`/`SnapshotManager`: 1 has a
-  partial match (`PoolConfig` construction), 11 either lack an in-tree
-  equivalent or have a structurally different signature.
-- The `terraphim_firecracker::*` items already imported on line 30 of
-  `firecracker.rs` (`PoolConfig`, `Sub2SecondOptimizer`, `VmPoolManager`)
-  exist, but the *one* place they are used (`ensure_pool`, lines 196-226) is a
-  hard-coded stub that ends in `Err(BackendInitFailed { "VM pool initialization
-  requires VmManager integration" })` and never returns a usable
-  `VmPoolManager`.
+The previous draft reported "12 method/function uses" without a counting
+unit. To make the number reproducible, this section declares the unit
+explicitly.
 
-## 3. Blast radius
+- **Counting unit:** one row of the table in §2.2 above. Each row is one
+  `firecracker.rs` call site (a method invocation or associated-function
+  call) on a `fcctl_core::*` / `vm_manager.*` / `snapshot_manager.*`
+  expression. Field declarations and `use` imports are counted
+  separately (see §2.4) and are not folded into this aggregate.
+- **Deduplication rule:** identical call-shape at different line numbers
+  (e.g. `vm_manager.get_vm_client(&vm_id)` at lines 340, 552, 618) is
+  counted once per line, not once per shape. `snapshot_manager.restore_snapshot`
+  at lines 346 and 624 is therefore two rows, not one.
+- **Count of §2.2 rows that involve a method/function use (i.e. excluding
+  the "field decl", "import", and "OK / n/a" rows):** 15.
+- **Count of §2.2 rows that are method/function uses AND are status-flagged
+  as `API GAP`, `SEMANTIC MISMATCH`, or `STRUCTURAL MISMATCH` (i.e. a
+  rewrite must change them):** 15.
+- **Count of §2.2 rows that involve an in-tree `terraphim_firecracker::*`
+  use that already maps to a working in-tree item (the "OK" rows on
+  `PoolConfig`, `Sub2SecondOptimizer`, `VmPoolManager`, and the unrelated
+  `SshExecutor` / `is_kvm_available` rows):** 5.
+- **Count of distinct `fcctl_core` symbols referenced by `firecracker.rs`
+  (top of file, lines 26-28, plus `fcctl_core::firecracker::VmConfig` at
+  line 257 and `VmType::Minimal` at line 257-265):** 5.
+- **Count of those 5 `fcctl_core` symbols that have a working in-tree
+  replacement today:** 0.
+- **Count of `terraphim_firecracker::*` items imported on
+  `firecracker.rs:30`:** 3 (`PoolConfig`, `Sub2SecondOptimizer`,
+  `VmPoolManager`). All three names exist in-tree; only one
+  (`PoolConfig`) is field-compatible with the executor's existing
+  construction; the other two compile but are referenced inside a
+  stub-only call path.
+
+The "12" in the prior draft is therefore best understood as "12
+`VmManager`/`SnapshotManager` method/function rows" under a different
+deduplication rule (collapsing identical call shapes). Under the
+declared counting unit in this spike the number is **15 method/function
+rows**, all of which require a rewrite or a new in-tree type.
+
+### 2.4 Field declarations and imports (not folded into §2.3)
+
+These are recorded for completeness but are not "method/function uses":
+
+- 1 use-statement: `firecracker.rs:30` (`PoolConfig, Sub2SecondOptimizer, VmPoolManager`).
+- 3 import lines: `firecracker.rs:26, 27, 28` (`SnapshotType`, `SnapshotManager`, `VmManager`).
+- 2 field declarations: `firecracker.rs:56` (`vm_manager`), `firecracker.rs:60` (`snapshot_manager`).
+- 1 pool field declaration: `firecracker.rs:63` (`pool_manager`).
+
+The `terraphim_firecracker::*` items already imported on line 30 of
+`firecracker.rs` (`PoolConfig`, `Sub2SecondOptimizer`, `VmPoolManager`)
+exist, but the *one* place they are used (`ensure_pool`, lines 196-226) is a
+hard-coded stub that ends in `Err(BackendInitFailed { "VM pool initialization
+requires VmManager integration" })` and never returns a usable
+`VmPoolManager`.
+
+## 3. Private manager behaviour — qualified
+
+The `fcctl_core` private manager lives at
+`/home/alex/projects/terraphim/firecracker-rust/fcctl-core` on one
+developer machine. The descriptions below are **inferred from
+`firecracker.rs`'s use of `fcctl_core::*` on the public-API side of the
+boundary** and are not independently verified against the private source
+(which this spike cannot read). Every claim in this section is therefore
+qualified.
+
+- **Snapshot manager.** The behaviour described as "`SnapshotManager` has
+  `create_snapshot`, `restore_snapshot`, `list_snapshots`, `delete_snapshot`"
+  is the union of call shapes at `firecracker.rs:558-563, 346-351,
+  624-629, 674, 734, 703, 740`. The private source itself has not been
+  read by this spike. The signatures, error variants, and the snapshot
+  storage format (filesystem layout, on-disk metadata) are **not**
+  characterised here.
+- **`get_vm_ip`.** The return type is `str` (the `E0277`/`E0308` errors
+  at lines 398, 402, 435 are downstream of this). Whether the return is
+  borrowed or owned, the timeout, and the failure mode (timeout vs. not
+  found vs. malformed IP) are **not** characterised.
+- **`get_vm_client`.** A "client handle" is the inferred meaning from
+  `SnapshotManager::create_snapshot(vm_client, …)` taking it as the first
+  argument. Whether the handle is a long-lived `Arc<…>`, a borrowed
+  `&…`, or a one-shot `VmClient { … }` struct is **not** characterised.
+- **`VmManager::new(bin, sockets, None)`.** The first two args are
+  inferred (a `&Path` to the Firecracker binary and a `&Path` to the
+  socket base directory). The third `None` is inferred to be an
+  `Option<…>` of an unspecified parameter (logger? metrics sink?
+  cancellation token?). The exact meaning of the `None` slot is **not**
+  characterised.
+- **`create_vm(&vm_config, None)`.** The second `None` is inferred to be
+  an `Option<…>` of an unspecified parameter. **Not** characterised.
+- **`stop_vm(vm_id, true)`.** The `true` is inferred to be a `force:
+  bool`. **Not** characterised.
+- **`VmType::Minimal`.** The variant is inferred to be a unit variant
+  of a `VmType` enum. **Not** characterised.
+- **`fcctl_core::firecracker::VmConfig`.** The field set is inferred
+  from `firecracker.rs:257-265` (`kernel_path`, `rootfs_path`, `vcpus`,
+  `memory_mb`, `initrd_path`, `boot_args`, `vm_type`). Whether any of
+  these fields are `String` vs. `PathBuf` vs. `Option<…>` is **not**
+  characterised (the `firecracker.rs` code wraps them in `String::from(…)`
+  before the call, so the call site alone is not enough to pin the
+  private types down).
+
+Every claim in this section is qualified as inferred-from-callsite. A
+faithful rewrite or a private-restore option requires the private source
+to be made accessible so the call-site inferences can be replaced with
+verified signatures.
+
+## 4. Blast radius
 
 Files that touch this feature today (within scope):
 
@@ -199,7 +316,7 @@ Out of scope (verified not to import from the symbols listed above):
 Default-workspace impact: **zero** (Probe A). The `firecracker` feature is
 not in `default`/`full`; everything compiles today without any change.
 
-## 4. Gaps
+## 5. Gaps
 
 ### Type / API gaps
 
@@ -255,7 +372,7 @@ not in `default`/`full`; everything compiles today without any change.
   can never create a VM or take a snapshot — it always falls back to
   `stub_response` (lines 457-484).
 
-## 5. Recommendation
+## 6. Recommendation
 
 The three options offered by `terraphim/terraphim-ai#3497` are evaluated in
 `.planning/firecracker-decision.md`. Recommendation (for the stakeholder to
