@@ -91,9 +91,12 @@ class HarnessTest(unittest.TestCase):
             prefix="ws2-external-target-"
         ) as external_target_dir_str, tempfile.TemporaryDirectory(
             prefix="ws2-external-build-"
-        ) as external_build_dir_str:
+        ) as external_build_dir_str, tempfile.TemporaryDirectory(
+            prefix="ws2-harness-tmp-"
+        ) as harness_tmp_dir_str:
             external_target_dir = Path(external_target_dir_str)
             external_build_dir = Path(external_build_dir_str)
+            harness_tmp_dir = Path(harness_tmp_dir_str)
 
             # Place sentinels in each external root. After the harness runs
             # successfully, the only entries allowed inside either root are
@@ -127,11 +130,13 @@ class HarnessTest(unittest.TestCase):
             env = os.environ.copy()
             env["CARGO_TARGET_DIR"] = str(external_target_dir)
             env["CARGO_BUILD_BUILD_DIR"] = str(external_build_dir)
-            # Some CI environments set TMPDIR to a tiny tmpfs; keep parity with
-            # the baseline harness layout. TMPDIR must exist or mktemp -d in
-            # the harness will fail before we ever exercise the build-root
-            # branch.
-            env.setdefault("TMPDIR", "/tmp")
+            # Force the harness's own TMP into a test-owned root so we never
+            # inherit a caller-exported TMPDIR (which may be unset, point at a
+            # tiny tmpfs, or even be missing) and never fall back to /tmp.
+            # The shell harness runs `mktemp -d "${TMPDIR:-/tmp}/..."`, and
+            # our assertion below that the harness did not write into the
+            # external roots depends on it having a real, writable TMP here.
+            env["TMPDIR"] = str(harness_tmp_dir)
 
             result = subprocess.run(
                 ["bash", str(HARNESS)],
