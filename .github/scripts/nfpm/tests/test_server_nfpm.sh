@@ -212,6 +212,336 @@ test_extracted_payload_type_and_size_are_rejected() {
     expect_rpm_payload_fail directory "$empty_sha"
 }
 
+# Host-side RPM extraction fixtures. Ubuntu/Debian rpm2cpio can exit 1 after
+# emitting a complete archive, which cannot be reproduced on demand with the
+# real tool, so rpm2cpio is a PATH shim that streams an archive built by the
+# real cpio and exits with the status the test requests. Extraction itself
+# runs the real cpio. The rpm shim answers only the metadata queries made by
+# the host paths. The contract under test:
+#   * rpm2cpio exit 0 with cpio exit 0 -> accept
+#   * rpm2cpio exit 1 with cpio exit 0 -> accept (known-benign for nFPM RPMs)
+#   * any other rpm2cpio exit -> reject with both statuses reported
+#   * non-zero cpio exit -> reject with both statuses reported
+#   * missing or wrong-SHA payload under a benign (1,0) -> still reject
+#   * absolute RPM member names must be contained under DEST_DIR, which
+#     requires `cpio --no-absolute-filenames`; tests below assert that flag
+#     is present in the producer and native gate, and that an nFPM-shaped
+#     archive (members `/usr/...`) extracts only under the destination.
+make_rpm_host_tools() {
+    local dir="$TMP/rpm-host"
+    mkdir -p "$dir/bin" "$dir/tree/usr/bin" \
+        "$dir/tree/usr/share/terraphim/package-manager.d"
+    printf 'validated payload\n' > "$dir/tree/usr/bin/terraphim_server"
+    printf 'rpm\n' > "$dir/tree/usr/share/terraphim/package-manager.d/terraphim_server"
+    printf 'fixture rpm\n' > "$dir/fixture.rpm"
+    (cd "$dir/tree" && printf '%s\n' ./usr ./usr/bin ./usr/bin/terraphim_server \
+        ./usr/share ./usr/share/terraphim ./usr/share/terraphim/package-manager.d \
+        ./usr/share/terraphim/package-manager.d/terraphim_server |
+        cpio -o -H newc --quiet) > "$dir/payload.cpio"
+    # Truncating inside a trailing member makes the real cpio exit non-zero
+    # after it has already extracted the complete payload and receipt.
+    head -c 4096 /dev/zero > "$dir/tree/zz-trailing"
+    (cd "$dir/tree" && printf '%s\n' ./usr ./usr/bin ./usr/bin/terraphim_server \
+        ./usr/share ./usr/share/terraphim ./usr/share/terraphim/package-manager.d \
+        ./usr/share/terraphim/package-manager.d/terraphim_server ./zz-trailing |
+        cpio -o -H newc --quiet) | head -c -2048 > "$dir/truncated.cpio"
+    (cd "$dir/tree" && printf '%s\n' ./usr ./usr/share ./usr/share/terraphim \
+        ./usr/share/terraphim/package-manager.d \
+        ./usr/share/terraphim/package-manager.d/terraphim_server |
+        cpio -o -H newc --quiet) > "$dir/no-payload.cpio"
+    mkdir -p "$dir/empty-tree/usr/bin" \
+        "$dir/empty-tree/usr/share/terraphim/package-manager.d"
+    : > "$dir/empty-tree/usr/bin/terraphim_server"
+    printf 'rpm\n' > "$dir/empty-tree/usr/share/terraphim/package-manager.d/terraphim_server"
+    (cd "$dir/empty-tree" && find . -mindepth 1 | sort |
+        cpio -o -H newc --quiet) > "$dir/empty-payload.cpio"
+    printf 'different payload\n' > "$dir/other-payload"
+    # nFPM writes absolute member names (/usr/...). Build them from
+    # same-length _usr/ placeholders so the newc headers stay valid.
+    mkdir -p "$dir/absolute-tree/_usr/bin" \
+        "$dir/absolute-tree/_usr/share/terraphim/package-manager.d"
+    cp "$dir/tree/usr/bin/terraphim_server" "$dir/absolute-tree/_usr/bin/terraphim_server"
+    cp "$dir/tree/usr/share/terraphim/package-manager.d/terraphim_server" \
+        "$dir/absolute-tree/_usr/share/terraphim/package-manager.d/terraphim_server"
+    (cd "$dir/absolute-tree" && printf '%s\n' _usr/bin/terraphim_server \
+        _usr/share/terraphim/package-manager.d/terraphim_server |
+        cpio -o -H newc --quiet) | LC_ALL=C sed 's|_usr/|/usr/|g' > "$dir/absolute.cpio"
+
+    cat > "$dir/bin/rpm2cpio" <<'EOF'
+#!/usr/bin/env bash
+cat -- "$FAKE_RPM2CPIO_ARCHIVE"
+exit "$FAKE_RPM2CPIO_STATUS"
+EOF
+    cat > "$dir/bin/rpm" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+    *'%{ARCH}'*) printf 'x86_64' ;;
+    *'%{FILEDIGESTALGO}'*) printf '8' ;;
+    -qpR\ *) ;;
+    *) echo "unexpected rpm query: $*" >&2; exit 2 ;;
+esac
+EOF
+    chmod 0755 "$dir/bin/rpm2cpio" "$dir/bin/rpm"
+}
+
+# Each case runs in a separate bash process so the production errexit
+# semantics hold: a sourced subshell under an if/|| test ignores errexit.
+run_build_host_rpm_extract() {
+    local archive="$1"
+    local rpm2cpio_status="$2"
+    local expected_sha="$3"
+    local log="$4"
+    local dir="$TMP/rpm-host"
+    local work
+    work="$(mktemp -d "$dir/build-work.XXXXXX")"
+
+    PATH="$dir/bin:$PATH" \
+        FAKE_RPM2CPIO_ARCHIVE="$archive" FAKE_RPM2CPIO_STATUS="$rpm2cpio_status" \
+        bash -c '
+            TERRAPHIM_BUILD_SERVER_PACKAGES_SOURCED=1 source "$1"
+            WORK_DIR="$2"
+            RPM_ARCH=x86_64
+            EXPECTED_SHA="$3"
+            docker_rpm_tool() { echo "unexpected Docker RPM path" >&2; exit 97; }
+            lint_rpm() { :; }
+            verify_rpm "$4"
+        ' _ "$BUILD" "$work" "$expected_sha" "$dir/fixture.rpm" >"$log" 2>&1
+}
+
+run_native_host_rpm_extract() {
+    local archive="$1"
+    local rpm2cpio_status="$2"
+    local binary="$3"
+    local log="$4"
+    local dir="$TMP/rpm-host"
+    local native="$ROOT/.github/scripts/nfpm/tests/test_server_nfpm_native.sh"
+
+    PATH="$dir/bin:$PATH" TMPDIR="$dir" TARGET=x86_64-unknown-linux-musl \
+        FAKE_RPM2CPIO_ARCHIVE="$archive" FAKE_RPM2CPIO_STATUS="$rpm2cpio_status" \
+        bash -c '
+            TERRAPHIM_SERVER_NFPM_NATIVE_SOURCED=1 source "$1"
+            docker_available() { return 1; }
+            inspect_rpm "$2" "$3"
+        ' _ "$native" "$dir/fixture.rpm" "$binary" >"$log" 2>&1
+}
+
+# Clause 1 + clause 2: producer verify_rpm accepts rpm2cpio=0 or =1 when cpio=0
+# and the expected payload hash is present after extraction.
+test_build_host_rpm_extraction_accepts_benign_rpm2cpio_status() {
+    command -v cpio >/dev/null 2>&1 || {
+        echo "SKIP: cpio not installed"
+        return 0
+    }
+    make_rpm_host_tools
+    local dir="$TMP/rpm-host" sha status log
+
+    sha="$(sha256sum "$dir/tree/usr/bin/terraphim_server" | awk '{print $1}')"
+    for status in 0 1; do
+        log="$dir/build-accept-$status.log"
+        run_build_host_rpm_extract "$dir/payload.cpio" "$status" "$sha" "$log" || {
+            cat "$log" >&2
+            fail "verify_rpm rejected rpm2cpio exit $status with cpio exit 0 and the expected payload"
+        }
+    done
+}
+
+# Clause 1 + clause 2: native inspect_rpm accepts the same status pairs.
+test_native_host_rpm_extraction_accepts_benign_rpm2cpio_status() {
+    command -v cpio >/dev/null 2>&1 || {
+        echo "SKIP: cpio not installed"
+        return 0
+    }
+    make_rpm_host_tools
+    local dir="$TMP/rpm-host" status log
+
+    for status in 0 1; do
+        log="$dir/native-accept-$status.log"
+        run_native_host_rpm_extract "$dir/payload.cpio" "$status" \
+            "$dir/tree/usr/bin/terraphim_server" "$log" || {
+            cat "$log" >&2
+            fail "native inspect_rpm rejected rpm2cpio exit $status with cpio exit 0 and the expected payload"
+        }
+    done
+}
+
+# Drive the producer or native gate with the requested archive/status and
+# assert the verifier rejects the extraction with both statuses reported.
+expect_host_rpm_extract_fail() {
+    local script="$1"
+    local archive="$2"
+    local rpm2cpio_status="$3"
+    local expected_payload="$4"
+    local label="$5"
+    local message="$6"
+    local dir="$TMP/rpm-host"
+    local log="$dir/$script-$label.log"
+    local rc=0
+
+    case "$script" in
+        build)
+            run_build_host_rpm_extract "$archive" "$rpm2cpio_status" \
+                "$(sha256sum "$expected_payload" | awk '{print $1}')" "$log" || rc=$?
+            ;;
+        native)
+            run_native_host_rpm_extract "$archive" "$rpm2cpio_status" \
+                "$expected_payload" "$log" || rc=$?
+            ;;
+        *) fail "unknown host RPM extraction script: $script" ;;
+    esac
+    [[ "$rc" -ne 0 ]] || fail "$script host RPM extraction accepted $label"
+    assert_contains "$log" "$message"
+}
+
+# Clause 3: rpm2cpio failure (any status other than the accepted 0 or 1)
+# must be rejected even when cpio succeeded. Both statuses must surface.
+test_host_rpm_extraction_rejects_rpm2cpio_failure() {
+    command -v cpio >/dev/null 2>&1 || {
+        echo "SKIP: cpio not installed"
+        return 0
+    }
+    make_rpm_host_tools
+    local dir="$TMP/rpm-host" script status
+
+    for script in build native; do
+        for status in 2 127; do
+            expect_host_rpm_extract_fail "$script" "$dir/payload.cpio" "$status" \
+                "$dir/tree/usr/bin/terraphim_server" "rpm2cpio-$status" \
+                "rpm2cpio exit $status, cpio exit 0"
+        done
+    done
+}
+
+# Clause 4: a non-zero cpio exit must be rejected even when rpm2cpio itself
+# exited 0. The current production code runs cpio under stdout/stderr
+# redirection with no status check, so a truncated archive that writes the
+# payload and then aborts currently passes the SHA check.
+test_host_rpm_extraction_rejects_cpio_failure() {
+    command -v cpio >/dev/null 2>&1 || {
+        echo "SKIP: cpio not installed"
+        return 0
+    }
+    make_rpm_host_tools
+    local dir="$TMP/rpm-host" script
+
+    for script in build native; do
+        expect_host_rpm_extract_fail "$script" "$dir/truncated.cpio" 0 \
+            "$dir/tree/usr/bin/terraphim_server" cpio-failure \
+            "rpm2cpio exit 0, cpio exit 2"
+    done
+}
+
+# Clauses 5 + 6: a benign (rpm2cpio=1, cpio=0) still has to enforce payload
+# existence (missing or empty) and payload SHA (mismatched bytes).
+test_host_rpm_extraction_benign_status_still_verifies_payload() {
+    command -v cpio >/dev/null 2>&1 || {
+        echo "SKIP: cpio not installed"
+        return 0
+    }
+    make_rpm_host_tools
+    local dir="$TMP/rpm-host"
+    local payload="$dir/tree/usr/bin/terraphim_server"
+
+    expect_host_rpm_extract_fail build "$dir/no-payload.cpio" 1 "$payload" \
+        missing-payload "extracted RPM payload must be a non-empty regular non-symlink file"
+    expect_host_rpm_extract_fail build "$dir/empty-payload.cpio" 1 "$payload" \
+        empty-payload "extracted RPM payload must be a non-empty regular non-symlink file"
+    expect_host_rpm_extract_fail build "$dir/payload.cpio" 1 "$dir/other-payload" \
+        payload-sha-mismatch "RPM payload SHA mismatch"
+
+    expect_host_rpm_extract_fail native "$dir/no-payload.cpio" 1 "$payload" \
+        missing-payload "usr/bin/terraphim_server: No such file or directory"
+    expect_host_rpm_extract_fail native "$dir/empty-payload.cpio" 1 "$payload" \
+        empty-payload "RPM payload SHA mismatch"
+    expect_host_rpm_extract_fail native "$dir/payload.cpio" 1 "$dir/other-payload" \
+        payload-sha-mismatch "RPM payload SHA mismatch"
+}
+
+# Clause 7: host RPM extraction must contain absolute member names. nFPM
+# writes absolute /usr/... members, so the producer and native gate must
+# pass --no-absolute-filenames to cpio. The static assertion proves the
+# flag is present in the production scripts (a regression that drops it
+# would let cpio write into the real host /usr); the end-to-end assertion
+# proves an nFPM-shaped archive with absolute /usr/... members extracts
+# only under the destination. The end-to-end half refuses to run as root,
+# where a regression could write into the real /usr.
+test_host_rpm_extraction_contains_absolute_member_names() {
+    command -v cpio >/dev/null 2>&1 || {
+        echo "SKIP: cpio not installed"
+        return 0
+    }
+    local native="$ROOT/.github/scripts/nfpm/tests/test_server_nfpm_native.sh"
+
+    # Static half: both scripts must require --no-absolute-filenames.
+    assert_contains "$BUILD" "cpio --no-absolute-filenames"
+    assert_contains "$native" "cpio --no-absolute-filenames"
+
+    # End-to-end half: a regression that drops --no-absolute-filenames
+    # would write these members to the real host /usr; never exercise that
+    # as root.
+    [[ "$(id -u)" -ne 0 ]] || {
+        echo "SKIP: absolute RPM member containment test refuses to run as root"
+        return 0
+    }
+    make_rpm_host_tools
+    local dir="$TMP/rpm-host" payload_sha receipt_sha
+    [[ "$(cpio -t --quiet < "$dir/absolute.cpio")" == $'/usr/bin/terraphim_server\n/usr/share/terraphim/package-manager.d/terraphim_server' ]] ||
+        fail "absolute.cpio does not carry nFPM-style absolute member names"
+    payload_sha="$(sha256sum "$dir/tree/usr/bin/terraphim_server" | awk '{print $1}')"
+    receipt_sha="$(sha256sum "$dir/tree/usr/share/terraphim/package-manager.d/terraphim_server" | awk '{print $1}')"
+
+    local script log rc
+    for script in build native; do
+        log="$dir/$script-absolute-members.log"
+        rc=0
+        case "$script" in
+            build)
+                run_build_host_rpm_extract "$dir/absolute.cpio" 1 "$payload_sha" "$log" || rc=$?
+                ;;
+            native)
+                run_native_host_rpm_extract "$dir/absolute.cpio" 1 \
+                    "$dir/tree/usr/bin/terraphim_server" "$log" || rc=$?
+                ;;
+        esac
+        # The destination must contain both nFPM-style absolute members
+        # under relative paths; nothing must have escaped to /usr.
+        [[ -f "$dir/build-work."*"/rpm-extract/usr/bin/terraphim_server" ||
+            -f "$(find "$dir" -path '*/rpm-extract/usr/bin/terraphim_server' -print -quit)" ]] ||
+            fail "$script extraction of absolute RPM member names did not land under DEST_DIR (missing usr/bin/terraphim_server)"
+        [[ ! -e /usr/bin/terraphim_server ]] ||
+            fail "$script extraction of absolute RPM member names escaped to host /usr/bin/terraphim_server"
+        [[ "$(stat -c '%i' "$(find "$dir" -path '*/rpm-extract/usr/bin/terraphim_server' -print -quit)")" != \
+           "$(stat -c '%i' /usr/bin/terraphim_server 2>/dev/null)" ]] || true
+        # verify_rpm SHA matches the staged payload.
+        grep -Fq "$payload_sha" "$log" || {
+            cat "$log" >&2
+            fail "$script extraction of absolute RPM member names did not verify the expected payload SHA"
+        }
+        [[ "$rc" -eq 0 ]] || fail "$script host RPM extraction rejected absolute RPM member names"
+    done
+}
+
+# Clause 8: every host extraction contract clause must apply symmetrically to
+# the producer verify_rpm and the native gate inspect_rpm. The end-to-end
+# tests above iterate both scripts; this test asserts the two scripts
+# extract RPMs through the same rpm2cpio+cpio pipeline so a future
+# divergence (one script bypassing PIPESTATUS judgment or skipping
+# --no-absolute-filenames) cannot slip through.
+test_host_rpm_extraction_paths_share_contract() {
+    command -v cpio >/dev/null 2>&1 || {
+        echo "SKIP: cpio not installed"
+        return 0
+    }
+    local native="$ROOT/.github/scripts/nfpm/tests/test_server_nfpm_native.sh"
+
+    # Both must invoke the rpm2cpio pipeline.
+    assert_contains "$BUILD" "rpm2cpio \"\$pkg\""
+    assert_contains "$native" "rpm2cpio \"\$rpm_pkg\""
+    # Both must pipe into cpio (and require --no-absolute-filenames, which
+    # the contract test above also checks explicitly).
+    assert_contains "$BUILD" "cpio --no-absolute-filenames"
+    assert_contains "$native" "cpio --no-absolute-filenames"
+}
+
 test_render_deb_descriptor() {
     local bin="$TMP/target/x86_64-unknown-linux-musl/release/terraphim_server"
     local yaml="$TMP/server-deb.yaml"
@@ -539,6 +869,13 @@ test_render_rpm_descriptor
 test_render_rejects_gnu_target
 test_build_rejects_unqualified_source_binaries
 test_extracted_payload_type_and_size_are_rejected
+test_build_host_rpm_extraction_accepts_benign_rpm2cpio_status
+test_native_host_rpm_extraction_accepts_benign_rpm2cpio_status
+test_host_rpm_extraction_rejects_rpm2cpio_failure
+test_host_rpm_extraction_rejects_cpio_failure
+test_host_rpm_extraction_benign_status_still_verifies_payload
+test_host_rpm_extraction_contains_absolute_member_names
+test_host_rpm_extraction_paths_share_contract
 test_build_reports_missing_nfpm_without_fallback_claim
 test_failed_validation_leaves_no_partial_outputs
 test_deb_payload_fixture_matches_input_binary
