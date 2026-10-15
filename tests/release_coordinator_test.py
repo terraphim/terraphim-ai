@@ -1755,6 +1755,295 @@ class DownstreamDispatchRecordingContract(CoordinatorFixture):
         self.assertNotEqual(rejected.returncode, 0)
 
 
+class DetachedMarkerContract(CoordinatorFixture):
+    """Gitea #3494: the coordinator must write the literal
+    `detached-manifest-signature` marker into `asset.signature` for every
+    staged asset whose `format` is in {deb, rpm, pkg.tar.zst}, leaving the
+    detached zipsign signature on manifest.json as the cryptographic
+    integrity cover. It must leave `rb` untouched, never use the marker
+    for tar.gz / zip (which keep their embedded-signature contract), and
+    fail closed in `verify` if either of those two formats ever carries
+    the marker.
+
+    These tests exercise the real coordinator subprocess -- sign-assets
+    mutates the manifest, verify re-validates it -- so they prove the
+    end-to-end wire contract, not just a constant in the source.
+    """
+
+    # Literal marker shared with the validator tests: the value the
+    # coordinator is contracted to write into `asset.signature` for each
+    # exempt package format (Gitea #3494).
+    MARKER = "detached-manifest-signature"
+
+    def build_marker_manifest(
+        self, formats: tuple[str, ...], include_rb: bool = False
+    ) -> tuple[Path, dict[str, dict[str, bytes]]]:
+        """Construct a candidate manifest and the producer-side artifact
+        directory layout that stage() will succeed for. Returns the manifest
+        path and the asset-bytes map (name -> bytes) so the caller can
+        write the actual artifact bytes to the right producer dirs."""
+        manifest = self.build_manifest()
+        formats_list: list[str] = list(formats)
+        if include_rb:
+            formats_list.append("rb")
+        # Use the first len(formats_list) entries; keep all entries' shapes
+        # consistent by only mutating the ones we care about.
+        for asset, fmt in zip(manifest["assets"], formats_list):
+            asset["format"] = fmt
+            if fmt == "rb":
+                asset["signature"] = ""  # rb: empty per existing contract
+            elif fmt in ("deb", "rpm", "pkg.tar.zst"):
+                asset["signature"] = "placeholder.pre-marker"
+            else:
+                # tar.gz / zip: keep a real-looking embedded-signature
+                # placeholder so sign-assets does the work.
+                asset["signature"] = f"{asset['name']}.sig"
+
+        # Build a producer-side asset layout. Stage() matches by name and
+        # format, but our artifact dir was created from the default
+        # tar.gz fixture -- we have to overwrite the contents to match
+        # each asset's declared sha256/size_bytes or stage() will reject
+        # them as drift. Easiest is to keep the payload bytes short and
+        # compute new sha256/size_bytes for every asset.
+        bytes_by_name: dict[str, dict[str, bytes]] = {}
+        for asset in manifest["assets"]:
+            # Deterministic-but-distinct payload per asset.
+            payload = f"payload-{asset['name']}-{asset['format']}".encode()
+            asset["sha256"] = sha256_bytes(payload)
+            asset["size_bytes"] = len(payload)
+            bytes_by_name[asset["name"]] = {asset["format"]: payload}
+
+        manifest_path = self.work / "marker-manifest.json"
+        write_json(manifest_path, manifest)
+        return manifest_path, bytes_by_name
+
+    def write_artifact_bytes(self, bytes_by_name: dict[str, dict[str, bytes]]) -> None:
+        """Place each asset's payload bytes into the correct producer dir
+        based on the manifest's `source_repo` field."""
+        manifest = json.loads(self.manifest_file.read_text())
+        source_by_name = {asset["name"]: asset["source_repo"] for asset in manifest["assets"]}
+        for name, payloads in bytes_by_name.items():
+            fmt = next(iter(payloads))
+            payload = payloads[fmt]
+            repo = source_by_name[name]
+            directory = self.artifact_dir_for(repo)
+            directory.mkdir(parents=True, exist_ok=True)
+            # Remove any old entry with this name first so we never leave
+            # a stale tar.gz on disk if the format changed.
+            target = directory / name
+            if target.is_symlink():
+                target.unlink()
+            elif target.exists():
+                target.unlink()
+            target.write_bytes(payload)
+
+    def test_sign_assets_writes_marker_for_each_package_format(self) -> None:
+        """sign-assets must set asset.signature = "detached-manifest-signature"
+        for every exempt package format (deb, rpm, pkg.tar.zst) without
+        mutating the staged bytes (zipsign cannot sign them)."""
+        self.plan()
+        manifest_path, bytes_by_name = self.build_marker_manifest(
+            formats=("deb", "rpm", "pkg.tar.zst")
+        )
+        self.write_artifact_bytes(bytes_by_name)
+        self.stage_both_producers(manifest=manifest_path)
+
+        before = {
+            (name := p.name): p.read_bytes()
+            for p in (self.state_dir / "assets").iterdir()
+        }
+
+        signed = self.sign()
+        self.assertEqual(signed.returncode, 0, signed.stderr)
+
+        # Bytes are unchanged for package formats -- sign-assets must NOT
+        # route them through zipsign.
+        after = {
+            (name := p.name): p.read_bytes()
+            for p in (self.state_dir / "assets").iterdir()
+        }
+        self.assertEqual(before, after)
+
+        manifest = json.loads((self.state_dir / "manifest.json").read_text())
+        for asset in manifest["assets"]:
+            self.assertEqual(
+                asset["signature"],
+                self.MARKER,
+                f"assets[{asset['name']}]: package format must carry detached marker",
+            )
+
+        # Verify must accept the marker-bearing manifest.
+        verified = self.verify()
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+
+    def test_sign_assets_leaves_rb_signature_unchanged(self) -> None:
+        """rb assets are signature-exempt AND empty-signature-allowed. The
+        coordinator must not stamp them with the new detached marker --
+        that would break the homebrew contract (rb carries empty sig)."""
+        self.plan()
+        manifest_path, bytes_by_name = self.build_marker_manifest(
+            formats=("deb",), include_rb=True
+        )
+        self.write_artifact_bytes(bytes_by_name)
+        self.stage_both_producers(manifest=manifest_path)
+
+        signed = self.sign()
+        self.assertEqual(signed.returncode, 0, signed.stderr)
+
+        manifest = json.loads((self.state_dir / "manifest.json").read_text())
+        by_format = {asset["format"]: asset for asset in manifest["assets"]}
+        self.assertEqual(by_format["deb"]["signature"], self.MARKER)
+        self.assertEqual(
+            by_format["rb"]["signature"],
+            "",
+            "rb assets must remain signature-exempt with empty signature",
+        )
+
+        verified = self.verify()
+        self.assertEqual(verified.returncode, 0, verified.stderr)
+
+    def test_verify_rejects_marker_on_tar_gz_and_zip_assets(self) -> None:
+        """If tar.gz or zip assets somehow carry the detached-manifest-signature
+        marker in their signature field, the schema validator (run during
+        verify) must reject them. tar.gz / zip retain their embedded-signature
+        contract; the marker is reserved for the package formats.
+
+        The manifest must remain otherwise valid and complete (all three
+        required-component assets present) so the validator reaches the
+        per-asset marker rule instead of failing on the schema's
+        `contains`-per-component invariant. Mutating a single asset's
+        `signature` field post-staging isolates the marker violation
+        exactly: every other invariant in `verify` (drift, sha256, source
+        ownership, required channels, file presence) still holds.
+        """
+        for asset_format in ("tar.gz", "zip"):
+            with self.subTest(format=asset_format):
+                # Each subTest gets a fresh state dir so prior staged
+                # assets/manifest don't leak into the next iteration. The
+                # producer dirs are deliberately left alone: setUp()
+                # already wrote correct bytes for terraphim-agent/grep
+                # (their formats and sha256/size don't change here), and
+                # rewriting the producer bytes for those two would risk
+                # drifting their declared manifest values.
+                if self.state_dir.exists():
+                    shutil.rmtree(self.state_dir)
+                self.state_dir.mkdir(parents=True)
+
+                self.plan()
+
+                # Build a complete 3-asset manifest and rewrite the FIRST
+                # asset to the format under test. The other two stay as
+                # default tar.gz, keeping the schema's required-component
+                # `contains` invariant satisfied.
+                manifest = self.build_manifest()
+                target = manifest["assets"][0]
+                target["format"] = asset_format
+
+                # zipsign's zip subcommand validates the EOCD before
+                # signing, so use a well-formed zip container for the zip
+                # subTest and a plain tarball-shaped payload for tar.gz.
+                if asset_format == "tar.gz":
+                    payload = b"tar-gz-payload-for-detached-marker-contract"
+                else:
+                    buf = io.BytesIO()
+                    with zipfile.ZipFile(buf, "w") as zf:
+                        zf.writestr(
+                            "payload", b"zip-payload-for-detached-marker-contract"
+                        )
+                    payload = buf.getvalue()
+                target["sha256"] = sha256_bytes(payload)
+                target["size_bytes"] = len(payload)
+                target["signature"] = f"{target['name']}.sig"
+
+                # Drop the on-disk placeholder file written by setUp() --
+                # its declared sha256/size_bytes no longer match target's.
+                placeholder = self.artifact_dir_ai / target["name"]
+                if placeholder.is_symlink():
+                    placeholder.unlink()
+                elif placeholder.is_file():
+                    placeholder.unlink()
+
+                # Stage recomputes the producer file's sha256/size and
+                # asserts it matches the manifest, so write the declared
+                # payload bytes before staging.
+                (self.artifact_dir_ai / target["name"]).write_bytes(payload)
+
+                manifest_path = self.work / f"marker-{asset_format}-manifest.json"
+                write_json(manifest_path, manifest)
+
+                # Stage only the producer that owns the rewritten asset
+                # (terraphim-ai -> terraphim-server). The other two
+                # default assets are already on disk as setUp() wrote
+                # them, but stage_both_producers re-stages terraphim-ai
+                # (matching the rewritten tar.gz/zip) plus
+                # terraphim-clients for the two unchanged tar.gz assets.
+                self.stage_both_producers(manifest=manifest_path)
+
+                # sign-assets must succeed: tar.gz / zip retain their
+                # embedded-signature contract, so the freshly-written
+                # marker has not appeared yet.
+                signed = self.sign()
+                self.assertEqual(signed.returncode, 0, signed.stderr + signed.stdout)
+
+                # Hand-craft the contract violation: rewrite the staged
+                # target's signature field to the marker. This is exactly
+                # what a misconfigured upstream could produce, and what
+                # the validator must catch. All other invariants remain
+                # intact, so a clean rejection can only be attributed to
+                # the marker rule.
+                #
+                # The mutation changes the manifest bytes, which invalidates
+                # the detached manifest signature produced by sign-assets.
+                # Re-sign it with the same zipsign key so the test reaches
+                # the schema/business validation path instead of failing
+                # on a stale-signature or crypto-verification error.
+                # The manifest bytes are written with the exact format used
+                # by sign-assets (sort_keys + indent=2 + trailing newline)
+                # so the only delta from the previous manifest is the
+                # marker mutation; every other invariant in `verify`
+                # (drift, sha256, source ownership, required channels,
+                # file presence, embedded zipsign signatures, detached
+                # manifest signature) still holds.
+                staged = json.loads((self.state_dir / "manifest.json").read_text())
+                target_staged = next(
+                    asset
+                    for asset in staged["assets"]
+                    if asset["format"] == asset_format
+                )
+                target_staged["signature"] = self.MARKER
+                (self.state_dir / "manifest.json").write_bytes(
+                    (json.dumps(staged, indent=2, sort_keys=True) + "\n").encode("utf-8")
+                )
+
+                detached_sig = self.state_dir / "manifest.json.sig"
+                resign = subprocess.run(
+                    [
+                        ZIPSIGN_BIN,
+                        "sign",
+                        "separate",
+                        "--context",
+                        "terraphim-release-manifest-v1",
+                        "--output",
+                        str(detached_sig),
+                        "--force",
+                        str(self.state_dir / "manifest.json"),
+                        str(self.private_key_file),
+                    ],
+                    check=False,
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                )
+                self.assertEqual(resign.returncode, 0, resign.stderr + resign.stdout)
+
+                verified = self.verify()
+                self.assertNotEqual(verified.returncode, 0)
+                self.assertIn(
+                    "detached-manifest-signature",
+                    verified.stderr + verified.stdout,
+                )
+
+
 class NoRebuildContract(unittest.TestCase):
     """The coordinator must never invoke a build tool; it only stages,
     validates, and copies already-produced, immutable producer artifacts."""
