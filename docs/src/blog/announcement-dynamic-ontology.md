@@ -120,7 +120,7 @@ cargo run --example ontology_usage -p terraphim_types --features hgnc
 
 ### Documentation
 
-See [docs/src/dynamic-ontology.md](./docs/src/dynamic-ontology.md) for full documentation.
+See [docs/src/dynamic-ontology.md](../dynamic-ontology.md) for full documentation.
 
 ### Breaking Changes
 

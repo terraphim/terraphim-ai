@@ -128,7 +128,7 @@ Example: `grepapp:tokio-rs_tokio_master_tokio_src_task_spawn.rs`
 
 ### Duplicate Handling
 
-When using GrepApp together with other haystacks (like QueryRs), you may see duplicate results from the same repository. See [`docs/duplicate-handling.md`](../duplicate-handling.md) for details on how duplicates are managed.
+When using GrepApp together with other haystacks (like QueryRs), you may see duplicate results from the same repository. See [`docs/duplicate-handling.md`](./duplicate-handling.md) for details on how duplicates are managed.
 
 ## Implementation Details
 
@@ -216,7 +216,7 @@ Add live integration tests that:
 
 ## Related Documentation
 
-- [Duplicate Handling](../duplicate-handling.md) - How GrepApp interacts with other haystacks
+- [Duplicate Handling](./duplicate-handling.md) - How GrepApp interacts with other haystacks
 - [Haystack Configuration](../configuration/haystacks.md) - General haystack setup
 - [Service Types](../architecture/service-types.md) - All available haystack types
 

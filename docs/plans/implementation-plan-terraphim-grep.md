@@ -1,7 +1,7 @@
 # Implementation Plan: terraphim-grep — Intelligent Hybrid Grep
 
 **Status**: Draft
-**Research Doc**: `docs/research-terraphim-grep.md`
+**Research Doc**: `docs/research/research-terraphim-grep.md`
 **Gitea Issue**: #1743
 **Author**: Agent
 **Date**: 2026-05-23

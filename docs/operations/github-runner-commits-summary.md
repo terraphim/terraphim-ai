@@ -24,7 +24,7 @@
 #### Commit 4: Documentation
 **Hash**: `a4c77916`
 **Message**: `docs: add GitHub runner webhook integration guide`
-**Files**: `docs/github-runner-webhook-integration.md`
+**Files**: `docs/operations/github-runner-webhook-integration.md`
 
 **Push Status**: ✅ Pushed to `origin/feat/github-runner-ci-integration`
 

@@ -1,7 +1,7 @@
 # Terraphim Architecture Improvement Plan
 
 **Date:** 2026-02-12  
-**Related report:** `docs/architecture-review-report.md`
+**Related report:** `docs/reports/architecture-review-report.md`
 
 ---
 

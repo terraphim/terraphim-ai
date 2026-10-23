@@ -268,7 +268,7 @@ All documentation includes:
 
 ## Next Steps
 
-1. Read [Quick Start](./context-engineering-quick-start.md)
+1. Read [Quick Start](../context-engineering-quick-start.md)
 2. Create your first vibe-rule
 3. Configure Claude Desktop
 4. Start context engineering!

@@ -25,8 +25,8 @@
 
 4. **Documentation**
    - Created `docs/src/dynamic-ontology.md` (technical docs)
-   - Created `docs/blog/dynamic-ontology-launch.md` (blog post)
-   - Created `docs/blog/announcement-dynamic-ontology.md` (announcement templates)
+   - Created `docs/src/blog/dynamic-ontology-launch.md` (blog post)
+   - Created `docs/src/blog/announcement-dynamic-ontology.md` (announcement templates)
    - Updated `docs/src/SUMMARY.md`
 
 5. **Release**
@@ -68,8 +68,8 @@ a3a8c152 docs: add Dynamic Ontology documentation and blog posts
 
 # Modified files
 docs/src/dynamic-ontology.md (new)
-docs/blog/dynamic-ontology-launch.md (new)
-docs/blog/announcement-dynamic-ontology.md (new)
+docs/src/blog/dynamic-ontology-launch.md (new)
+docs/src/blog/announcement-dynamic-ontology.md (new)
 docs/src/SUMMARY.md (modified)
 ```
 

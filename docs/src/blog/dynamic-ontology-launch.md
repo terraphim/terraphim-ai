@@ -81,7 +81,7 @@ cargo run --example kg_normalization -p terraphim_types
 cargo run --example ontology_usage -p terraphim_types --features hgnc
 ```
 
-Check out the [documentation](./dynamic-ontology.md) for full details.
+Check out the [documentation](../dynamic-ontology.md) for full details.
 
 ## What's Next
 

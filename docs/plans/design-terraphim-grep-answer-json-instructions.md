@@ -106,7 +106,7 @@ Query + chunks + KG concepts
 |---|---|
 | `crates/terraphim_grep/src/lib.rs` | Append `AnswerSignature::instructions()` to the user message when `options.include_answer` is true. |
 | `crates/terraphim_grep/src/lib.rs` | Add unit tests for prompt content and parsing. |
-| `docs/openrouter-model-tradeoff-2026-07-13.md` (terraphim-ai) | Update benchmark results and recommendations after re-run. |
+| `docs/research/openrouter-model-tradeoff-2026-07-13.md` (terraphim-ai) | Update benchmark results and recommendations after re-run. |
 
 ### No New or Deleted Files
 
@@ -223,7 +223,7 @@ Run the two live commands listed in the Test Strategy.
 
 ### Step 5: Re-run benchmark and update trade-off doc
 
-**Files:** `docs/openrouter-model-tradeoff-2026-07-13.md`,
+**Files:** `docs/research/openrouter-model-tradeoff-2026-07-13.md`,
 `scripts/benchmark_openrouter_tradeoff/results-*.json`
 **Estimated:** 20 minutes
 

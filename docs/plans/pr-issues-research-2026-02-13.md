@@ -58,7 +58,7 @@ A high ratio of bot PRs (18/26) competes with human feature/architecture work fo
 
 ### Operational Constraints
 - Any plan must preserve release flow while reducing dependency drift.
-- Existing docs (`docs/architecture-review-report.md`, `docs/architecture-improvement-plan.md`) already define expected architecture direction; new work should align, not fork.
+- Existing docs (`docs/reports/architecture-review-report.md`, `docs/plans/architecture-improvement-plan.md`) already define expected architecture direction; new work should align, not fork.
 - Merge conflict risk is elevated for PR #527 unless branch synchronization cadence is enforced.
 
 ## 5. Risk Register

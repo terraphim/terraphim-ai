@@ -208,7 +208,7 @@ This plan validates every step in Terraphim AI documentation against the actual 
 9. **Line 352**: `terraphim-agent repl` - PASS
 10. **Line 440**: `cargo build --release -p terraphim_mcp_server` - TODO (test)
 
-### Document: docs/blog/fff-search-integration.md
+### Document: docs/src/blog/fff-search-integration.md
 
 1. **Line 31**: MCP tools `terraphim_find_files`, `terraphim_grep`, `terraphim_multi_grep` - TODO (verify)
 2. **Line 51**: `ExternalScorer` trait - TODO (verify in code)

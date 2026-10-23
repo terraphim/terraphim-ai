@@ -1024,7 +1024,7 @@ This linter builds upon and integrates with:
 
 ## References
 
-- [Terraphim KG System Documentation](../docs/src/kg/knowledge-graph-system.md)
-- [TUI Command System](../crates/terraphim_tui/commands/README.md)
+- [Terraphim KG System Documentation](../src/kg/knowledge-graph-system.md)
+- [TUI Command System](../../crates/terraphim_tui/commands/README.md)
 - [Automata Documentation](../crates/terraphim_automata/README.md)
 - [PR #277: Code Assistant Implementation](https://github.com/terraphim/terraphim-ai/pull/277)

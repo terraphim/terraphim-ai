@@ -208,7 +208,7 @@ terraphim-grep/
 │   └── crates/terraphim_service/src/llm.rs     # LlmClient trait
 │
 └── Research Reference
-    └── docs/research-terraphim-intelligent-grep.md  # Original research
+    └── docs/research/research-terraphim-intelligent-grep.md  # Original research
 ```
 
 ### Reference Materials
