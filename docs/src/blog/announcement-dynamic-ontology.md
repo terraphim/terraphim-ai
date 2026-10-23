@@ -2,6 +2,10 @@
 
 ## Twitter/X Thread
 
+synonyms:: dynamic ontology launch announcement, announcement dynamic ontology
+checklist:: twitter/x thread, linkedin post, hacker news submission, github release notes, dynamic ontology v1.4
+
+
 **Tweet 1:**
 Just shipped Dynamic Ontology - a schema-first approach to knowledge graphs that actually works.
 

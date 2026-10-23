@@ -2,6 +2,10 @@
 
 This folder is a source for Terraphim documentation as well as demonstration for Terraphim Engineer role:
 
+synonyms:: terraphim documentation, readme
+checklist:: readme
+
+
 [kg](./kg) folder is an example of personal knowledge graph used for testing, fixtures, and domain-specific terminology including bug reporting and issue tracking
 
 Example configuration for this KG:

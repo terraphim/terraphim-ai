@@ -2,6 +2,10 @@
 
 Knowledge graphs are powerful, but building them has always been the hard part. Traditional approaches require either expensive vector embeddings or manual schema design. Today, we're launching **Dynamic Ontology** - a schema-first approach that makes knowledge graph construction practical without the complexity.
 
+synonyms:: introducing dynamic ontology, dynamic ontology launch, introducing dynamic ontology schema-first knowledge graphs
+checklist:: the problem, the solution dynamic ontology, under the hood, real results, get started, whats next
+
+
 ## The Problem
 
 Building knowledge graphs has been stuck in a rut:

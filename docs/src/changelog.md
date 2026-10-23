@@ -2,6 +2,10 @@
 
 This is a chronological changelog for Terraphim AI.
 
+synonyms:: changelog
+checklist:: 2026, 2025
+
+
 ## 2026
 
 ### v1.13.0

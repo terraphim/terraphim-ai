@@ -2,6 +2,10 @@
 
 > Originally published on the Terraphim blog: [3 Ways to Save Money on Tokens for Your AI Agents](https://terraphim.ai/posts/save-money-tokens-ai-agents/) (19 October 2026).
 
+synonyms:: 3 ways to save money on tokens for your ai agents, save money tokens ai agents
+checklist:: search first let a cheap model summarise, put expensive reasoning at the edges of the v not in the mid, put a proxy in front of the providers, what we do not claim, related
+
+
 Your agent bill is mostly input tokens. Not the clever parts: the re-reading.
 
 *Three levers we run in production: let a cheap model summarise the evidence, put expensive reasoning only where it earns its keep, and route every request through a proxy that knows the price of each lane.*

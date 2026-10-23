@@ -88,6 +88,7 @@
 
 ## Knowledge Graph
 
+- [Example Knowledge Graph](./kg/README.md)
 - [Knowledge Graph](./kg/knowledge-graph.md)
 - [Knowledge Graph System](./kg/knowledge-graph-system.md)
 - [KG Case Studies](./kg/case-studies/kg-validation-workflows.md)

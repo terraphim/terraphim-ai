@@ -4,6 +4,10 @@
 **Phase:** 1 -- Disciplined Research
 **Status:** Complete, awaiting approval for Phase 2
 
+synonyms:: research, pagerank bug investigation, research pagerank computation bug in gitea robot api
+checklist:: problem statement, existing system analysis, root cause analysis, verification of root cause hypothesis, proposed fixes, constraints and risks, open questions, recommended next steps
+
+
 ---
 
 ## Problem Statement

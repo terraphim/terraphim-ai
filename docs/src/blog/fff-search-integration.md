@@ -2,6 +2,10 @@
 
 ## The Problem
 
+synonyms:: fff search integration, fff search integration knowledge-graph-augmented file search for ai agents
+checklist:: the problem, the insight search should understand your domain, architecture, multi-pattern search with aho-corasick, frecency frequency + recency, stateless cursor pagination, hot-reloadable knowledge graph, what this enables
+
+
 AI coding agents spend a disproportionate amount of time searching for files. Whether it is finding where a function is defined, which module handles authentication, or where a particular concept appears in the codebase, search is the gateway to everything else.
 
 Existing tools fall into two camps:

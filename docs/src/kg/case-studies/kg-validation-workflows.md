@@ -3,6 +3,10 @@
 This case study is the mdBook version of the website post:
 - https://terraphim.ai/posts/kg-validation-workflows-case-study/
 
+synonyms:: case study, kg validation workflows, case study knowledge graph validation workflows for pre/post-llm
+checklist:: why this existed, the approach, the results, appendix a workflow overview mermaid, appendix b primary sources
+
+
 It includes the same narrative plus additional technical appendices.
 
 ## Why This Existed

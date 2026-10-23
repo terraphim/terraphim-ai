@@ -2,6 +2,10 @@
 
 *Published 2026-05-24*
 
+synonyms:: hybrid code search that knows when to ask an llm, terraphim grep hybrid search with llm fallback
+checklist:: the problem we hit, why we wired buildllmfromrole not routerbridgellmclient, graceful degradation is a feature, no mocks four test layers all real, benchmarks where does the time go, your knowledge tops the results, what did not change, what this unlocks
+
+
 Terraphim Grep now does end-to-end hybrid search: ripgrep-fast code retrieval through
 [fff-search](https://github.com/AlexMikhalev/fff.nvim), parallel knowledge-graph concept
 extraction, and -- when the local retrievers do not return enough signal -- an LLM
