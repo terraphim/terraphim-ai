@@ -319,7 +319,7 @@ docker_rpm_tool() {
                 fi
             fi
             cd /extract
-            rpm2cpio /pkg.rpm | cpio -idmv >/dev/null 2>&1
+            rpm2cpio /pkg.rpm | cpio --no-absolute-filenames -idmv >/dev/null 2>&1
             payload=/extract/usr/bin/terraphim_server
             if test -L "$payload" || ! test -f "$payload" || ! test -s "$payload"; then
                 echo "extracted RPM payload must be a non-empty regular non-symlink file: $payload" >&2
@@ -446,6 +446,42 @@ verify_deb() {
     lint_deb "$pkg"
 }
 
+# Extract a host RPM payload (rpm2cpio | cpio) without masking pipeline
+# status: rpm2cpio can exit 1 after a complete cpio archive on
+# Ubuntu/Debian nFPM-built RPMs, so a cpio success on a stale stream is not
+# extraction truth. Capture both statuses immediately inside the subshell
+# that runs the pipeline, accept only rpm2cpio 0 or the known benign 1 with
+# cpio 0, and otherwise fail closed with both statuses reported. The
+# extracted members carry absolute /usr/... names, so cpio must run with
+# --no-absolute-filenames to stay inside DEST_DIR.
+run_host_rpm_extract() {
+    local pkg="$1"
+    local dest="$2"
+    local label="$3"
+    local reported
+    set +e
+    reported="$(
+        cd "$dest"
+        rpm2cpio "$pkg" | cpio --no-absolute-filenames -idmv >/dev/null 2>&1
+        printf '%s\n%s\n' "${PIPESTATUS[0]}" "${PIPESTATUS[1]}"
+    )"
+    set -e
+    local rpm2cpio_status cpio_status
+    rpm2cpio_status="${reported%%$'\n'*}"
+    cpio_status="${reported##*$'\n'}"
+    case "$rpm2cpio_status" in
+        0|1) ;;
+        *)
+            echo "RPM extraction failed ($label): rpm2cpio exit $rpm2cpio_status, cpio exit $cpio_status" >&2
+            exit 1
+            ;;
+    esac
+    if [[ "$cpio_status" -ne 0 ]]; then
+        echo "RPM extraction failed ($label): rpm2cpio exit $rpm2cpio_status, cpio exit $cpio_status" >&2
+        exit 1
+    fi
+}
+
 verify_rpm() {
     local pkg="$1"
     local tmp="$WORK_DIR/rpm-extract"
@@ -456,7 +492,7 @@ verify_rpm() {
     : > "$metadata"
 
     if command -v rpm2cpio >/dev/null 2>&1 && command -v rpm >/dev/null 2>&1 && command -v cpio >/dev/null 2>&1; then
-        (cd "$tmp" && rpm2cpio "$pkg" | cpio -idmv >/dev/null 2>&1)
+        run_host_rpm_extract "$pkg" "$tmp" "verify_rpm"
     else
         docker_rpm_tool "$pkg" "$tmp" "$EXPECTED_SHA" "$metadata"
     fi
@@ -484,6 +520,7 @@ verify_rpm() {
         echo "RPM payload SHA mismatch expected=$EXPECTED_SHA actual=$actual_sha" >&2
         exit 1
     }
+    echo "RPM payload SHA verified: $actual_sha"
 
     grep -qx 'rpm' "$tmp/usr/share/terraphim/package-manager.d/terraphim_server"
 

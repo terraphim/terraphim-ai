@@ -13,6 +13,26 @@
 //!
 //! Requires GITEA_TOKEN environment variable to be set.
 //! Run with: cargo test --test gitea_integration_test -- --ignored --nocapture
+//!
+//! The suite is env-gated rather than mocked: it talks to a real Gitea whose
+//! endpoint comes from `GITEA_SYMPHONY_ENDPOINT` (default
+//! `https://git.terraphim.cloud`). Point it at a local throwaway instance with:
+//!
+//! ```text
+//! gitea --config app.local.ini web --port 3300 &
+//! export GITEA_SYMPHONY_ENDPOINT=http://127.0.0.1:3300
+//! export GITEA_TOKEN=<token for that instance>
+//! cargo test --test gitea_integration_test -- --ignored --nocapture
+//! ```
+//!
+//! The `robot_ready_is_the_dispatch_authority` case exercises the fork's
+//! `/api/v1/robot/ready` directly: on a healthy answer it asserts every
+//! dispatched candidate was reported ready, and on a fail-closed 503 it asserts
+//! the typed retry-later condition. Toggle the fork's `READY_FAIL_CLOSED`
+//! setting to cover the other branch.
+//!
+//! No test in this file is skipped for a missing dependency: an `#[ignore]`d
+//! test that is selected runs and fails when the instance cannot be reached.
 
 use terraphim_symphony::config::ServiceConfig;
 use terraphim_symphony::config::template::render_prompt;
@@ -26,13 +46,19 @@ use terraphim_symphony::workspace::WorkspaceManager;
 use std::collections::HashMap;
 
 /// Build a Gitea-focused ServiceConfig using the real agent-tasks repo.
+///
+/// The endpoint is taken from `GITEA_SYMPHONY_ENDPOINT` when set, so a local
+/// throwaway Gitea can be used without touching the default deployment.
 fn gitea_config(workspace_root: &std::path::Path) -> ServiceConfig {
+    let endpoint = std::env::var("GITEA_SYMPHONY_ENDPOINT")
+        .unwrap_or_else(|_| "https://git.terraphim.cloud".to_string());
     let yaml = format!(
         r#"---
 tracker:
   kind: gitea
-  endpoint: https://git.terraphim.cloud
+  endpoint: {endpoint}
   api_key: $GITEA_TOKEN
+  use_robot_api: true
   owner: terraphim
   repo: agent-tasks
   active_states:
@@ -95,7 +121,9 @@ fn step_1_parse_and_validate_gitea_config() {
     assert_eq!(config.tracker_kind().as_deref(), Some("gitea"));
     assert_eq!(config.tracker_gitea_owner().as_deref(), Some("terraphim"));
     assert_eq!(config.tracker_gitea_repo().as_deref(), Some("agent-tasks"));
-    assert_eq!(config.tracker_endpoint(), "https://git.terraphim.cloud");
+    let expected_endpoint = std::env::var("GITEA_SYMPHONY_ENDPOINT")
+        .unwrap_or_else(|_| "https://git.terraphim.cloud".to_string());
+    assert_eq!(config.tracker_endpoint(), expected_endpoint);
     assert_eq!(config.max_concurrent_agents(), 3);
     assert_eq!(config.max_turns(), 5);
     assert_eq!(config.poll_interval_ms(), 30_000);
@@ -225,6 +253,60 @@ async fn step_3_dispatch_sorting_and_eligibility() {
         issues.len(),
         eligible_count
     );
+}
+
+/// End-to-end check against a real Gitea that `/api/v1/robot/ready` is the
+/// dispatch authority for terraphim/terraphim-ai#3477.
+///
+/// This is the HTTP-boundary proof the pure tests cannot give: it exercises the
+/// real client against the real fork endpoint, including decoding and the
+/// ready-set filtering, with no stand-in server anywhere.
+///
+/// Requires `tracker.use_robot_api: true` (set by `gitea_config`) and
+/// `GITEA_TOKEN` valid for the configured endpoint.
+/// Run with: cargo test --test gitea_integration_test robot_ready_is_the_dispatch_authority -- --ignored --nocapture
+#[tokio::test]
+#[ignore]
+async fn robot_ready_is_the_dispatch_authority() {
+    // A federation-shaped marker in the body is how Gitea reports fail-closed.
+    // The client must surface it as the typed retry condition, never as
+    // "no work", so the orchestrator can skip the tick.
+    const RETRY_LATER_KIND: &str = "gitea-robot-ready-retry-later";
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let config = gitea_config(tmp.path());
+
+    let tracker = GiteaTracker::from_config(&config)
+        .expect("GiteaTracker should construct from valid config");
+
+    match tracker.fetch_candidate_issues().await {
+        Ok(issues) => {
+            // A healthy ready path: every candidate must have been reported
+            // ready, so each one carries a PageRank score. An issue the Robot
+            // API withheld would have been dropped.
+            for issue in &issues {
+                assert!(
+                    issue.pagerank_score.is_some(),
+                    "issue {} was dispatched without being reported ready",
+                    issue.identifier
+                );
+            }
+            println!(
+                "[PASS] /robot/ready is the dispatch authority: {} ready candidates",
+                issues.len()
+            );
+        }
+        Err(terraphim_symphony::SymphonyError::Tracker { kind, message }) => {
+            // Only the fail-closed retry condition is an acceptable error here,
+            // and it must be the typed one.
+            assert_eq!(
+                kind, RETRY_LATER_KIND,
+                "unexpected tracker error kind: {message}"
+            );
+            println!("[PASS] fail-closed /robot/ready reported as retry later: {message}");
+        }
+        Err(other) => panic!("unexpected error: {other:?}"),
+    }
 }
 
 #[tokio::test]

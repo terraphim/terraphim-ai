@@ -831,6 +831,7 @@ mod tests {
     struct FakeTracker {
         issues: Vec<Issue>,
         fail_on_fetch: bool,
+        retry_later_on_fetch: bool,
     }
 
     impl FakeTracker {
@@ -838,6 +839,7 @@ mod tests {
             Self {
                 issues,
                 fail_on_fetch: false,
+                retry_later_on_fetch: false,
             }
         }
 
@@ -845,6 +847,17 @@ mod tests {
             Self {
                 issues: vec![],
                 fail_on_fetch: true,
+                retry_later_on_fetch: false,
+            }
+        }
+
+        /// Reports the fail-closed "retry later" condition emitted by the Gitea
+        /// tracker when `/robot/ready` answers 503 with no cached ready set.
+        fn retry_later() -> Self {
+            Self {
+                issues: vec![],
+                fail_on_fetch: false,
+                retry_later_on_fetch: true,
             }
         }
     }
@@ -852,6 +865,12 @@ mod tests {
     #[async_trait]
     impl IssueTracker for FakeTracker {
         async fn fetch_candidate_issues(&self) -> crate::Result<Vec<Issue>> {
+            if self.retry_later_on_fetch {
+                return Err(crate::SymphonyError::Tracker {
+                    kind: super::super::tracker::gitea::GITEA_ROBOT_READY_RETRY_LATER_KIND.into(),
+                    message: "Robot API /ready is failing closed; retry later".into(),
+                });
+            }
             if self.fail_on_fetch {
                 Err(crate::SymphonyError::Tracker {
                     kind: "fake".into(),
@@ -1023,6 +1042,28 @@ mod tests {
         assert!(
             orch.state.retry_attempts.contains_key("77"),
             "retry must be rescheduled while within the retry bound"
+        );
+    }
+
+    // Regression for terraphim/terraphim-ai#3477: when the Gitea tracker reports
+    // the fail-closed "retry later" condition, the poll tick must dispatch
+    // nothing and simply wait for the next tick.
+    #[tokio::test]
+    async fn retry_later_tracker_condition_dispatches_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = config_for_test(&tmp, 3, 10);
+        let tracker = Box::new(FakeTracker::retry_later());
+        let mut orch = make_test_orchestrator(tracker, &config);
+
+        orch.on_tick().await;
+
+        assert!(
+            orch.state.running.is_empty(),
+            "a retry-later condition must not dispatch any agent"
+        );
+        assert!(
+            orch.state.claimed.is_empty(),
+            "a retry-later condition must not claim any issue"
         );
     }
 }

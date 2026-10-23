@@ -35,6 +35,24 @@ command -v cargo >/dev/null 2>&1 || {
 
 cp -a "$FIXTURE" "$TMP/crate"
 
+# Hermetic build root: force cargo invocations inside this harness to use a
+# fresh TMP-local ``CARGO_TARGET_DIR`` even when callers (CI jobs, parent
+# workspaces) export their own isolated ``CARGO_TARGET_DIR`` /
+# ``CARGO_BUILD_BUILD_DIR``. Without this override, cargo writes the qualified
+# bytes into the caller's external root and the fixture-binary check below
+# fails with "FAIL: fixture binary was not built" (issue #3493).
+#
+# Setting ``CARGO_TARGET_DIR=$TMP/crate/target`` keeps the explicit cargo-deb
+# per-triple stage at the literal path ``$TMP/crate/target/$triple/release/<bin>``
+# because cargo deb --target <triple> resolves the asset path against
+# CARGO_TARGET_DIR, so the per-triple directories stay co-located with the
+# host-triple build artifact under $TMP/crate/target.
+HERMETIC_TARGET_DIR="$TMP/crate/target"
+HERMETIC_BUILD_DIR="$TMP/crate/build"
+mkdir -p "$HERMETIC_TARGET_DIR" "$HERMETIC_BUILD_DIR"
+export CARGO_TARGET_DIR="$HERMETIC_TARGET_DIR"
+export CARGO_BUILD_BUILD_DIR="$HERMETIC_BUILD_DIR"
+
 # Build the "qualified" fixture bytes once (standalone crate, no deps).
 (cd "$TMP/crate" && cargo build --release --offline >/dev/null)
 STAGED="$TMP/crate/target/release/fixture_server_payload"

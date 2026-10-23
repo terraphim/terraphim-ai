@@ -20,6 +20,8 @@
 - crates/terraphim_megahal/docs/demo/ (VHS gif + tape + fixture)
 - scripts/publish-via-auth-proxy.sh + cargo_registry_proxy.py (internal-registry publish;
   works around cargo 1.96 bare-Authorization header vs Gitea 1.26 401)
+  [Historical: both removed in #3474; publish with
+  scripts/publish-to-terraphim-registry.sh, which sends a Bearer token.]
 - blog/2026-09-02-megahal-loebner-rust-wasm-knowledge-graph.md (DRAFT, CTO sign-off pending)
 - .gitattributes: vendored ruby_vendor/** exempted from whitespace check
 

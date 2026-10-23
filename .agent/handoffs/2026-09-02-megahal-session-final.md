@@ -25,7 +25,9 @@
   only, no crates.io). Publish tooling added (publish-via-auth-proxy.sh +
   cargo_registry_proxy.py) after diagnosing the cargo 1.96 bare-Authorization
   header vs Gitea 1.26 401 wire incompatibility. Consumer-verified from a
-  fresh project. Blog draft committed (CTO sign-off pending).
+  fresh project. [Historical: that tooling was removed in #3474; publish
+  with scripts/publish-to-terraphim-registry.sh, which sends a Bearer
+  token.] Blog draft committed (CTO sign-off pending).
 - **Demo hardening round**: Brain Lab Enter key + lab selector population
   fixes (two silent str.replace no-ops -- lesson: assert-guard scripted
   edits), index.html recovered from root *.html gitignore, personality
@@ -78,6 +80,8 @@ from another session: 2026-09-02-adf-proxy-route-pinning-and-zai-upgrade.md)
 3. CTO sign-off on #3264 decisions -> publish blog + (optional) crates.io.
 4. If re-publishing crates: scripts/publish-via-auth-proxy.sh (needs
    GITEA_TOKEN with package write; proxy on 127.0.0.1:8899).
+   [Historical: removed in #3474; use
+   scripts/publish-to-terraphim-registry.sh <crate> [--dry-run].]
 
 ## Gotchas for the next agent
 - op inject needs --account zesticailtd.1password.com (TerraphimPlatform

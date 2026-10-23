@@ -343,6 +343,82 @@ class DeferredChannelContractTest(ReleaseManifestValidatorTest):
         self.assert_rejected(data, "reason")
 
 
+# Literal sentinel the contract binds to: Gitea #3494 mandates that every
+# staged asset whose `format` is in {deb, rpm, pkg.tar.zst} carries an
+# explicit `signature` field equal to this exact value (a marker, not an
+# embedded cryptographic signature). zipsign cannot sign these container
+# formats, so the detached manifest signature (separate zipsign output over
+# manifest.json) binds their integrity instead. tar.gz and zip retain their
+# existing embedded-signature contract -- they must NOT carry this marker.
+DETACHED_PACKAGE_SIGNATURE_MARKER = "detached-manifest-signature"
+
+
+class DetachedMarkerContract(ReleaseManifestValidatorTest):
+    """Gitea #3494: deb / rpm / pkg.tar.zst assets MUST carry the literal
+    `detached-manifest-signature` marker in `signature`; tar.gz and zip MUST
+    NOT carry the marker (they keep their embedded-signature contract).
+    rb / exe / dmg behavior is unchanged.
+
+    The contract is enforced by both the JSON Schema (`asset.signature`
+    per-format) and the business-invariant validator path, so failures
+    here mean the wire contract is missing the signed-image result.
+    """
+
+    def test_detached_marker_is_required_for_each_package_format(self) -> None:
+        for asset_format in ("deb", "rpm", "pkg.tar.zst"):
+            with self.subTest(format=asset_format):
+                # Missing marker -- the package-format assets have a
+                # non-empty placeholder signature. This must be rejected.
+                manifest = valid_manifest()
+                manifest["assets"][0]["format"] = asset_format
+                manifest["assets"][0]["signature"] = (
+                    f"terraphim-server-1.2.3-linux-x86_64.{asset_format}.sig"
+                )
+                self.assert_rejected(manifest, "detached-manifest-signature")
+
+                # The marker itself must be accepted for that format.
+                manifest = valid_manifest()
+                manifest["assets"][0]["format"] = asset_format
+                manifest["assets"][0]["signature"] = DETACHED_PACKAGE_SIGNATURE_MARKER
+                self.assert_accepted(manifest)
+
+    def test_detached_marker_is_rejected_for_tar_gz_and_zip(self) -> None:
+        for asset_format in ("tar.gz", "zip"):
+            with self.subTest(format=asset_format):
+                manifest = valid_manifest()
+                manifest["assets"][0]["format"] = asset_format
+                manifest["assets"][0]["signature"] = DETACHED_PACKAGE_SIGNATURE_MARKER
+                self.assert_rejected(manifest, "detached-manifest-signature")
+
+                # And the existing non-empty embedded-signature contract
+                # remains intact: a real-looking signature is accepted.
+                manifest = valid_manifest()
+                manifest["assets"][0]["format"] = asset_format
+                manifest["assets"][0]["signature"] = (
+                    f"terraphim-server-1.2.3-linux-x86_64.{asset_format}.sig"
+                )
+                self.assert_accepted(manifest)
+
+    def test_rb_and_other_formats_retain_existing_behavior(self) -> None:
+        # rb: empty signature is allowed (existing behavior).
+        manifest = valid_manifest()
+        manifest["assets"][0]["format"] = "rb"
+        manifest["assets"][0]["signature"] = ""
+        self.assert_accepted(manifest)
+
+        # exe / dmg: not part of the marker contract, but a non-empty
+        # non-marker signature must still be accepted so the existing
+        # invariant ("non-rb assets require a signature") is preserved.
+        for asset_format in ("exe", "dmg"):
+            with self.subTest(format=asset_format):
+                manifest = valid_manifest()
+                manifest["assets"][0]["format"] = asset_format
+                manifest["assets"][0]["signature"] = (
+                    f"terraphim-server-1.2.3-linux-x86_64.{asset_format}.sig"
+                )
+                self.assert_accepted(manifest)
+
+
 def load_fixture_schema() -> dict[str, Any]:
     return json.JSONDecoder().decode(SCHEMA.read_text(encoding="utf-8"))
 
