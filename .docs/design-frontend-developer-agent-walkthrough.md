@@ -161,7 +161,7 @@ User query "flexbox responsive"
 |------|---------|
 | `data/kg/lux/*.md` | Template for KG file format |
 | `crates/terraphim_agent/src/onboarding/templates.rs` | Frontend engineer template definition |
-| `docs/development/grepapp-feature.md` | GrepApp feature documentation |
+| `docs-internal/development/grepapp-feature.md` | GrepApp feature documentation |
 | `blog/2026-02-16-multi-haystack-roles-grepapp.md` | Multi-haystack blog post |
 
 ---

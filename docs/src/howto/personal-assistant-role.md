@@ -2,6 +2,10 @@
 
 The Personal Assistant role indexes a Fastmail JMAP mailbox and an Obsidian vault under a single Terraphim role, so one query returns both notes and email ordered by knowledge-graph relevance. This how-to shows the end-to-end setup.
 
+synonyms:: personal assistant role, personal assistant role search email and notes together
+checklist:: why this exists, prerequisites, step 1 -- add the role to embeddedconfig.json, step 2 -- wrapper script for token injection, step 3 -- verify search, auto-routing, troubleshooting, related
+
+
 ## Why this exists
 
 Most "personal AI" tools split your context across silos: one search box for email, another for notes, a third for chat history. Terraphim treats every source as a haystack on the same role, so a single query crosses them. The Personal Assistant role wires up the two most common personal sources -- email (JMAP) and notes (Obsidian) -- with deterministic, sub-millisecond ranking and no cloud round-trip.

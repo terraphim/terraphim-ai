@@ -160,7 +160,7 @@ alerts:
 
 ## References
 
-- Current drift report: `docs/vendor-api-drift-report.md`
+- Current drift report: `docs-internal/reports/vendor-api-drift-report.md`
 - Epic tracking: #0
 
 ## Definition of Done

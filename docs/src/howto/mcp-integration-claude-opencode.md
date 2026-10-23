@@ -2,6 +2,10 @@
 
 Two integration paths. CLI is the recommended starting point: zero new binaries, faster cold start, works in every host that can shell out. MCP earns its keep when you also want autocomplete-as-you-type or `update_config_tool` exposed to the model. Both paths use the **same** `~/.config/terraphim/embedded_config.json`, so you get all six roles (Terraphim Engineer, Personal Assistant, System Operator, Context Engineering Author, Rust Engineer, Default) in either case.
 
+synonyms:: plug terraphim search into claude code and opencode, mcp integration claude opencode
+checklist:: path a -- cli via slash command recommended, path b -- mcp server when you want typed tools, sessionstart primer both paths, verify, auto-routing cli and mcp, three example queries one per role, when to pick which path, troubleshooting
+
+
 ## Path A -- CLI via slash command (recommended)
 
 `terraphim-agent search` already exists, takes `--role` and `--limit`, and returns ranked results to stdout. A two-line slash command in either host wraps it.

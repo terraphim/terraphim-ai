@@ -2,6 +2,10 @@
 
 ## 1. Terraphim Graph (Current Implementation)
 
+synonyms:: terraphim graph embeddings vs cleora, graph embedding analysis
+checklist:: terraphim graph current implementation, cleora state-of-the-art rust graph embeddings, comparative analysis, proposed improvement roadmap, conclusion
+
+
 ### 1.1 Data structures
 - `RoleGraph` (crate `terraphim_rolegraph`) maintains:
   - `nodes: HashMap<u64, Node>` – **concepts** (unique KG terms)

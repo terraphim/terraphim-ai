@@ -83,7 +83,7 @@ docker/validation/                            # Validation container images
 └── security/                               # Security scanning image
     └── Dockerfile
 
-docs/validation/                             # Documentation
+docs-internal/validation/                             # Documentation
 ├── README.md                               # Validation system overview
 ├── architecture.md                          # Architecture documentation
 ├── configuration.md                         # Configuration guide
@@ -309,7 +309,7 @@ pub struct ValidationResult {
    - Caching and optimization improvements
 
 3. **Documentation and Training**
-   - `docs/validation/` documentation files
+   - `docs-internal/validation/` documentation files
    - Agent instruction updates
 
 4. **Production Deployment**

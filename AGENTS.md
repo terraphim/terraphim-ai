@@ -146,7 +146,7 @@ PY
 3. Enrich concepts with real code anchors mined by ast-grep (struct/trait/impl names).
 4. Use name-based mapping rules and avoid file-wide catch-alls that add noise.
 
-Full details and a working enrichment loop are in `docs/terraphim-grep-offline-setup.md`
+Full details and a working enrichment loop are in `docs/user-guide/terraphim-grep-offline-setup.md`
 and the `terraphim-grep-offline` skill.
 
 ### File-Name Lookup (find files by name/pattern)

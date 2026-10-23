@@ -142,7 +142,7 @@ No new runners, no new registries — only workflow scope correction and a writt
 | `.github/workflows/publish-crates.yml` | Add `crate_list` input; map to `publish-crates.sh --crate` loop; default `dry_run: true` |
 | `scripts/publish-crates.sh` | Trim `CRATES` array to monorepo-resident crates only (`terraphim_gitea_runner`, `terraphim_rlm`, etc.) OR deprecate for monorepo tag releases |
 | `Cargo.toml` | Bump `workspace.package.version` to match next tag |
-| `docs/runbooks/release.md` | **New** — human release checklist (Gitea-first) |
+| `docs-internal/runbooks/release.md` | **New** — human release checklist (Gitea-first) |
 
 ### Phase 2 — Gitea integration
 
@@ -335,7 +335,7 @@ cargo publish -p terraphim_service --registry terraphim
 
 ### Step 5: Release runbook + v1.20.5 execution
 
-**Files:** `docs/runbooks/release.md`  
+**Files:** `docs-internal/runbooks/release.md`  
 **Procedure:**
 
 ```bash

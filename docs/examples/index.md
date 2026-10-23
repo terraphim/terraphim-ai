@@ -535,7 +535,7 @@ terraphim-agent cache stats --verbose
 
 Working examples for the `terraphim_agent` library and binary. These pages
 sit alongside the architecture explainer in `docs/architecture/` and the
-session handovers in `docs/handovers/`.
+session handovers in `docs-internal/handovers/`.
 
 ### [Shared learning end-to-end](terraphim-agent-shared-learning.md)
 **Learn**: Capture a failed command, promote it to a cross-agent

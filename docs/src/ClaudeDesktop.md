@@ -2,6 +2,10 @@
 
 Terraphim AI provides **two ways** to expose MCP (Model Context Protocol) server functionality for Claude Desktop integration:
 
+synonyms:: using terraphim desktop with claude via mcp, claudedesktop
+checklist:: mcp server options, prerequisites, claude desktop configuration, configuration steps, default configuration, verification, available search capabilities, troubleshooting
+
+
 ## MCP Server Options
 
 ### Option 1: Desktop Binary with MCP Mode (✅ **RECOMMENDED**)
