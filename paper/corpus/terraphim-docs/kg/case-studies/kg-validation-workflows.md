@@ -42,7 +42,7 @@ flowchart TD
 
 ## Appendix B: Primary Sources
 
-- `docs/sessions/research-underutilized-features.md`
-- `docs/sessions/design-underutilized-features.md`
-- `docs/sessions/implementation-summary.md`
-- `docs/sessions/session-20251228-201509.md`
+- `docs-internal/sessions/research-underutilized-features.md`
+- `docs-internal/sessions/design-underutilized-features.md`
+- `docs-internal/sessions/implementation-summary.md`
+- `docs-internal/sessions/session-20251228-201509.md`

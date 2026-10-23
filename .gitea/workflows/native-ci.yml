@@ -1,4 +1,4 @@
-# Merge-authoritative build lane (ADR docs/decisions/0001-gitea-actions-authoritative-ci.md).
+# Merge-authoritative build lane (ADR docs-internal/decisions/0001-gitea-actions-authoritative-ci.md).
 #
 # Triggers
 #   push               -> emits commit-status context `native-ci / build (push)`

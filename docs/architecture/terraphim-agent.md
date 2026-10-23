@@ -409,7 +409,7 @@ out-performs pure BM25 on a thesaurus-enriched corpus. They require the
   walks through capture -> store -> suggest -> find_similar with code and
   CLI invocations.
 - **Session handover**:
-  [`docs/handovers/2026-09-01-terraphim-agent-shared-learning-hybrid.md`](../handovers/2026-09-01-terraphim-agent-shared-learning-hybrid.md)
+  [`docs-internal/handovers/2026-09-01-terraphim-agent-shared-learning-hybrid.md`](../handovers/2026-09-01-terraphim-agent-shared-learning-hybrid.md)
   records the 2026-09 hybrid-scoring refactor, the four P2 findings
   addressed in `85b1b8b`, and the verification, validation, and PR review
   artefacts produced during that cycle.

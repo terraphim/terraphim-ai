@@ -44,8 +44,8 @@ keywords: [semantic search, knowledge graph, graph embeddings, determinism, expl
 
 <!--
 EVIDENCE DISCIPLINE: every empirical claim in prose must cite
-- docs/research/paper-bench-evidence-20260926/ (criterion logs), or
-- E4–E8 results in docs/research/paper-results-<date>/ (to be generated), or
+- docs-internal/research/paper-bench-evidence-20260926/ (criterion logs), or
+- E4–E8 results in docs-internal/research/paper-results-<date>/ (to be generated), or
 - a listed reference.
 Placeholders marked TODO below follow the writing order from
 docs/plans/design-paper-terraphim-graph-embeddings.md (W1 system → W2 eval →
@@ -139,7 +139,7 @@ paper numbers with RUN_MANIFEST.json per table/figure.
 Unit + integration tests green across `terraphim_automata` and
 `terraphim_rolegraph`; hybrid path exercised by 5 dedicated TF-IDF unit
 tests. Indicative criterion sweep (see
-`docs/research/paper-bench-evidence-20260926/`): autocomplete 1.6–2.8 µs;
+`docs-internal/research/paper-bench-evidence-20260926/`): autocomplete 1.6–2.8 µs;
 FST exact match 631 ns; index build ~linear; end-to-end query 0.8–2.7 ms.
 
 ## RQ1 — ranking quality (E3/E4)

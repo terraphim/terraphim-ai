@@ -347,7 +347,7 @@ This matrix maps skill examples to implementation status and verification eviden
 
 ### Reports
 
-- [Phase 4 Verification Report](../../docs/verification/learning-capture-verification-report.md)
-- [Phase 5 Validation Report](../../docs/validation/learning-capture-validation-report.md)
+- [Phase 4 Verification Report](../../docs-internal/verification/learning-capture-verification-report.md)
+- [Phase 5 Validation Report](../../docs-internal/validation/learning-capture-validation-report.md)
 
 **Last Verified**: 2026-02-15

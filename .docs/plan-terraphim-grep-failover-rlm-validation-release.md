@@ -156,7 +156,7 @@ None in `terraphim-ai` beyond test code inside `query_loop.rs`.
 
 | Action | Files |
 |--------|-------|
-| Commit or remove | `.docs/adf-weekly-activity-*.md`, `.docs/design-*.md`, `.docs/plan-*.md`, `.docs/research-*.md`, `docs/handovers/*.md`, `docs/plans/*.md`, `docs/research/*.md`, `implementation-plan-2301.md` |
+| Commit or remove | `.docs/adf-weekly-activity-*.md`, `.docs/design-*.md`, `.docs/plan-*.md`, `.docs/research-*.md`, `docs-internal/handovers/*.md`, `docs/plans/*.md`, `docs-internal/research/*.md`, `implementation-plan-2301.md` |
 
 ## API Design
 
@@ -295,7 +295,7 @@ No mock types are introduced. Validation pass/fail is controlled entirely by the
 ### Step 6: Documentation cleanup
 **Repo**: `terraphim-ai`
 **Description**:
-1. Review untracked `.docs/`, `docs/handovers/`, `docs/plans/`, `docs/research/` files.
+1. Review untracked `.docs/`, `docs-internal/handovers/`, `docs/plans/`, `docs-internal/research/` files.
 2. Commit design/research artefacts that are still relevant; remove obsolete drafts.
 **Tests**: `git status --short` should show only intentional changes
 **Estimated**: 1 hour

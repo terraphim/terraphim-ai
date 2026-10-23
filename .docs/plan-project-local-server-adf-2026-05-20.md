@@ -58,7 +58,7 @@ The problem is not simply "add another config file". The system must avoid creat
 | ADF CLI | `crates/terraphim_orchestrator/src/bin/adf.rs` | Parses `adf [CONFIG]`, `adf --check CONFIG`, help/version; prints routing table. | Calls `OrchestratorConfig::from_file()` and `validate()`. |
 | Agent runtime | `crates/terraphim_orchestrator/src/lib.rs` | Spawns agents, injects `ADF_PROJECT_ID`, `ADF_WORKING_DIR`, `GITEA_OWNER`, `GITEA_REPO`, handles server loops. | Depends on `OrchestratorConfig`, `AgentSpawner`, Gitea output, worktree handling. |
 | PR dispatch | `PrDispatchConfig`, `PrDispatchEntry` in `config.rs`; runtime in `pr_dispatch`, `pr_poller`, webhook paths | Maps PR-open events to agents and commit-status contexts. | `PrDispatchEntry` currently requires `name` and `context`. |
-| Worktree lifecycle | `worktree_guard`, `scope`, `docs/design/adf-worktree-lifecycle-design.md` | Guards and sweeps ADF worktrees. | Current hardening issues/PRs: `#1567`, `#1739`. |
+| Worktree lifecycle | `worktree_guard`, `scope`, `docs-internal/design/adf-worktree-lifecycle-design.md` | Guards and sweeps ADF worktrees. | Current hardening issues/PRs: `#1567`, `#1739`. |
 | Security checks | `warn_if_world_readable`, manual `Debug` impls for secret-bearing config | Warns on sensitive file permissions and redacts tokens/secrets. | Must cover any new token-bearing project ADF structs. |
 | ADF tests | `crates/terraphim_orchestrator/tests/adf_check_tests.rs`, `tests/fixtures/multi_project/*` | Validates `adf --check` with inline and include-based multi-project TOML. | New project-local fixtures should follow this style. |
 
@@ -251,7 +251,7 @@ Notes:
 | `crates/terraphim_orchestrator/tests/adf_check_tests.rs` | Modify | Tests explicit config only. | Adds `adf --local --check` fixture test while preserving existing tests. | CLI parser changes. |
 | `crates/terraphim_orchestrator/tests/fixtures/project_adf/*` | Create | No project ADF fixtures. | Fixture repos with `.terraphim/adf.toml` for valid/minimal/full/invalid-banned/no-terraphim. | Tests. |
 | `.docs/plan-project-local-server-adf-2026-05-20.md` | Maintain | Current plan. | Updated as implementation contract. | This change. |
-| `docs/operations/` or `.docs/` schema reference | Later | No user-facing schema page. | Add after first slice if implementation accepted. | Stable schema. |
+| `docs-internal/operations/` or `.docs/` schema reference | Later | No user-facing schema page. | Add after first slice if implementation accepted. | Stable schema. |
 
 ### 6. Step-by-Step Implementation Sequence
 

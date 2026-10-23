@@ -12,6 +12,6 @@ synonyms:: Alma, ask alma, AI mentor, mentor persona, alma conversation, alma br
 
 ## Sources
 - `.agent/handoffs/2026-07-10-oditech-625-alma-acknowledgements.md` (PR #853)
-- `.agent/handoffs/2026-07-10-oditech-728-pilot-autoapprove-ops-runbook.md` (PR #849, runbook `docs/runbooks/alma-pilot-learning-plan-autoapprove.md`)
+- `.agent/handoffs/2026-07-10-oditech-728-pilot-autoapprove-ops-runbook.md` (PR #849, runbook `docs-internal/runbooks/alma-pilot-learning-plan-autoapprove.md`)
 - `.agent/handoffs/2026-07-10-oditech-729-review-merge-pr777.md` (approval configurability, PR #777)
 - `.agent/handoffs/2026-07-15-oditech-810-backend-source-attribution.md` (PR #910)

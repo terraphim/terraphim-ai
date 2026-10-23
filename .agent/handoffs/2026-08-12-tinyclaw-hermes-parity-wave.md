@@ -23,7 +23,7 @@
 - ADRs: `.docs/adr-0010-terraphim-llm-proxy-upgrade.md`
 - Flows: `.terraphim/flows/tinyclaw-memory-bridge.toml` + `prompts/tinyclaw-memory-bridge-*.md`
 - Contracts: `crates/terraphim_tinyclaw/tests/{proxy_contracts,sandbox_contracts,subagent_contracts,browser_contracts,scheduler_contracts,agent_memory_contracts}.rs`
-- Verification: `docs/reports/TINYCLAW_TEST_REPORT.md`, live smoke `tests/live_proxy_smoke.rs`
+- Verification: `docs-internal/reports/TINYCLAW_TEST_REPORT.md`, live smoke `tests/live_proxy_smoke.rs`
 - Operational continuity: this handover
 
 ## Current State

@@ -64,7 +64,7 @@ No explicit `actions/checkout` step; the `terraphim-native` runner uses a persis
 
 ### Prior art (same failure signature)
 
-`docs/handovers/2026-06-05-adf-repolocal-rollout-doc-churn-runner3.md` documents an identical symptom ("failing step `cargo fmt`, <1s") with two root causes:
+`docs-internal/handovers/2026-06-05-adf-repolocal-rollout-doc-churn-runner3.md` documents an identical symptom ("failing step `cargo fmt`, <1s") with two root causes:
 
 1. **Code**: rustfmt drift on the pushed branch
 2. **Infra**: runner instance online but missing `~/.cargo-runner-N/bin` toolchain

@@ -314,5 +314,5 @@ If approved:
 | Workspace exclusions | `Cargo.toml` `[workspace.exclude]` |
 | Private registry config | `.cargo/config.toml` `[registries.terraphim]` |
 | Crate publish script | `scripts/publish-crates.sh` |
-| ADR CI authority | `docs/decisions/0001-gitea-actions-authoritative-ci.md` |
+| ADR CI authority | `docs-internal/decisions/0001-gitea-actions-authoritative-ci.md` |
 | ADR polyrepo publish | `docs/architecture/adr/0002-polyrepo-github-publish-pipeline.md` |

@@ -18,7 +18,7 @@
 
 ## Artifact Index
 
-- Research + Design (single artefact): `docs/handovers/2026-09-01-terraphim-crates-merge-plan.md`
+- Research + Design (single artefact): `docs-internal/handovers/2026-09-01-terraphim-crates-merge-plan.md`
   - Section 1 research, section 2 design, section 3 permissions, section 5 resumption plan, 5.4 owner decisions, 5.5 execution log
   - PR: https://git.terraphim.cloud/terraphim/terraphim-ai/pulls/3313
 - Decisions: plan section 2.4 (design decisions), 5.4 (owner decisions), 5.5 (plan correction on #3159)

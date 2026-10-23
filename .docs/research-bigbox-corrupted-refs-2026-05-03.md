@@ -309,7 +309,7 @@ If approved:
 - **Commit `550be8820`**: `fix: build-runner git checkout robustness` (2026-05-03)
 - **Issue #471**: `[ADF] Git worktree cleanup race condition`
 - **Gitea PageRank Workflow**: `.docs/gitea-pagerank-workflow.md` (if exists)
-- **ADF Operations Guide**: `docs/adf/operations.md`
+- **ADF Operations Guide**: `docs-internal/adf/operations.md`
 
 ### Code Snippets
 
