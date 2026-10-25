@@ -600,12 +600,12 @@ mod tests {
                 req.no_more,
             ));
 
-            // `fetch_update` decrements only when the prior value is > 0 so the
+            // `try_update` decrements only when the prior value is > 0 so the
             // counter cannot underflow and silently start failing every
             // request.
             let should_fail = self
                 .fail_next
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
                     if v > 0 { Some(v - 1) } else { None }
                 })
                 .is_ok_and(|v| v > 0);
@@ -614,7 +614,7 @@ mod tests {
             }
             let lose_response = self
                 .lose_response_after_commit
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
                     if v > 0 { Some(v - 1) } else { None }
                 })
                 .is_ok_and(|v| v > 0);
