@@ -1,6 +1,8 @@
 # ADR-0006: Rust toolchain pin (rust-toolchain.toml)
 
-**Status:** ADOPTED (2026-08-08)
+**Status:** SUPERSEDED by the fleet-wide Rust 1.99.0 pin under
+`private/cto-executive-system#188` (2026-10-25). The historical decision below
+is retained as recorded.
 **Deciders:** Hermes Agent (session review of TinyClaw ↔ Hermes parity work)
 **Fleet mandate:** `rust-fleet-standard` §1.4
 
