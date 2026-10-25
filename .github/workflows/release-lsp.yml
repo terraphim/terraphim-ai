@@ -53,7 +53,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   # Must match rust-toolchain.toml; installed alongside, never as the default.
-  RUST_TOOLCHAIN: '1.96'
+  RUST_TOOLCHAIN: '1.99.0'
 
 jobs:
   resolve:

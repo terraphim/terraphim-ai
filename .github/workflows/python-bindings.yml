@@ -100,6 +100,8 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.0"
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -190,6 +192,8 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.0"
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -291,6 +295,8 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.0"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7

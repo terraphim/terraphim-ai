@@ -157,6 +157,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.0"
 
       - name: Verify Cargo.toml versions match tag
         env:
@@ -276,6 +278,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: "1.99.0"
           targets: ${{ matrix.target }}
 
       - name: Install zig (required by zlob dependency)
@@ -301,8 +304,8 @@ jobs:
             cross --version || true
             exit 0
           fi
-          # Self-hosted runners may alias `cargo` via rustup; use stable explicitly.
-          rustup run stable cargo install cross --locked --git https://github.com/cross-rs/cross
+          # Self-hosted runners may alias `cargo` via rustup; use the pinned toolchain explicitly.
+          rustup run 1.99.0 cargo install cross --locked --git https://github.com/cross-rs/cross
 
       - name: Clear cross custom images
         if: matrix.use_cross
@@ -380,18 +383,18 @@ jobs:
         shell: bash
         run: |
           # Clean to ensure fresh UI embedding
-          rustup run stable cargo clean -p terraphim_server --target ${{ matrix.target }}
+          rustup run 1.99.0 cargo clean -p terraphim_server --target ${{ matrix.target }}
           
           # Build with fresh UI
-          rustup run stable cargo build --release \
+          rustup run 1.99.0 cargo build --release \
             --target ${{ matrix.target }} -p terraphim_server --bin terraphim_server
 
       - name: Build server binary (cross / musl)
         if: matrix.use_cross
         shell: bash
         run: |
-          rustup run stable cargo clean -p terraphim_server --target ${{ matrix.target }}
-          rustup run stable cross build --release \
+          rustup run 1.99.0 cargo clean -p terraphim_server --target ${{ matrix.target }}
+          rustup run 1.99.0 cross build --release \
             --target ${{ matrix.target }} -p terraphim_server --bin terraphim_server
           ls -la "target/${{ matrix.target }}/release/terraphim_server"
 
@@ -399,14 +402,14 @@ jobs:
         if: "!matrix.use_cross"
         shell: bash
         run: |
-          rustup run stable cargo build --release \
+          rustup run 1.99.0 cargo build --release \
             --target ${{ matrix.target }} -p terraphim_lsp --bin terraphim-lsp
 
       - name: Build LSP binary (cross / musl)
         if: matrix.use_cross
         shell: bash
         run: |
-          rustup run stable cross build --release \
+          rustup run 1.99.0 cross build --release \
             --target ${{ matrix.target }} -p terraphim_lsp --bin terraphim-lsp
           ls -la "target/${{ matrix.target }}/release/terraphim-lsp"
 
@@ -652,14 +655,16 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.0"
 
       - name: Install cargo-deb
         run: |
           if command -v cargo-deb &>/dev/null; then
             cargo-deb --version
           else
-            # Self-hosted runners may alias `cargo` via rustup; use stable explicitly.
-            rustup run stable cargo install cargo-deb --locked
+            # Self-hosted runners may alias `cargo` via rustup; use the pinned toolchain explicitly.
+            rustup run 1.99.0 cargo install cargo-deb --locked
           fi
 
       - name: Cache dependencies
@@ -693,8 +698,8 @@ jobs:
       - name: Build Debian packages
         run: |
           # Clean terraphim_server to ensure fresh UI embedding
-          rustup run stable cargo clean -p terraphim_server
-          rustup run stable cargo deb -p terraphim_server --output target/debian/
+          rustup run 1.99.0 cargo clean -p terraphim_server
+          rustup run 1.99.0 cargo deb -p terraphim_server --output target/debian/
 
       - name: Upload Debian packages
         uses: actions/upload-artifact@v5
@@ -740,14 +745,16 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.0"
 
       - name: Install cargo-deb
         run: |
           if command -v cargo-deb &>/dev/null; then
             cargo-deb --version
           else
-            # Self-hosted runners may alias `cargo` via rustup; use stable explicitly.
-            rustup run stable cargo install cargo-deb --locked
+            # Self-hosted runners may alias `cargo` via rustup; use the pinned toolchain explicitly.
+            rustup run 1.99.0 cargo install cargo-deb --locked
           fi
 
       - name: Download qualified server binary
@@ -775,7 +782,7 @@ jobs:
           # bytes per matrix target (never host-native bytes).
           mkdir -p "target/${TARGET}/release"
           cp "$BIN" "target/${TARGET}/release/terraphim_server"
-          rustup run stable cargo deb -p terraphim_server \
+          rustup run 1.99.0 cargo deb -p terraphim_server \
             --no-build --no-strip \
             --target "$TARGET" \
             --output "cargo-deb-parity/${TARGET}"
