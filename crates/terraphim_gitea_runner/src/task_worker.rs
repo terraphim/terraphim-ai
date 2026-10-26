@@ -508,7 +508,10 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
             }
             crate::config::VmMode::Host => (
                 Arc::new(HostVmProvider),
-                Arc::new(HostCommandExecutor::new(work_dir)),
+                Arc::new(
+                    HostCommandExecutor::new(work_dir)
+                        .with_environment(workflow_payload::step_environment(&task)),
+                ),
             ),
         };
         let session_manager = Arc::new(SessionManager::with_provider(

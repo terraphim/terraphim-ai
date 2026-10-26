@@ -8,6 +8,7 @@ use crate::session::{Session, SessionManager, SessionState};
 use crate::workflow::parser::{ParsedWorkflow, WorkflowStep};
 use async_trait::async_trait;
 use chrono::Utc;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -147,6 +148,7 @@ impl CommandExecutor for MockCommandExecutor {
 /// reach these separate groups after an ungraceful runner termination.
 pub struct HostCommandExecutor {
     base_dir: std::path::PathBuf,
+    environment: BTreeMap<String, String>,
 }
 
 /// Kills an entire host-command process group if its execution future is
@@ -189,7 +191,20 @@ impl HostCommandExecutor {
     pub fn new(base_dir: impl Into<std::path::PathBuf>) -> Self {
         Self {
             base_dir: base_dir.into(),
+            environment: BTreeMap::new(),
         }
+    }
+
+    /// Add environment defaults to every command spawned by this executor.
+    ///
+    /// Shell assignments in a workflow command take precedence naturally, so
+    /// task context never overrides values explicitly supplied by the workflow.
+    pub fn with_environment(
+        mut self,
+        environment: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        self.environment.extend(environment);
+        self
     }
 
     /// Resolve a step `working_dir` against the checkout root.
@@ -225,6 +240,7 @@ impl CommandExecutor for HostCommandExecutor {
             .arg("-c")
             .arg(command)
             .current_dir(&cwd)
+            .envs(&self.environment)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);

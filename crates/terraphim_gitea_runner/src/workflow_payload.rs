@@ -4,6 +4,7 @@
 use crate::types::Task;
 use crate::{Result, RunnerError};
 use base64::Engine;
+use std::collections::BTreeMap;
 use terraphim_github_runner::{ParsedWorkflow, parse_workflow_payload};
 
 /// Decode `task.workflow_payload` (base64 SingleWorkflow YAML, maybe gzip) into a
@@ -57,6 +58,30 @@ pub fn repository(task: &Task) -> Option<String> {
 /// top level; `head_sha`/`headSha` are tolerated as alternates.
 pub fn head_sha(task: &Task) -> Option<String> {
     context_str(task, &["sha", "head_sha", "headSha"])
+}
+
+/// Build the standard Actions context environment inherited by every step.
+///
+/// The SHA aliases are emitted together whenever the task provides its head
+/// commit. Other values are included only when present in the payload.
+pub fn step_environment(task: &Task) -> BTreeMap<String, String> {
+    let mut environment = BTreeMap::new();
+    if let Some(sha) = head_sha(task) {
+        environment.insert("GITHUB_SHA".to_string(), sha.clone());
+        environment.insert("GITEA_SHA".to_string(), sha);
+    }
+    for (name, keys) in [
+        ("GITHUB_REF", &["ref", "git_ref"][..]),
+        ("GITHUB_EVENT_NAME", &["event_name", "event"][..]),
+    ] {
+        if let Some(value) = context_str(task, keys) {
+            environment.insert(name.to_string(), value);
+        }
+    }
+    if let Some(repository) = repository(task) {
+        environment.insert("GITHUB_REPOSITORY".to_string(), repository);
+    }
+    environment
 }
 
 /// Extract the per-job repository token used to authenticate the checkout.
