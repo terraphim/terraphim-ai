@@ -215,7 +215,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.99.0"
           components: rustfmt
 
       - name: Rustfmt Check
@@ -263,7 +263,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.99.0"
           components: clippy
 
       - name: sccache start and zero stats
@@ -340,7 +340,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.99.0"
 
       - name: sccache start and zero stats
         run: |
@@ -413,7 +413,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.99.0"
 
       - name: sccache start and zero stats
         run: |
@@ -540,6 +540,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: "1.99.0"
           components: rustfmt, clippy
 
       - name: sccache start and zero stats
@@ -632,6 +633,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: "1.99.0"
           components: rustfmt, clippy
 
       - name: sccache start and zero stats
@@ -716,7 +718,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.99.0"
 
       - name: sccache start and zero stats
         run: |
@@ -796,6 +798,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: "1.99.0"
           targets: wasm32-unknown-unknown
 
       - name: sccache start and zero stats
@@ -849,6 +852,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.0"
 
       - name: Install cargo-audit
         run: |
@@ -900,6 +905,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.0"
 
       - name: Run atty reintroduction guard
         run: ./scripts/check-no-atty.sh

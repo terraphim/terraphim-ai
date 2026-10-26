@@ -34,6 +34,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-action@stable
         with:
+          toolchain: "1.99.0"
           components: rustfmt, clippy
 
       - name: Build adf binary

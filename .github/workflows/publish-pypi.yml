@@ -55,6 +55,8 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.0"
 
       - name: Validate package metadata
         working-directory: crates/terraphim_automata_py
@@ -102,7 +104,7 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
+          toolchain: "1.99.0"
           targets: ${{ matrix.target }}
 
       - name: Install uv
@@ -164,6 +166,8 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.0"
 
       - name: Build source distribution
         uses: PyO3/maturin-action@v1
@@ -247,6 +251,8 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.99.0"
 
       - name: Install 1Password CLI
         uses: 1password/install-cli-action@v2

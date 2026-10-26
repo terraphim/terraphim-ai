@@ -130,6 +130,7 @@ jobs:
         if: steps.download.outcome == 'failure'
         uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: "1.99.0"
           components: rustfmt, clippy
 
       - name: Cache Cargo (self-hosted)

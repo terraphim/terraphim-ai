@@ -32,7 +32,7 @@ jobs:
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@stable
       with:
-        toolchain: stable
+        toolchain: "1.99.0"
         components: rustfmt, clippy
 
     - name: Cache cargo dependencies
@@ -129,7 +129,7 @@ jobs:
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@stable
       with:
-        toolchain: stable
+        toolchain: "1.99.0"
 
     - name: Install system dependencies
       run: |
@@ -241,7 +241,7 @@ jobs:
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@stable
       with:
-        toolchain: stable
+        toolchain: "1.99.0"
 
     - name: Cache cargo dependencies
       uses: actions/cache@v4
@@ -316,7 +316,7 @@ jobs:
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@stable
       with:
-        toolchain: stable
+        toolchain: "1.99.0"
 
     - name: Cache cargo dependencies
       uses: actions/cache@v4
@@ -406,7 +406,7 @@ jobs:
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@stable
       with:
-        toolchain: stable
+        toolchain: "1.99.0"
 
     - name: Cache cargo dependencies
       uses: actions/cache@v4
@@ -496,7 +496,7 @@ jobs:
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@stable
       with:
-        toolchain: stable
+        toolchain: "1.99.0"
 
     - name: Cache cargo dependencies
       uses: actions/cache@v4
