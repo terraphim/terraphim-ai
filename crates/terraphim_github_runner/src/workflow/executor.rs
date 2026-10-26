@@ -8,6 +8,7 @@ use crate::session::{Session, SessionManager, SessionState};
 use crate::workflow::parser::{ParsedWorkflow, WorkflowStep};
 use async_trait::async_trait;
 use chrono::Utc;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -23,6 +24,18 @@ pub trait CommandExecutor: Send + Sync {
         timeout: Duration,
         working_dir: &str,
     ) -> Result<CommandResult>;
+
+    /// Execute a command with workflow-provided environment values.
+    async fn execute_with_environment(
+        &self,
+        session: &Session,
+        command: &str,
+        timeout: Duration,
+        working_dir: &str,
+        _environment: &std::collections::HashMap<String, String>,
+    ) -> Result<CommandResult> {
+        self.execute(session, command, timeout, working_dir).await
+    }
 
     /// Create a snapshot of the current VM state
     async fn create_snapshot(&self, session: &Session, name: &str) -> Result<SnapshotId>;
@@ -147,6 +160,7 @@ impl CommandExecutor for MockCommandExecutor {
 /// reach these separate groups after an ungraceful runner termination.
 pub struct HostCommandExecutor {
     base_dir: std::path::PathBuf,
+    environment: BTreeMap<String, String>,
 }
 
 /// Kills an entire host-command process group if its execution future is
@@ -189,7 +203,20 @@ impl HostCommandExecutor {
     pub fn new(base_dir: impl Into<std::path::PathBuf>) -> Self {
         Self {
             base_dir: base_dir.into(),
+            environment: BTreeMap::new(),
         }
+    }
+
+    /// Add environment defaults to every command spawned by this executor.
+    ///
+    /// Environment supplied for a workflow step is applied afterwards and
+    /// therefore takes precedence over these task-context defaults.
+    pub fn with_environment(
+        mut self,
+        environment: impl IntoIterator<Item = (String, String)>,
+    ) -> Self {
+        self.environment.extend(environment);
+        self
     }
 
     /// Resolve a step `working_dir` against the checkout root.
@@ -213,10 +240,28 @@ impl HostCommandExecutor {
 impl CommandExecutor for HostCommandExecutor {
     async fn execute(
         &self,
+        session: &Session,
+        command: &str,
+        timeout: Duration,
+        working_dir: &str,
+    ) -> Result<CommandResult> {
+        self.execute_with_environment(
+            session,
+            command,
+            timeout,
+            working_dir,
+            &std::collections::HashMap::new(),
+        )
+        .await
+    }
+
+    async fn execute_with_environment(
+        &self,
         _session: &Session,
         command: &str,
         timeout: Duration,
         working_dir: &str,
+        environment: &std::collections::HashMap<String, String>,
     ) -> Result<CommandResult> {
         let start = std::time::Instant::now();
         let cwd = self.resolve_dir(working_dir);
@@ -225,6 +270,8 @@ impl CommandExecutor for HostCommandExecutor {
             .arg("-c")
             .arg(command)
             .current_dir(&cwd)
+            .envs(&self.environment)
+            .envs(environment)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
@@ -391,11 +438,12 @@ impl WorkflowExecutor {
             log::debug!("Running setup command: {}", setup_cmd);
             let result = self
                 .command_executor
-                .execute(
+                .execute_with_environment(
                     session,
                     setup_cmd,
                     self.config.default_timeout,
                     "/workspace",
+                    &workflow.environment,
                 )
                 .await;
 
@@ -432,8 +480,14 @@ impl WorkflowExecutor {
                 step.name
             );
 
-            let step_result =
-                self.execute_step(session, step, index, &mut last_snapshot, &mut snapshots);
+            let step_result = self.execute_step(
+                session,
+                step,
+                index,
+                &workflow.environment,
+                &mut last_snapshot,
+                &mut snapshots,
+            );
             let step_result = step_result.await;
 
             match step_result {
@@ -501,11 +555,12 @@ impl WorkflowExecutor {
             log::debug!("Running cleanup command: {}", cleanup_cmd);
             let _ = self
                 .command_executor
-                .execute(
+                .execute_with_environment(
                     session,
                     cleanup_cmd,
                     self.config.default_timeout,
                     "/workspace",
+                    &workflow.environment,
                 )
                 .await;
         }
@@ -544,16 +599,26 @@ impl WorkflowExecutor {
         session: &Session,
         step: &WorkflowStep,
         index: usize,
+        workflow_environment: &std::collections::HashMap<String, String>,
         last_snapshot: &mut Option<SnapshotId>,
         snapshots: &mut Vec<SnapshotId>,
     ) -> Result<ExecutionStep> {
         let timeout = Duration::from_secs(step.timeout_seconds);
         let start_time = std::time::Instant::now();
 
-        // Execute the command
+        // Step values override workflow and job values, which the parser has
+        // already combined in declaration order.
+        let mut environment = workflow_environment.clone();
+        environment.extend(step.environment.clone());
         let result = self
             .command_executor
-            .execute(session, &step.command, timeout, &step.working_dir)
+            .execute_with_environment(
+                session,
+                &step.command,
+                timeout,
+                &step.working_dir,
+                &environment,
+            )
             .await?;
 
         let duration = start_time.elapsed();
@@ -692,6 +757,7 @@ mod tests {
                     working_dir: "/workspace".to_string(),
                     continue_on_error: false,
                     timeout_seconds: 300,
+                    environment: Default::default(),
                     source_index: 0,
                 },
                 WorkflowStep {
@@ -700,6 +766,7 @@ mod tests {
                     working_dir: "/workspace".to_string(),
                     continue_on_error: false,
                     timeout_seconds: 300,
+                    environment: Default::default(),
                     source_index: 0,
                 },
             ],
@@ -790,6 +857,7 @@ mod tests {
                     working_dir: "/workspace".to_string(),
                     continue_on_error: true,
                     timeout_seconds: 300,
+                    environment: Default::default(),
                     source_index: 0,
                 },
                 WorkflowStep {
@@ -798,6 +866,7 @@ mod tests {
                     working_dir: "/workspace".to_string(),
                     continue_on_error: true, // Continue even if this fails
                     timeout_seconds: 300,
+                    environment: Default::default(),
                     source_index: 0,
                 },
                 WorkflowStep {
@@ -806,6 +875,7 @@ mod tests {
                     working_dir: "/workspace".to_string(),
                     continue_on_error: false,
                     timeout_seconds: 300,
+                    environment: Default::default(),
                     source_index: 0,
                 },
             ],
@@ -852,6 +922,7 @@ mod tests {
                 working_dir: "/workspace".to_string(),
                 continue_on_error: false,
                 timeout_seconds: 300,
+                environment: Default::default(),
                 source_index: 0,
             }],
             cleanup_commands: vec![],

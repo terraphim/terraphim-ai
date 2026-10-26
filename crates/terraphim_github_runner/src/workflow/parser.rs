@@ -122,6 +122,9 @@ pub struct WorkflowStep {
     /// Timeout in seconds
     #[serde(default = "default_timeout")]
     pub timeout_seconds: u64,
+    /// Environment variables declared on this step.
+    #[serde(default)]
+    pub environment: std::collections::HashMap<String, String>,
     /// Ordinal of this step in the *original* YAML `steps:` array.
     ///
     /// Gitea numbers its log rows by the source ordinal, but the parser drops
@@ -172,7 +175,62 @@ pub fn parse_workflow_payload(payload: &[u8]) -> Result<ParsedWorkflow> {
     parse_single_workflow_yaml(&yaml)
 }
 
-/// Deterministic line-based parser for a single-job SingleWorkflow YAML.
+fn yaml_environment(
+    value: Option<&serde_yaml::Value>,
+) -> std::collections::HashMap<String, String> {
+    let Some(serde_yaml::Value::Mapping(entries)) = value else {
+        return std::collections::HashMap::new();
+    };
+
+    entries
+        .iter()
+        .filter_map(|(key, value)| {
+            let key = key.as_str()?;
+            let value = match value {
+                serde_yaml::Value::String(value) => value.clone(),
+                serde_yaml::Value::Bool(value) => value.to_string(),
+                serde_yaml::Value::Number(value) => value.to_string(),
+                serde_yaml::Value::Null => String::new(),
+                _ => return None,
+            };
+            Some((key.to_string(), value))
+        })
+        .collect()
+}
+
+fn apply_yaml_environments(
+    yaml: &str,
+    workflow: &mut ParsedWorkflow,
+    steps: &mut [WorkflowStep],
+) -> Result<()> {
+    let document: serde_yaml::Value = serde_yaml::from_str(yaml).map_err(|error| {
+        GitHubRunnerError::WorkflowParsing(format!("workflow payload is not valid YAML: {error}"))
+    })?;
+
+    workflow.environment = yaml_environment(document.get("env"));
+    let Some(job) = document
+        .get("jobs")
+        .and_then(serde_yaml::Value::as_mapping)
+        .and_then(|jobs| jobs.values().next())
+    else {
+        return Ok(());
+    };
+    workflow
+        .environment
+        .extend(yaml_environment(job.get("env")));
+
+    let Some(source_steps) = job.get("steps").and_then(serde_yaml::Value::as_sequence) else {
+        return Ok(());
+    };
+    for step in steps {
+        if let Some(source_step) = source_steps.get(step.source_index) {
+            step.environment = yaml_environment(source_step.get("env"));
+        }
+    }
+    Ok(())
+}
+
+/// Deterministic parser for a single-job SingleWorkflow YAML.
 ///
 /// Extracts each step's `run:` command (and optional `name:`) from
 /// `jobs.<job>.steps[]`. Handles inline `run:` and block scalars (`run: |`,
@@ -210,6 +268,7 @@ pub fn parse_single_workflow_yaml(yaml: &str) -> Result<ParsedWorkflow> {
                     working_dir: default_working_dir(),
                     continue_on_error: false,
                     timeout_seconds: default_timeout(),
+                    environment: std::collections::HashMap::new(),
                     source_index,
                 });
             }
@@ -313,6 +372,7 @@ pub fn parse_single_workflow_yaml(yaml: &str) -> Result<ParsedWorkflow> {
             "no run: steps found in workflow payload".to_string(),
         ));
     }
+    apply_yaml_environments(yaml, &mut wf, &mut steps)?;
     wf.steps = steps;
     wf.total_source_steps = total_source_steps;
     Ok(wf)
@@ -334,6 +394,39 @@ mod payload_tests {
             wf.steps[1].command,
             "cargo build --workspace\ncargo test --workspace"
         );
+    }
+
+    #[test]
+    fn parses_environment_precedence_and_scalar_values() {
+        let yaml = r#"name: CI
+env:
+  SHARED: workflow
+  BOOL_VALUE: true
+  NUMBER_VALUE: 42
+  EMPTY_VALUE:
+jobs:
+  build:
+    env:
+      SHARED: job
+      JOB_ONLY: present
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        env:
+          SHARED: step
+          STEP_ONLY: present
+        run: echo test
+"#;
+        let wf = parse_single_workflow_yaml(yaml).unwrap();
+
+        assert_eq!(wf.environment["SHARED"], "job");
+        assert_eq!(wf.environment["JOB_ONLY"], "present");
+        assert_eq!(wf.environment["BOOL_VALUE"], "true");
+        assert_eq!(wf.environment["NUMBER_VALUE"], "42");
+        assert_eq!(wf.environment["EMPTY_VALUE"], "");
+        assert_eq!(wf.steps[0].source_index, 1);
+        assert_eq!(wf.steps[0].environment["SHARED"], "step");
+        assert_eq!(wf.steps[0].environment["STEP_ONLY"], "present");
     }
 
     #[test]
@@ -578,6 +671,7 @@ impl WorkflowParser {
                     working_dir: "/workspace".to_string(),
                     continue_on_error: false,
                     timeout_seconds: 60,
+                    environment: Default::default(),
                     source_index: 0,
                 },
                 WorkflowStep {
@@ -586,6 +680,7 @@ impl WorkflowParser {
                     working_dir: "/workspace".to_string(),
                     continue_on_error: false,
                     timeout_seconds: 120,
+                    environment: Default::default(),
                     source_index: 1,
                 },
                 WorkflowStep {
@@ -594,6 +689,7 @@ impl WorkflowParser {
                     working_dir: "/workspace".to_string(),
                     continue_on_error: false,
                     timeout_seconds: 300,
+                    environment: Default::default(),
                     source_index: 2,
                 },
                 WorkflowStep {
@@ -602,6 +698,7 @@ impl WorkflowParser {
                     working_dir: "/workspace".to_string(),
                     continue_on_error: false,
                     timeout_seconds: 600,
+                    environment: Default::default(),
                     source_index: 3,
                 },
                 WorkflowStep {
@@ -610,6 +707,7 @@ impl WorkflowParser {
                     working_dir: "/workspace".to_string(),
                     continue_on_error: false,
                     timeout_seconds: 600,
+                    environment: Default::default(),
                     source_index: 4,
                 },
             ],
@@ -649,6 +747,7 @@ impl WorkflowParser {
                     working_dir: "/workspace".to_string(),
                     continue_on_error: false,
                     timeout_seconds: 60,
+                    environment: Default::default(),
                     source_index: 0,
                 },
                 WorkflowStep {
@@ -657,6 +756,7 @@ impl WorkflowParser {
                     working_dir: "/workspace".to_string(),
                     continue_on_error: false,
                     timeout_seconds: 30,
+                    environment: Default::default(),
                     source_index: 1,
                 },
             ],
