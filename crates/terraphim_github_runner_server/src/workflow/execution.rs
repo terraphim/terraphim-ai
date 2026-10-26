@@ -261,6 +261,7 @@ pub fn parse_workflow_yaml_simple(workflow_path: &Path) -> Result<ParsedWorkflow
                         working_dir: "/workspace".to_string(),
                         continue_on_error: false,
                         timeout_seconds: 300,
+                    environment: Default::default(),
                         // This rewriter has already dropped the `uses:` steps it
                         // cannot run, so ordinals are positional from zero and do
                         // not track the server's YAML row indices (Refs #101).

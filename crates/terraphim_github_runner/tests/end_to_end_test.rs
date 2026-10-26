@@ -48,6 +48,7 @@ fn create_test_workflow() -> ParsedWorkflow {
                 working_dir: "/workspace".to_string(),
                 continue_on_error: false,
                 timeout_seconds: 60,
+                environment: Default::default(),
                 source_index: 0,
             },
             WorkflowStep {
@@ -56,6 +57,7 @@ fn create_test_workflow() -> ParsedWorkflow {
                 working_dir: "/workspace".to_string(),
                 continue_on_error: false,
                 timeout_seconds: 60,
+                environment: Default::default(),
                 source_index: 0,
             },
         ],
@@ -230,6 +232,7 @@ async fn end_to_end_real_firecracker_vm() {
                 working_dir: "/workspace".to_string(),
                 continue_on_error: false,
                 timeout_seconds: 5,
+                environment: Default::default(),
                 source_index: 0,
             },
             WorkflowStep {
@@ -238,6 +241,7 @@ async fn end_to_end_real_firecracker_vm() {
                 working_dir: "/".to_string(),
                 continue_on_error: false,
                 timeout_seconds: 5,
+                environment: Default::default(),
                 source_index: 0,
             },
             WorkflowStep {
@@ -246,6 +250,7 @@ async fn end_to_end_real_firecracker_vm() {
                 working_dir: "/".to_string(),
                 continue_on_error: false,
                 timeout_seconds: 5,
+                environment: Default::default(),
                 source_index: 0,
             },
         ],
