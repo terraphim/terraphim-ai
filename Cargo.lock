@@ -2546,7 +2546,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "terraphim_types 1.22.3",
+ "terraphim_types",
  "tokio",
  "tracing",
  "url",
@@ -2675,7 +2675,7 @@ version = "1.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae7488495f75998a1e9092623b1c5e2dfb7784132e336fbf370647ed2ec1f3d7"
 dependencies = [
- "terraphim_types 1.22.3",
+ "terraphim_types",
 ]
 
 [[package]]
@@ -2684,7 +2684,7 @@ version = "1.20.3"
 source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
 checksum = "ae07088aaefd89fc2cbd6163cbcaf3346590dead245cb71e2c7f2cd6b80c89e7"
 dependencies = [
- "terraphim_types 1.22.2",
+ "terraphim_types",
 ]
 
 [[package]]
@@ -2983,7 +2983,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -3569,7 +3569,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim-linear-auth",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "wiremock",
@@ -7031,7 +7031,7 @@ checksum = "1c3e63a7253f8b4473696c2625193b3e92c609642f062acce7ac92e9b0ea1581"
 dependencies = [
  "markdown",
  "serde",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "ulid",
 ]
@@ -7084,7 +7084,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_persistence",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7104,7 +7104,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_persistence",
- "terraphim_types 1.22.3",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7124,7 +7124,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_agent_supervisor 1.19.2 (registry+https://github.com/rust-lang/crates.io-index)",
- "terraphim_types 1.22.3",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tokio-util",
@@ -7145,7 +7145,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_agent_supervisor 1.19.2 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tokio-util",
@@ -7170,7 +7170,7 @@ dependencies = [
  "terraphim_agent_supervisor 1.19.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "terraphim_automata 1.21.0",
  "terraphim_rolegraph 1.20.4",
- "terraphim_types 1.22.3",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7194,7 +7194,7 @@ dependencies = [
  "terraphim_agent_supervisor 1.19.2 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
  "terraphim_automata 1.21.0",
  "terraphim_rolegraph 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7214,7 +7214,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_persistence",
- "terraphim_types 1.22.3",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7234,7 +7234,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_persistence",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7258,7 +7258,7 @@ dependencies = [
  "terraphim_rolegraph 1.20.2",
  "terraphim_service",
  "terraphim_settings 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "tokio",
 ]
 
@@ -7271,7 +7271,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_automata 2.1.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 2.0.20",
 ]
 
@@ -7283,7 +7283,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_automata 2.1.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 2.0.20",
  "unicode-segmentation",
 ]
@@ -7308,7 +7308,7 @@ dependencies = [
  "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "strsim",
  "terraphim-markdown-parser",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "walkdir",
@@ -7333,7 +7333,7 @@ dependencies = [
  "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "strsim",
  "terraphim-markdown-parser",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
 ]
 
@@ -7388,7 +7388,7 @@ dependencies = [
  "terraphim_persistence",
  "terraphim_rolegraph 1.20.2",
  "terraphim_settings 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "toml 0.8.23",
@@ -7422,7 +7422,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "terraphim_types 1.22.2",
+ "terraphim_types",
 ]
 
 [[package]]
@@ -7447,7 +7447,7 @@ dependencies = [
  "notify-debouncer-full",
  "parking_lot 0.12.5",
  "terraphim_automata 1.21.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "tracing",
 ]
 
@@ -7495,7 +7495,7 @@ dependencies = [
  "terraphim_multi_agent 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "terraphim_rolegraph 1.20.4",
  "terraphim_service",
- "terraphim_types 1.22.3",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7513,7 +7513,7 @@ dependencies = [
  "serde_json",
  "terraphim_alternatives 0.1.0 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
  "terraphim_automata 2.1.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 2.0.20",
 ]
 
@@ -7554,7 +7554,7 @@ dependencies = [
  "tempfile",
  "terraphim_alternatives 0.1.0 (git+https://git.terraphim.cloud/terraphim/terraphim-editor.git?rev=05d0aa50151c131db4a3b30b56aba67c00add5fc)",
  "terraphim_lsp_core",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "tokio",
  "tower 0.5.3",
  "tower-lsp",
@@ -7570,7 +7570,7 @@ dependencies = [
  "terraphim_alternatives 0.1.0 (git+https://git.terraphim.cloud/terraphim/terraphim-editor.git?rev=05d0aa50151c131db4a3b30b56aba67c00add5fc)",
  "terraphim_automata 2.1.0",
  "terraphim_lab",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
 ]
 
@@ -7582,7 +7582,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "terraphim_automata 1.21.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
 ]
 
 [[package]]
@@ -7596,7 +7596,7 @@ dependencies = [
  "terraphim_automata 1.21.0",
  "terraphim_persistence",
  "terraphim_sooth",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "wasm-bindgen-test",
@@ -7661,7 +7661,7 @@ dependencies = [
  "terraphim_file_search",
  "terraphim_persistence",
  "terraphim_rolegraph 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "url",
@@ -7693,7 +7693,7 @@ dependencies = [
  "terraphim_persistence",
  "terraphim_rolegraph 1.20.4",
  "terraphim_service",
- "terraphim_types 1.22.3",
+ "terraphim_types",
  "terraphim_usage 1.20.3 (registry+https://github.com/rust-lang/crates.io-index)",
  "thiserror 1.0.69",
  "tokio",
@@ -7726,7 +7726,7 @@ dependencies = [
  "terraphim_persistence",
  "terraphim_rolegraph 1.20.2",
  "terraphim_service",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "terraphim_usage 1.20.3 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
  "thiserror 1.0.69",
  "tokio",
@@ -7765,7 +7765,7 @@ dependencies = [
  "terraphim_router",
  "terraphim_spawner",
  "terraphim_tracker",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "toml 0.8.23",
@@ -7792,7 +7792,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_settings 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
@@ -7842,7 +7842,7 @@ dependencies = [
  "terraphim_mcp_search",
  "terraphim_rolegraph 1.20.2",
  "terraphim_service",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "test-log",
  "thiserror 1.0.69",
  "tokio",
@@ -7867,7 +7867,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_automata 1.21.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "ulid",
@@ -7890,7 +7890,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_automata 1.21.0",
- "terraphim_types 1.22.3",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "ulid",
@@ -7909,7 +7909,7 @@ dependencies = [
  "dirs 5.0.1",
  "serde",
  "serde_yaml",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
@@ -7948,7 +7948,7 @@ dependencies = [
  "terraphim_rolegraph 1.20.2",
  "terraphim_service",
  "terraphim_settings 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "terraphim_update",
  "tokio",
  "toml 0.8.23",
@@ -7984,7 +7984,7 @@ dependencies = [
  "terraphim_persistence",
  "terraphim_rolegraph 1.20.2",
  "terraphim_router",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -8039,7 +8039,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9 (sparse+https://git.terraphim.cloud/api/packages/terraphim-mirror/cargo/)",
- "terraphim_types 1.22.3",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
@@ -8068,27 +8068,6 @@ name = "terraphim_types"
 version = "1.22.2"
 source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
 checksum = "96ff42e183731d28373e70a0f70a0b4bfb3ff4388ecffe02018e4a9b18db08c7"
-dependencies = [
- "ahash 0.8.12",
- "anyhow",
- "chrono",
- "getrandom 0.3.4",
- "log",
- "schemars 0.8.22",
- "serde",
- "serde_json",
- "strsim",
- "thiserror 1.0.69",
- "toml 0.8.23",
- "ulid",
- "uuid",
-]
-
-[[package]]
-name = "terraphim_types"
-version = "1.22.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7129126b62a2250f76a4a135881beaf87390b652b28db6d4a6c01ecc5bc750c"
 dependencies = [
  "ahash 0.8.12",
  "anyhow",
@@ -8150,7 +8129,7 @@ dependencies = [
  "terraphim_ccusage 1.20.3 (registry+https://github.com/rust-lang/crates.io-index)",
  "terraphim_persistence",
  "terraphim_settings 1.20.4",
- "terraphim_types 1.22.3",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "toml 0.8.23",
@@ -8175,7 +8154,7 @@ dependencies = [
  "terraphim_ccusage 1.20.3 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
  "terraphim_persistence",
  "terraphim_settings 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "toml 0.8.23",
@@ -8220,7 +8199,7 @@ dependencies = [
  "term_size",
  "terraphim_config",
  "terraphim_server",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tokio-test",
@@ -8244,7 +8223,7 @@ dependencies = [
  "tempfile",
  "terraphim_automata 1.21.0",
  "terraphim_orchestrator",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "tokio",
 ]
 
