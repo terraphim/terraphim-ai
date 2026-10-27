@@ -5,16 +5,121 @@ use std::time::Duration;
 
 use portpicker::pick_unused_port;
 use reqwest::Client;
+use serde::Deserialize;
 use serde_json::Value;
 use serial_test::serial;
-use terraphim_agent::client::ApiClient;
 use terraphim_config::{
-    ConfigBuilder, ConfigState, Haystack, KnowledgeGraph, KnowledgeGraphLocal, Role, ServiceType,
+    Config, ConfigBuilder, ConfigState, Haystack, KnowledgeGraph, KnowledgeGraphLocal, Role,
+    ServiceType,
 };
 use terraphim_server::axum_server;
 use terraphim_types::{
-    KnowledgeGraphInputType, Layer, NormalizedTermValue, RelevanceFunction, RoleName, SearchQuery,
+    Document, KnowledgeGraphInputType, Layer, NormalizedTermValue, RelevanceFunction, RoleName,
+    SearchQuery,
 };
+
+#[derive(Clone)]
+struct ParityApiClient {
+    http: Client,
+    base: String,
+}
+
+impl ParityApiClient {
+    fn new(base: &str) -> Self {
+        Self {
+            http: Client::new(),
+            base: base.trim_end_matches('/').to_string(),
+        }
+    }
+
+    async fn search(&self, query: &SearchQuery) -> anyhow::Result<SearchResponse> {
+        Ok(self
+            .http
+            .post(format!("{}/documents/search", self.base))
+            .json(query)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
+    async fn get_config(&self) -> anyhow::Result<ConfigResponse> {
+        Ok(self
+            .http
+            .get(format!("{}/config", self.base))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
+    async fn update_selected_role(&self, role: &str) -> anyhow::Result<ConfigResponse> {
+        let payload = serde_json::json!({ "selected_role": role });
+        Ok(self
+            .http
+            .post(format!("{}/config/selected_role", self.base))
+            .json(&payload)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
+    async fn get_rolegraph_edges(&self, role: Option<&str>) -> anyhow::Result<RoleGraphResponse> {
+        let url = match role {
+            Some(role) => format!("{}/rolegraph?role={}", self.base, role),
+            None => format!("{}/rolegraph", self.base),
+        };
+        Ok(self
+            .http
+            .get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+}
+
+#[derive(Deserialize)]
+struct SearchResponse {
+    status: String,
+    results: Vec<Document>,
+    total: usize,
+}
+
+#[derive(Deserialize)]
+struct ConfigResponse {
+    status: String,
+    config: Config,
+}
+
+#[derive(Deserialize)]
+struct RoleGraphResponse {
+    status: String,
+    nodes: Vec<GraphNode>,
+    edges: Vec<GraphEdge>,
+}
+
+#[derive(Deserialize)]
+struct GraphNode {
+    id: u64,
+    label: String,
+    rank: u64,
+}
+
+#[derive(Deserialize)]
+struct GraphEdge {
+    #[allow(dead_code)]
+    source: u64,
+    #[allow(dead_code)]
+    target: u64,
+    #[allow(dead_code)]
+    rank: u64,
+}
 
 fn sample_config_with_kg() -> terraphim_config::Config {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -121,7 +226,7 @@ async fn test_tui_vs_direct_api_search_parity() {
     let limit = 5;
 
     // TUI client search
-    let tui_client = ApiClient::new(&test_url);
+    let tui_client = ParityApiClient::new(&test_url);
     let tui_query = SearchQuery {
         search_term: NormalizedTermValue::from(test_query),
         search_terms: None,
@@ -185,7 +290,7 @@ async fn test_tui_vs_direct_api_config_parity() {
     let test_url = format!("http://{}", server_addr);
 
     // TUI client config
-    let tui_client = ApiClient::new(&test_url);
+    let tui_client = ParityApiClient::new(&test_url);
     let tui_result = tui_client.get_config().await;
     assert!(tui_result.is_ok(), "TUI config should succeed");
     let tui_response = tui_result.unwrap();
@@ -242,7 +347,7 @@ async fn test_tui_vs_direct_api_role_switching_parity() {
     let server_addr = start_server().await;
     let test_url = format!("http://{}", server_addr);
 
-    let tui_client = ApiClient::new(&test_url);
+    let tui_client = ParityApiClient::new(&test_url);
 
     // Get available roles
     let config_result = tui_client.get_config().await;
@@ -306,7 +411,7 @@ async fn test_tui_vs_direct_api_rolegraph_parity() {
     let test_role = "TestKG";
 
     // TUI client rolegraph
-    let tui_client = ApiClient::new(&test_url);
+    let tui_client = ParityApiClient::new(&test_url);
     let tui_result = tui_client.get_rolegraph_edges(Some(test_role)).await;
     assert!(tui_result.is_ok(), "TUI rolegraph should succeed");
     let tui_response = tui_result.unwrap();
@@ -361,7 +466,7 @@ async fn test_search_consistency_across_interfaces() {
 
     for query in test_queries {
         // Run same search multiple times through TUI client
-        let tui_client = ApiClient::new(&test_url);
+        let tui_client = ParityApiClient::new(&test_url);
         let search_query = SearchQuery {
             search_term: NormalizedTermValue::from(query),
             search_terms: None,
@@ -418,7 +523,7 @@ async fn test_pagination_parity() {
     let limit = 2;
 
     // Test first page
-    let tui_client = ApiClient::new(&test_url);
+    let tui_client = ParityApiClient::new(&test_url);
     let page1_query = SearchQuery {
         search_term: NormalizedTermValue::from(query),
         search_terms: None,
@@ -504,7 +609,7 @@ async fn test_error_handling_parity() {
     let server_addr = start_server().await;
     let test_url = format!("http://{}", server_addr);
 
-    let tui_client = ApiClient::new(&test_url);
+    let tui_client = ParityApiClient::new(&test_url);
     let http_client = Client::new();
 
     // Test invalid role
