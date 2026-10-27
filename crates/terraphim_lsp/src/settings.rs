@@ -13,6 +13,7 @@
 //!   "inlayHints": false,
 //!   "ghostDiagnostics": true,
 //!   "unknownTerms": false,
+//!   "edmScan": false,
 //!   "lab": { "actions": [], "trigger": "save" }
 //! }
 //! ```
@@ -23,6 +24,7 @@
 //! | `inlayHints` | `false` | `[i/n]` after each KG term with alternatives |
 //! | `ghostDiagnostics` | `true` | ghosted text published as faded (`Unnecessary`) hints |
 //! | `unknownTerms` | `false` | a Warning on every occurrence of a word that matches no thesaurus term |
+//! | `edmScan` | `false` | scan Rust source for Explicit Deferral Markers and publish `terraphim-edm` diagnostics |
 //! | `reanchorOnSave` | `true` | on save, re-find the spans and ghosts of the annotation block in the body and refresh their stored context; one `workspace/applyEdit` rewrites the block when anything moved |
 //! | `lab.actions` | `[]` (off) | Lab actions run automatically (names as in `terraphim.lab.mark`) |
 //! | `lab.trigger` | `"save"` | when Lab marks and the trim preview are recomputed: `save` (on open and save) or `command` (only on `terraphim.lab.mark` / `terraphim.trim.preview`) |
@@ -55,6 +57,10 @@ pub struct ServerSettings {
     /// any thesaurus match. Off by default: against a real thesaurus almost
     /// every ordinary word is unknown, which buries the useful diagnostics.
     pub unknown_terms: bool,
+    /// Publish a diagnostic for every Explicit Deferral Marker found by the
+    /// negative-contribution scanner. Off by default because this provider is
+    /// intended for Rust source rather than the server's usual KG Markdown.
+    pub edm_scan: bool,
     /// Re-anchor the annotation block on save (R-9.2): spans and ghosts are
     /// found again after the body was edited outside the editor, and their
     /// stored context is refreshed. On by default; the edit only touches the
@@ -71,6 +77,7 @@ impl Default for ServerSettings {
             inlay_hints: false,
             ghost_diagnostics: true,
             unknown_terms: false,
+            edm_scan: false,
             reanchor_on_save: true,
             lab: LabSettings::default(),
         }
@@ -154,6 +161,7 @@ mod tests {
         assert!(!defaults.inlay_hints);
         assert!(defaults.ghost_diagnostics);
         assert!(!defaults.unknown_terms);
+        assert!(!defaults.edm_scan);
     }
 
     #[test]
@@ -177,6 +185,13 @@ mod tests {
     fn unknown_terms_opt_in() {
         let value = json!({"terraphim": {"unknownTerms": true}});
         assert!(ServerSettings::from_value(Some(&value)).unknown_terms);
+    }
+
+    #[test]
+    fn edm_scan_is_opt_in_and_accepts_nested_settings() {
+        let value = json!({"terraphim": {"edmScan": true}});
+        assert!(ServerSettings::from_value(Some(&value)).edm_scan);
+        assert!(!ServerSettings::from_value(Some(&json!({}))).edm_scan);
     }
 
     #[test]

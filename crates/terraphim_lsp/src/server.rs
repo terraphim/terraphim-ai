@@ -25,6 +25,7 @@ use terraphim_lsp_core::{
     stash_range, stored_anchor_ranges, stored_span_at, trim_cuts, trim_done, trim_plan_for,
     trim_view,
 };
+use terraphim_negative_contribution::NegativeContributionScanner;
 use terraphim_types::Thesaurus;
 
 use crate::commands::{
@@ -33,7 +34,9 @@ use crate::commands::{
 };
 use crate::completion::{build_completions, word_at_position};
 use crate::convert;
-use crate::diagnostics::{core_diagnostics, ghost_diagnostics, unknown_term_diagnostics};
+use crate::diagnostics::{
+    core_diagnostics, ghost_diagnostics, review_finding_diagnostic, unknown_term_diagnostics,
+};
 use crate::handshake::{self, InitializeHint};
 use crate::kg_analysis::analyse_kg_document;
 use crate::settings::{LabSettings, LabTrigger, ServerSettings};
@@ -51,7 +54,8 @@ use crate::thesaurus::{
 ///   `publishDiagnostics` for the others (never both) - a
 ///   malformed `terraphim-alternatives` annotation block, faded
 ///   (`Unnecessary`) hints over ghosted text and, when the `unknownTerms`
-///   setting is on, a warning on every unknown-word occurrence
+///   setting is on, a warning on every unknown-word occurrence, plus opt-in
+///   Explicit Deferral Marker diagnostics when `edmScan` is on
 /// - `textDocument/codeAction` - "Replace with X" for every other synonym of
 ///   the KG term at the cursor, keeping capitalisation and fixing `a`/`an`,
 ///   and "Apply fix: X" for Lab typo and punctuation marks
@@ -131,6 +135,8 @@ pub struct TerraphimLspServer {
     refresh_hint: Option<bool>,
     /// Current settings. A std lock: it is never held across an `.await`.
     settings: std::sync::RwLock<ServerSettings>,
+    /// Scanner for opt-in Explicit Deferral Marker diagnostics.
+    edm_scanner: NegativeContributionScanner,
     /// The Lab engine's configuration (embedded default lists), or `None`
     /// if they failed to load.
     lab_config: Option<Arc<LabConfig>>,
@@ -404,6 +410,7 @@ impl TerraphimLspServer {
             diagnostic_refresh: AtomicBool::new(false),
             refresh_hint: None,
             settings: std::sync::RwLock::new(ServerSettings::default()),
+            edm_scanner: NegativeContributionScanner::new(),
             lab_config: LabConfig::with_defaults()
                 .inspect_err(|error| {
                     log::error!("terraphim_lsp: Lab engine unavailable: {error}");
@@ -928,10 +935,10 @@ impl TerraphimLspServer {
     }
 
     /// Every diagnostic for a document: unknown terms (when enabled), a
-    /// malformed annotation block, ghost hints (when enabled), Lab marks and
-    /// trim candidates. Pushed and pulled diagnostics both come from here, so
-    /// they always agree.
-    fn diagnostics_for(&self, document: &OpenDocument) -> Vec<Diagnostic> {
+    /// malformed annotation block, ghost hints (when enabled), opt-in EDM
+    /// findings, Lab marks and trim candidates. Pushed and pulled diagnostics
+    /// both come from here, so they always agree.
+    fn diagnostics_for(&self, uri: &Url, document: &OpenDocument) -> Vec<Diagnostic> {
         let text = document.text.as_str();
         let settings = self.settings();
         let analysis = analyse_kg_document(text, &self.kg().engine);
@@ -943,6 +950,19 @@ impl TerraphimLspServer {
         diagnostics.extend(core_diagnostics(&analysis, text));
         if settings.ghost_diagnostics {
             diagnostics.extend(ghost_diagnostics(&analysis, text));
+        }
+        if settings.edm_scan {
+            let path = uri
+                .to_file_path()
+                .ok()
+                .and_then(|path| path.to_str().map(str::to_owned))
+                .unwrap_or_else(|| uri.path().to_string());
+            diagnostics.extend(
+                self.edm_scanner
+                    .scan_file(&path, text)
+                    .iter()
+                    .map(|finding| review_finding_diagnostic(finding, text)),
+            );
         }
         let trim = document
             .trim
@@ -966,7 +986,7 @@ impl TerraphimLspServer {
         if self.pull_diagnostics.load(Ordering::Relaxed) {
             return;
         }
-        let diagnostics = self.diagnostics_for(document);
+        let diagnostics = self.diagnostics_for(uri, document);
         self.send_push(uri.clone(), diagnostics, Some(document.version))
             .await;
     }
@@ -2410,14 +2430,10 @@ impl LanguageServer for TerraphimLspServer {
         &self,
         params: DocumentDiagnosticParams,
     ) -> Result<DocumentDiagnosticReportResult> {
-        let document = self
-            .documents
-            .read()
-            .await
-            .get(&params.text_document.uri)
-            .cloned();
+        let uri = &params.text_document.uri;
+        let document = self.documents.read().await.get(uri).cloned();
         let items = document
-            .map(|document| self.diagnostics_for(&document))
+            .map(|document| self.diagnostics_for(uri, &document))
             .unwrap_or_default();
 
         Ok(DocumentDiagnosticReportResult::Report(
