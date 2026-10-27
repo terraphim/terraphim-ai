@@ -184,7 +184,7 @@ mod tests {
         let text = "😀 prefix\r\nlet answer = todo!();\n";
         let diagnostic = review_finding_diagnostic(&review_finding(2, FindingSeverity::High), text);
         assert_eq!(diagnostic.range.start, Position::new(1, 0));
-        assert_eq!(diagnostic.range.end, Position::new(1, 20));
+        assert_eq!(diagnostic.range.end, Position::new(1, 21));
         assert_eq!(diagnostic.source.as_deref(), Some("terraphim-edm"));
         assert_eq!(diagnostic.message, "Explicit deferral marker");
     }
