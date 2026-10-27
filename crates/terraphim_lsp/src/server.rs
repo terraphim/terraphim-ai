@@ -172,7 +172,7 @@ struct OpenDocument {
     version: i32,
     /// Language identifier supplied when the document was opened. Changes do
     /// not repeat it, so it remains attached to the document incarnation.
-    language_id: String,
+    language_id: Arc<str>,
     /// Automatic reanchor reserved for this exact document version/incarnation.
     reanchoring: Option<u64>,
     /// Lab actions requested for this document through `terraphim.lab.mark`,
@@ -652,7 +652,7 @@ impl TerraphimLspServer {
         document.text = text.to_string();
         document.version = version;
         if let Some(language_id) = language_id {
-            document.language_id = language_id.to_string();
+            document.language_id = Arc::from(language_id);
         }
         document.reanchoring = None;
         document.generation += 1;
@@ -958,7 +958,9 @@ impl TerraphimLspServer {
         if settings.ghost_diagnostics {
             diagnostics.extend(ghost_diagnostics(&analysis, text));
         }
-        if settings.edm_scan && (document.language_id == "rust" || uri.path().ends_with(".rs")) {
+        if settings.edm_scan
+            && (document.language_id.as_ref() == "rust" || uri.path().ends_with(".rs"))
+        {
             let path = uri
                 .to_file_path()
                 .ok()
@@ -3126,7 +3128,7 @@ mod tests {
         let server = service.inner();
         let document = OpenDocument {
             text: "fn value() { todo!() }\n".to_string(),
-            language_id: "rust".to_string(),
+            language_id: Arc::from("rust"),
             ..OpenDocument::default()
         };
 
