@@ -80,8 +80,7 @@ pub fn ghost_diagnostics(analysis: &KgAnalysis, text: &str) -> Vec<Diagnostic> {
 /// The scanner reports one-based lines but no columns. The range therefore
 /// covers the content of that line, using the server's UTF-16-aware position
 /// model rather than the predecessor's unbounded `u32::MAX` end column.
-pub fn review_finding_diagnostic(finding: &ReviewFinding, text: &str) -> Diagnostic {
-    let index = LineIndex::new(text);
+pub fn review_finding_diagnostic(finding: &ReviewFinding, index: &LineIndex) -> Diagnostic {
     let line = finding.line.saturating_sub(1);
     let start_byte = index.byte_offset(terraphim_lsp_core::LinePosition { line, character: 0 });
     let end_byte = index.byte_offset(terraphim_lsp_core::LinePosition {
@@ -90,7 +89,7 @@ pub fn review_finding_diagnostic(finding: &ReviewFinding, text: &str) -> Diagnos
     });
 
     Diagnostic {
-        range: convert::byte_range(&index, start_byte, end_byte),
+        range: convert::byte_range(index, start_byte, end_byte),
         severity: Some(review_severity(finding.severity)),
         code: None,
         code_description: None,
@@ -182,7 +181,10 @@ mod tests {
     #[test]
     fn review_findings_use_bounded_utf16_line_ranges() {
         let text = "😀 prefix\r\nlet answer = todo!();\n";
-        let diagnostic = review_finding_diagnostic(&review_finding(2, FindingSeverity::High), text);
+        let diagnostic = review_finding_diagnostic(
+            &review_finding(2, FindingSeverity::High),
+            &LineIndex::new(text),
+        );
         assert_eq!(diagnostic.range.start, Position::new(1, 0));
         assert_eq!(diagnostic.range.end, Position::new(1, 21));
         assert_eq!(diagnostic.source.as_deref(), Some("terraphim-edm"));
@@ -199,7 +201,8 @@ mod tests {
             (FindingSeverity::Info, DiagnosticSeverity::HINT),
         ] {
             assert_eq!(
-                review_finding_diagnostic(&review_finding(0, severity), "line").severity,
+                review_finding_diagnostic(&review_finding(0, severity), &LineIndex::new("line"))
+                    .severity,
                 Some(expected)
             );
         }

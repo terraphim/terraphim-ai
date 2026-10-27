@@ -967,11 +967,12 @@ impl TerraphimLspServer {
             let scanner = self
                 .edm_scanner
                 .get_or_init(NegativeContributionScanner::new);
+            let index = LineIndex::new(text);
             diagnostics.extend(
                 scanner
                     .scan_file(&path, text)
                     .iter()
-                    .map(|finding| review_finding_diagnostic(finding, text)),
+                    .map(|finding| review_finding_diagnostic(finding, &index)),
             );
         }
         let trim = document

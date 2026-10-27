@@ -157,6 +157,34 @@ async fn edm_pull_skips_non_rust_documents() {
 }
 
 #[tokio::test]
+async fn edm_pull_converts_a_batch_of_findings_with_correct_ranges() {
+    let (service, _socket) = LspService::new(|client| TerraphimLspServer::new(client, thesaurus()));
+    let server = service.inner();
+    server.initialize(initialise(true, true)).await.unwrap();
+    let document = uri("src/batch.rs");
+    open(
+        server,
+        document.clone(),
+        "fn first() { todo!() }\nfn second() { unimplemented!() }\n",
+        1,
+    )
+    .await;
+
+    let findings = edm(pull(server, document).await);
+    assert_eq!(findings.len(), 2);
+    assert_eq!(
+        findings
+            .iter()
+            .map(|diagnostic| diagnostic.range)
+            .collect::<Vec<_>>(),
+        [
+            Range::new(Position::new(0, 0), Position::new(0, 22)),
+            Range::new(Position::new(1, 0), Position::new(1, 32)),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn edm_pull_replaces_findings_after_document_changes() {
     let (service, _socket) = LspService::new(|client| TerraphimLspServer::new(client, thesaurus()));
     let server = service.inner();
