@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError};
 
 use serde_json::Value;
 use tokio::sync::RwLock;
@@ -135,8 +135,9 @@ pub struct TerraphimLspServer {
     refresh_hint: Option<bool>,
     /// Current settings. A std lock: it is never held across an `.await`.
     settings: std::sync::RwLock<ServerSettings>,
-    /// Scanner for opt-in Explicit Deferral Marker diagnostics.
-    edm_scanner: NegativeContributionScanner,
+    /// Lazily initialised scanner for opt-in Explicit Deferral Marker
+    /// diagnostics. Servers that never enable the provider pay no setup cost.
+    edm_scanner: OnceLock<NegativeContributionScanner>,
     /// The Lab engine's configuration (embedded default lists), or `None`
     /// if they failed to load.
     lab_config: Option<Arc<LabConfig>>,
@@ -413,7 +414,7 @@ impl TerraphimLspServer {
             diagnostic_refresh: AtomicBool::new(false),
             refresh_hint: None,
             settings: std::sync::RwLock::new(ServerSettings::default()),
-            edm_scanner: NegativeContributionScanner::new(),
+            edm_scanner: OnceLock::new(),
             lab_config: LabConfig::with_defaults()
                 .inspect_err(|error| {
                     log::error!("terraphim_lsp: Lab engine unavailable: {error}");
@@ -963,8 +964,11 @@ impl TerraphimLspServer {
                 .ok()
                 .and_then(|path| path.to_str().map(str::to_owned))
                 .unwrap_or_else(|| uri.path().to_string());
+            let scanner = self
+                .edm_scanner
+                .get_or_init(NegativeContributionScanner::new);
             diagnostics.extend(
-                self.edm_scanner
+                scanner
                     .scan_file(&path, text)
                     .iter()
                     .map(|finding| review_finding_diagnostic(finding, text)),
@@ -3113,6 +3117,35 @@ mod tests {
 
     fn request(action: LabAction) -> impl FnOnce(&mut OpenDocument) {
         move |document: &mut OpenDocument| document.lab_actions.push(action)
+    }
+
+    #[test]
+    fn edm_scanner_is_initialised_only_when_enabled() {
+        let (service, _socket) = server_without_thesaurus();
+        let server = service.inner();
+        let document = OpenDocument {
+            text: "fn value() { todo!() }\n".to_string(),
+            language_id: "rust".to_string(),
+            ..OpenDocument::default()
+        };
+
+        assert!(server.edm_scanner.get().is_none());
+        assert!(server.diagnostics_for(&uri(), &document).is_empty());
+        assert!(server.edm_scanner.get().is_none());
+
+        server.set_settings(ServerSettings {
+            edm_scan: true,
+            ..ServerSettings::default()
+        });
+        assert_eq!(
+            server
+                .diagnostics_for(&Url::parse("file:///tmp/lazy.rs").unwrap(), &document)
+                .iter()
+                .filter(|diagnostic| diagnostic.source.as_deref() == Some("terraphim-edm"))
+                .count(),
+            1
+        );
+        assert!(server.edm_scanner.get().is_some());
     }
 
     /// The steps of a Lab command are driven one by one, so these tests do
