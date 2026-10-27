@@ -133,7 +133,7 @@ terraphim_orchestrator = { version = "1.21.0", registry = "terraphim" }
 # 1.20.2 from Gitea (matching what terraphim_orchestrator 1.21.0 was
 # built against), and uses the borrowed ConfigState/Role types so the
 # agent builds against the rest of the 1.21.x family.
-terraphim_agent = { version = "1.21.3", registry = "terraphim" }
+terraphim_agent = { version = "=1.21.13", registry = "terraphim" }
 # 1.21.1 takes &Thesaurus, pins config/middleware to Gitea, and restores
 # pub(crate) enhance_descriptions_with_ai for the openrouter feature.
 terraphim_service = { version = "1.21.1", registry = "terraphim" }

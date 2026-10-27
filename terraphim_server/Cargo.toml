@@ -87,6 +87,8 @@ full = ["full-db", "openrouter", "ollama", "grepapp", "ai-assistant", "mcp", "wo
 
 [dev-dependencies]
 serial_test = "3.3.1"
+# Exercise the canonical production TUI HTTP client published by terraphim-clients.
+terraphim_agent = { version = "=1.21.13", registry = "terraphim", default-features = false, features = ["server"] }
 # Keep the published replacement in the workspace test graph after removing the local crate.
 terraphim_sessions = { version = "1.23.0", registry = "terraphim" }
 urlencoding = "2.1.3"
