@@ -169,6 +169,9 @@ impl Kg {
 struct OpenDocument {
     text: String,
     version: i32,
+    /// Language identifier supplied when the document was opened. Changes do
+    /// not repeat it, so it remains attached to the document incarnation.
+    language_id: String,
     /// Automatic reanchor reserved for this exact document version/incarnation.
     reanchoring: Option<u64>,
     /// Lab actions requested for this document through `terraphim.lab.mark`,
@@ -635,7 +638,7 @@ impl TerraphimLspServer {
     /// Record the latest text and version of a document. Requested Lab
     /// actions and the trim level survive; their results, computed for the
     /// old text, are dropped.
-    async fn store_document(&self, uri: &Url, text: &str, version: i32) {
+    async fn store_document(&self, uri: &Url, text: &str, version: i32, language_id: Option<&str>) {
         let mut documents = self.documents.write().await;
         if documents
             .get(uri)
@@ -647,6 +650,9 @@ impl TerraphimLspServer {
         let document = documents.entry(uri.clone()).or_default();
         document.text = text.to_string();
         document.version = version;
+        if let Some(language_id) = language_id {
+            document.language_id = language_id.to_string();
+        }
         document.reanchoring = None;
         document.generation += 1;
         document.lab.clear();
@@ -951,7 +957,7 @@ impl TerraphimLspServer {
         if settings.ghost_diagnostics {
             diagnostics.extend(ghost_diagnostics(&analysis, text));
         }
-        if settings.edm_scan {
+        if settings.edm_scan && (document.language_id == "rust" || uri.path().ends_with(".rs")) {
             let path = uri
                 .to_file_path()
                 .ok()
@@ -2146,10 +2152,16 @@ impl LanguageServer for TerraphimLspServer {
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         let uri = params.text_document.uri;
         let text = params.text_document.text;
+        let language_id = params.text_document.language_id;
         // Opening starts a new client version sequence, including version 0.
         self.documents.write().await.remove(&uri);
-        self.store_document(&uri, &text, params.text_document.version)
-            .await;
+        self.store_document(
+            &uri,
+            &text,
+            params.text_document.version,
+            Some(&language_id),
+        )
+        .await;
         if self.settings().lab.trigger == LabTrigger::Save {
             self.refresh_lab_and_publish(&uri).await;
         } else {
@@ -2190,7 +2202,7 @@ impl LanguageServer for TerraphimLspServer {
         let uri = params.text_document.uri;
         let version = params.text_document.version;
         if let Some(change) = params.content_changes.into_iter().last() {
-            self.store_document(&uri, &change.text, version).await;
+            self.store_document(&uri, &change.text, version, None).await;
             self.push_open(&uri).await;
         }
     }
@@ -3110,13 +3122,13 @@ mod tests {
     async fn an_edit_during_a_lab_command_wins() {
         let (service, _socket) = server_without_thesaurus();
         let server = service.inner();
-        server.store_document(&uri(), LAB_DOC, 1).await;
+        server.store_document(&uri(), LAB_DOC, 1, None).await;
         let job = server
             .begin_lab_update(&uri(), Some(1), request(LabAction::HedgesAndFiller))
             .await
             .unwrap();
         let edited = LAB_DOC.replacen("I think ", "", 1);
-        server.store_document(&uri(), &edited, 2).await;
+        server.store_document(&uri(), &edited, 2, None).await;
         let error = server.finish_lab_update(&uri(), job).await.unwrap_err();
         assert_eq!(error.code, tower_lsp::jsonrpc::ErrorCode::ContentModified);
         let document = installed(server).await;
@@ -3133,14 +3145,14 @@ mod tests {
     async fn results_for_a_superseded_version_are_dropped() {
         let (service, _socket) = server_without_thesaurus();
         let server = service.inner();
-        server.store_document(&uri(), LAB_DOC, 1).await;
+        server.store_document(&uri(), LAB_DOC, 1, None).await;
         let job = {
             let mut documents = server.documents.write().await;
             let document = documents.get_mut(&uri()).unwrap();
             document.lab_actions = vec![LabAction::HedgesAndFiller];
             server.lab_job(document)
         };
-        server.store_document(&uri(), "Edited.", 2).await;
+        server.store_document(&uri(), "Edited.", 2, None).await;
         let results = server.run_lab_job(job.clone()).await.expect("Lab engine");
         assert!(!results.lab.is_empty(), "the run itself found marks");
         assert!(matches!(
@@ -3157,7 +3169,7 @@ mod tests {
     async fn an_older_snapshot_never_overwrites_newer_lab_state() {
         let (service, _socket) = server_without_thesaurus();
         let server = service.inner();
-        server.store_document(&uri(), LAB_DOC, 1).await;
+        server.store_document(&uri(), LAB_DOC, 1, None).await;
         let trim_job = server
             .begin_lab_update(&uri(), Some(1), |document| {
                 document.trim_level = Some(TrimLevel::Slight);
@@ -3201,7 +3213,7 @@ mod tests {
     async fn a_clear_supersedes_a_preview_in_flight() {
         let (service, _socket) = server_without_thesaurus();
         let server = service.inner();
-        server.store_document(&uri(), LAB_DOC, 1).await;
+        server.store_document(&uri(), LAB_DOC, 1, None).await;
         let job = server
             .begin_lab_update(&uri(), None, |document| {
                 document.trim_level = Some(TrimLevel::Half);

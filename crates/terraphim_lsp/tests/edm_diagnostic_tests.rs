@@ -42,17 +42,27 @@ fn initialise(edm_scan: bool, pull: bool) -> InitializeParams {
     params
 }
 
-async fn open(server: &TerraphimLspServer, uri: Url, text: &str, version: i32) {
+async fn open_as(
+    server: &TerraphimLspServer,
+    uri: Url,
+    language_id: &str,
+    text: &str,
+    version: i32,
+) {
     server
         .did_open(DidOpenTextDocumentParams {
             text_document: TextDocumentItem {
                 uri,
-                language_id: "rust".to_string(),
+                language_id: language_id.to_string(),
                 version,
                 text: text.to_string(),
             },
         })
         .await;
+}
+
+async fn open(server: &TerraphimLspServer, uri: Url, text: &str, version: i32) {
+    open_as(server, uri, "rust", text, version).await;
 }
 
 async fn change(server: &TerraphimLspServer, uri: Url, text: &str, version: i32) {
@@ -115,6 +125,35 @@ async fn edm_pull_is_opt_in_and_uses_bounded_utf16_ranges() {
             assert_eq!(findings[0].severity, Some(DiagnosticSeverity::ERROR));
         }
     }
+}
+
+#[tokio::test]
+async fn edm_pull_skips_non_rust_documents() {
+    let (service, _socket) = LspService::new(|client| TerraphimLspServer::new(client, thesaurus()));
+    let server = service.inner();
+    server.initialize(initialise(true, true)).await.unwrap();
+
+    let markdown = uri("guide.md");
+    open_as(
+        server,
+        markdown.clone(),
+        "markdown",
+        "```rust\nfn value() { todo!() }\n```\n",
+        1,
+    )
+    .await;
+    assert!(edm(pull(server, markdown).await).is_empty());
+
+    let rust_with_generic_language = uri("src/fallback.rs");
+    open_as(
+        server,
+        rust_with_generic_language.clone(),
+        "plaintext",
+        "fn value() { todo!() }\n",
+        1,
+    )
+    .await;
+    assert_eq!(edm(pull(server, rust_with_generic_language).await).len(), 1);
 }
 
 #[tokio::test]
