@@ -104,11 +104,12 @@ rustls-webpki = "0.103.12"
 terraphim_types = { version = "1.21.0", registry = "terraphim" }
 
 [patch.crates-io]
-# Unify crates.io copies onto Gitea 1.21.0 (borrowed Thesaurus). 1.20.4 is yanked
-# on the terraphim registry.
-terraphim_types = { version = "1.21.0", registry = "terraphim" }
+# Unify crates.io copies onto the exact Gitea releases used by the published
+# client and orchestrator. Exact pins prevent adding the client test from
+# re-resolving identical types from different registry sources.
+terraphim_types = { version = "=1.22.3", registry = "terraphim" }
 terraphim_automata = { version = "=1.21.0", registry = "terraphim" }
-terraphim_rolegraph = { version = "1.20.2", registry = "terraphim" }
+terraphim_rolegraph = { version = "=1.20.2", registry = "terraphim" }
 # crates.io file_search 1.20.3 still passes owned Thesaurus into automata 1.21.0.
 terraphim_file_search = { version = "1.21.0", registry = "terraphim" }
 # Gitea middleware 1.21.0 uses file_search 1.21.0 and a single ConfigState.

@@ -125,7 +125,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -136,7 +136,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -144,6 +144,15 @@ name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+
+[[package]]
+name = "approx"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab112f0a86d568ea0e627cc1d6be74a1e9cd55214684db5561995f6dad897c6"
+dependencies = [
+ "num-traits",
+]
 
 [[package]]
 name = "arc-swap"
@@ -227,6 +236,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f28d99ec8bfea296261ca1af174f24225171fea9664ba9003cbebee704810528"
 dependencies = [
  "num-traits",
+]
+
+[[package]]
+name = "atomic"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a89cbf775b137e9b968e67227ef7f775587cde3fd31b0d8599dbd0f598a48340"
+dependencies = [
+ "bytemuck",
 ]
 
 [[package]]
@@ -417,12 +435,27 @@ dependencies = [
 
 [[package]]
 name = "bit-set"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0700ddab506f33b20a03b13996eccd309a48e5ff77d0d95926aa0210fb4e95f1"
+dependencies = [
+ "bit-vec 0.6.3",
+]
+
+[[package]]
+name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
 dependencies = [
- "bit-vec",
+ "bit-vec 0.8.0",
 ]
+
+[[package]]
+name = "bit-vec"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "349f9b6a179ed607305526ca489b34ad0a41aed5f7980fa90eb03160b69598fb"
 
 [[package]]
 name = "bit-vec"
@@ -577,6 +610,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
+name = "by_address"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64fa3c856b712db6612c019f14756e64e4bcea13337a6b33b696333a9eaa2d06"
+
+[[package]]
 name = "bytecount"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -657,6 +696,15 @@ name = "cast"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
+
+[[package]]
+name = "castaway"
+version = "0.2.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec551ab6e7578819132c713a93c022a05d60159dc86e7a7050223577484c55a"
+dependencies = [
+ "rustversion",
+]
 
 [[package]]
 name = "cc"
@@ -845,6 +893,20 @@ dependencies = [
  "pin-project-lite",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "compact_str"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9dfdd1c2274d9aa354115b09dc9a901d6c5576818cdf70d14cae2bdb47df00ab"
+dependencies = [
+ "castaway",
+ "cfg-if 1.0.4",
+ "itoa",
+ "rustversion",
+ "ryu",
+ "static_assertions",
 ]
 
 [[package]]
@@ -1140,6 +1202,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "critical-section"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "790eea4361631c5e7d22598ecd5723ff611904e3344ce8720784c93e3d83d40b"
+
+[[package]]
 name = "cron"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1194,6 +1262,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61803da095bee82a81bb1a452ecc25d3b2f1416d1897eb86430c6159ef717c17"
 
 [[package]]
+name = "crossterm"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8b9f2e4c67f833b660cdb0a3523065869fb35570177239812ed4c905aeff87b"
+dependencies = [
+ "bitflags 2.13.1",
+ "crossterm_winapi",
+ "derive_more",
+ "document-features",
+ "mio",
+ "parking_lot 0.12.5",
+ "rustix 1.1.4",
+ "signal-hook",
+ "signal-hook-mio",
+ "winapi",
+]
+
+[[package]]
+name = "crossterm_winapi"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "acdd7c62a3665c7f6830a51635d9ac9b23ed385797f70a83bb8bafe9c572ab2b"
+dependencies = [
+ "winapi",
+]
+
+[[package]]
 name = "crunchy"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1226,6 +1321,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
  "hybrid-array",
+]
+
+[[package]]
+name = "csscolorparser"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb2a7d3066da2de787b7f032c736763eb7ae5d355f81a68bab2675a96008b0bf"
+dependencies = [
+ "lab",
+ "phf 0.11.3",
 ]
 
 [[package]]
@@ -1345,6 +1450,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "darling"
+version = "0.24.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed17f5901b6630b993ca003def43f2f8ef4014fc13b047b57aad617ff32bc2ec"
+dependencies = [
+ "darling_core 0.24.1",
+ "darling_macro 0.24.1",
+]
+
+[[package]]
 name = "darling_core"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1386,6 +1501,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "darling_core"
+version = "0.24.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6837e2cf7485aaae18f86181d2f0e9a7ed297a025e220aeabf63fdebd3a2ddff"
+dependencies = [
+ "ident_case",
+ "proc-macro2",
+ "quote",
+ "strsim",
+ "syn 3.0.4",
+]
+
+[[package]]
 name = "darling_macro"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1416,6 +1544,17 @@ dependencies = [
  "darling_core 0.23.0",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "darling_macro"
+version = "0.24.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ac7135c3ef02b2f7833bbeb1be5ba7f966dcde8a87c6b87f65a778d71a02785"
+dependencies = [
+ "darling_core 0.24.1",
+ "quote",
+ "syn 3.0.4",
 ]
 
 [[package]]
@@ -1505,6 +1644,12 @@ checksum = "10d60334b3b2e7c9d91ef8150abfb6fa4c1c39ebbcf4a81c2e346aad939fee3e"
 dependencies = [
  "thiserror 2.0.20",
 ]
+
+[[package]]
+name = "deltae"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5729f5117e208430e437df2f4843f5e5952997175992d1414f94c57d61e270b4"
 
 [[package]]
 name = "der"
@@ -1641,6 +1786,15 @@ dependencies = [
 
 [[package]]
 name = "directories"
+version = "5.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a49173b84e034382284f27f1af4dcbbd231ffa358c0fe316541a7337f376a35"
+dependencies = [
+ "dirs-sys 0.4.1",
+]
+
+[[package]]
+name = "directories"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16f5094c54661b38d03bd7e50df373292118db60b585c08a411c6d840017fe7d"
@@ -1687,7 +1841,7 @@ dependencies = [
  "libc 0.2.189",
  "option-ext",
  "redox_users 0.5.2",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1718,6 +1872,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "442039f5147480ba31067cb00ada1adae6892028e40e45fc5de7b7df6dcc1b5f"
 dependencies = [
  "const-random",
+]
+
+[[package]]
+name = "document-features"
+version = "0.2.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
+dependencies = [
+ "litrs",
 ]
 
 [[package]]
@@ -1914,7 +2077,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc 0.2.189",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1926,6 +2089,15 @@ dependencies = [
  "cfg-if 1.0.4",
  "home",
  "windows-sys 0.48.0",
+]
+
+[[package]]
+name = "euclid"
+version = "0.22.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
+dependencies = [
+ "num-traits",
 ]
 
 [[package]]
@@ -2009,11 +2181,21 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fancy-regex"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b95f7c0680e4142284cf8b22c14a476e87d61b004a3a0861872b32ef7ead40a2"
+dependencies = [
+ "bit-set 0.5.3",
+ "regex",
+]
+
+[[package]]
+name = "fancy-regex"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e24cb5a94bcae1e5408b0effca5cd7172ea3c5755049c5f3af4cd283a165298"
 dependencies = [
- "bit-set",
+ "bit-set 0.8.0",
  "regex-automata",
  "regex-syntax",
 ]
@@ -2116,6 +2298,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "filedescriptor"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e40758ed24c9b2eeb76c35fb0aebc66c626084edd827e07e1552279814c6682d"
+dependencies = [
+ "libc 0.2.189",
+ "thiserror 1.0.69",
+ "winapi",
+]
+
+[[package]]
 name = "filetime"
 version = "0.2.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2130,6 +2323,18 @@ name = "find-msvc-tools"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d45db016d36b838f563236e9193d0ee6ce38f3f68b6c94e914b4929c96bbb890"
+
+[[package]]
+name = "finl_unicode"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "80bb028c8b4148c9ee0cca68fcd9add6044e81d3619f48577ddf13a263d047a2"
+
+[[package]]
+name = "fixedbitset"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0ce7134b9999ecaf8bcd65542e436736ef32ddca1b3e06094cb6ec5755203b80"
 
 [[package]]
 name = "flate2"
@@ -2546,7 +2751,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "tokio",
  "tracing",
  "url",
@@ -2641,6 +2846,11 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash 0.2.0",
+]
 
 [[package]]
 name = "hashlink"
@@ -2675,7 +2885,7 @@ version = "1.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae7488495f75998a1e9092623b1c5e2dfb7784132e336fbf370647ed2ec1f3d7"
 dependencies = [
- "terraphim_types 1.22.2",
+ "terraphim_types",
 ]
 
 [[package]]
@@ -2684,7 +2894,7 @@ version = "1.20.3"
 source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
 checksum = "ae07088aaefd89fc2cbd6163cbcaf3346590dead245cb71e2c7f2cd6b80c89e7"
 dependencies = [
- "terraphim_types 1.22.2",
+ "terraphim_types",
 ]
 
 [[package]]
@@ -2983,7 +3193,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -3189,6 +3399,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "indoc"
+version = "2.0.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a37b2691796cffeb8a8cd305ac66e65841559f147f4e63231d0eafa4db5384d1"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "inotify"
 version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3215,6 +3434,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4250ce6452e92010fdf7268ccc5d14faa80bb12fc741938534c58f16804e03c7"
 dependencies = [
  "hybrid-array",
+]
+
+[[package]]
+name = "instability"
+version = "0.3.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c3b5acc1e2fd9375041a388da33d1eb8aed5f7a8c0dd3543e3ea2805adfbe20"
+dependencies = [
+ "darling 0.24.1",
+ "indoc",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.4",
 ]
 
 [[package]]
@@ -3427,7 +3659,7 @@ dependencies = [
  "base64",
  "bytecount",
  "email_address",
- "fancy-regex",
+ "fancy-regex 0.14.0",
  "fraction",
  "idna",
  "itoa",
@@ -3440,6 +3672,17 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid-simd",
+]
+
+[[package]]
+name = "kasuari"
+version = "0.4.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72f14c90e40a6133f4805b83542a7ed7364f56070b447f56e7f4e90297122209"
+dependencies = [
+ "hashbrown 0.17.1",
+ "portable-atomic",
+ "thiserror 2.0.20",
 ]
 
 [[package]]
@@ -3461,6 +3704,12 @@ dependencies = [
  "bitflags 2.13.1",
  "libc 0.2.189",
 ]
+
+[[package]]
+name = "lab"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf36173d4167ed999940f804952e6b08197cae5ad5d572eb4db150ce8ad5d58f"
 
 [[package]]
 name = "lazy_static"
@@ -3559,6 +3808,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "line-clipping"
+version = "0.3.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e752191d037c44ad111a8caa762921926658402f01cc1253f7bef2020ece4f5e"
+dependencies = [
+ "bitflags 2.13.1",
+]
+
+[[package]]
 name = "linear_haystack"
 version = "0.1.0"
 dependencies = [
@@ -3569,7 +3827,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim-linear-auth",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "wiremock",
@@ -3592,6 +3850,12 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+
+[[package]]
+name = "litrs"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 
 [[package]]
 name = "lmdb-master-sys"
@@ -3629,6 +3893,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lru"
+version = "0.18.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef9ac18847474e638e3702b76c65d4eb93428471a74778ef0f1be711717f89b5"
+dependencies = [
+ "hashbrown 0.17.1",
+]
+
+[[package]]
 name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3661,6 +3934,16 @@ name = "mac"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4"
+
+[[package]]
+name = "mac_address"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3d0581a75c45969c63afd2bb87b1d8b25cfcc556c7a918cf9bb13b0fe8d2381"
+dependencies = [
+ "nix 0.31.3",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "markdown"
@@ -3746,13 +4029,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "memmem"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a64a92489e2744ce060c349162be1c5f33c6969234104dbd99ddb5feb08b8c15"
+
+[[package]]
+name = "memoffset"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
+dependencies = [
+ "autocfg",
+]
+
+[[package]]
 name = "memoize"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "71e73b7be6eeec913659aed78e8c72208f5e9c6a5fb7e0831a491946fd234104"
 dependencies = [
  "lazy_static",
- "lru",
+ "lru 0.7.8",
  "memoize-inner",
 ]
 
@@ -3932,6 +4230,18 @@ dependencies = [
 
 [[package]]
 name = "nix"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71e2746dc3a24dd78b3cfcb7be93368c6de9963d30f43a6a73998a9cf4b17b46"
+dependencies = [
+ "bitflags 2.13.1",
+ "cfg-if 1.0.4",
+ "cfg_aliases 0.2.2",
+ "libc 0.2.189",
+]
+
+[[package]]
+name = "nix"
 version = "0.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "74523f3a35e05aba87a1d978330aef40f67b0304ac79c1c00b294c9830543db6"
@@ -3952,6 +4262,7 @@ dependencies = [
  "cfg-if 1.0.4",
  "cfg_aliases 0.2.2",
  "libc 0.2.189",
+ "memoffset",
 ]
 
 [[package]]
@@ -4051,7 +4362,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4117,6 +4428,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
 
 [[package]]
+name = "num-derive"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed3955f1a9c7c0c15e092f9c887db08b1fc683305fdf6eb6684f22555355e202"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "num-integer"
 version = "0.1.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4178,6 +4500,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b"
 dependencies = [
  "hermit-abi",
+ "libc 0.2.189",
+]
+
+[[package]]
+name = "num_threads"
+version = "0.1.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cabcc654086861f9e1bc5115258de62ef92c79b20f4615a1b0cc57c4e82027d4"
+dependencies = [
  "libc 0.2.189",
 ]
 
@@ -4443,6 +4774,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
+name = "ordered-float"
+version = "4.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bb71e1b3fa6ca1c61f383464aaf2bb0e2f8e772a1f01d486832464de363b951"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "ordered-multimap"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4506,6 +4846,39 @@ checksum = "30d5b2194ed13191c1999ae0704b7839fb18384fa22e49b57eeaa97d79ce40da"
 dependencies = [
  "libc 0.2.189",
  "winapi",
+]
+
+[[package]]
+name = "palette"
+version = "0.7.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddeed8580d347d2abf3dcf06a5f0b3dc020258338526b277847cd4248a70fc64"
+dependencies = [
+ "approx",
+ "libm",
+ "palette_derive",
+ "palette_math",
+]
+
+[[package]]
+name = "palette_derive"
+version = "0.7.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88537020289b719d81be994ccf1bbf4990f477e2f69ee52fe3e45f43a02e56be"
+dependencies = [
+ "by_address",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "palette_math"
+version = "0.7.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6e6eb142958d64335fb0e345c5b9ead2ecd6fc438c307e9d7d3c4fd428dbaf12"
+dependencies = [
+ "libm",
 ]
 
 [[package]]
@@ -4671,6 +5044,16 @@ dependencies = [
  "phf_macros 0.13.1",
  "phf_shared 0.13.1",
  "serde",
+]
+
+[[package]]
+name = "phf_codegen"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aef8048c789fa5e851558d709946d6d79a8ff88c0440c587967f8e94bfb1216a"
+dependencies = [
+ "phf_generator 0.11.3",
+ "phf_shared 0.11.3",
 ]
 
 [[package]]
@@ -5030,11 +5413,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "278e9268c93b9e498a2da46c34d90ba93a3255eb99009646398f34bc73ab36eb"
+dependencies = [
+ "bitflags 2.13.1",
+ "memchr",
+ "pulldown-cmark-escape",
+ "unicase",
+]
+
+[[package]]
+name = "pulldown-cmark-escape"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 
 [[package]]
 name = "pulp"
@@ -5142,7 +5543,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5249,6 +5650,107 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
 dependencies = [
  "rand_core 0.10.1",
+]
+
+[[package]]
+name = "ratatui"
+version = "0.30.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3274ba0a2c5e1bcad2a2005d20f4dc59dad26b2eb0940fb094500dba4099d57d"
+dependencies = [
+ "instability",
+ "ratatui-core",
+ "ratatui-crossterm",
+ "ratatui-macros",
+ "ratatui-termina",
+ "ratatui-termwiz",
+ "ratatui-widgets",
+ "serde",
+]
+
+[[package]]
+name = "ratatui-core"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbb175c433c8e28a809d1f5773a2ae96e68c0ce40db865cbab1020bf33ae479c"
+dependencies = [
+ "bitflags 2.13.1",
+ "compact_str",
+ "critical-section",
+ "hashbrown 0.17.1",
+ "itertools 0.14.0",
+ "kasuari",
+ "lru 0.18.5",
+ "palette",
+ "serde",
+ "strum",
+ "thiserror 2.0.20",
+ "unicode-segmentation",
+ "unicode-truncate",
+ "unicode-width 0.2.2",
+]
+
+[[package]]
+name = "ratatui-crossterm"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "567584a3b0e6a8203c23de40b4861497266725eb5363dbfd18a1edd603cca9f0"
+dependencies = [
+ "cfg-if 1.0.4",
+ "crossterm",
+ "instability",
+ "ratatui-core",
+]
+
+[[package]]
+name = "ratatui-macros"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed7dc68daa7498a43e4d68e0eb078427e10c38fbcfbb1e42d955f1fa2140d814"
+dependencies = [
+ "ratatui-core",
+ "ratatui-widgets",
+]
+
+[[package]]
+name = "ratatui-termina"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0bf912d9e66f057a759d92e386a280ea886b352ab757d6ac4d653c7ed2c43c2"
+dependencies = [
+ "instability",
+ "ratatui-core",
+ "termina",
+]
+
+[[package]]
+name = "ratatui-termwiz"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "faf03e0380b7744054d6cb74224fe3adf062a029754933f575ca1e3b4c2ce977"
+dependencies = [
+ "ratatui-core",
+ "termwiz",
+]
+
+[[package]]
+name = "ratatui-widgets"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e3d19bcc9130ca376277d93b60767ff121ace3be06f5f95f81dd68956407d1"
+dependencies = [
+ "bitflags 2.13.1",
+ "hashbrown 0.17.1",
+ "indoc",
+ "instability",
+ "itertools 0.14.0",
+ "line-clipping",
+ "ratatui-core",
+ "serde",
+ "strum",
+ "time",
+ "unicode-segmentation",
+ "unicode-width 0.2.2",
 ]
 
 [[package]]
@@ -5825,7 +6327,7 @@ dependencies = [
  "errno",
  "libc 0.2.189",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5884,7 +6386,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6061,7 +6563,7 @@ dependencies = [
  "log",
  "new_debug_unreachable",
  "phf 0.13.1",
- "phf_codegen",
+ "phf_codegen 0.13.1",
  "precomputed-hash",
  "rustc-hash",
  "servo_arc",
@@ -6421,6 +6923,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
+name = "signal-hook"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d881a16cf4426aa584979d30bd82cb33429027e42122b169753d6ef1085ed6e2"
+dependencies = [
+ "libc 0.2.189",
+ "signal-hook-registry",
+]
+
+[[package]]
+name = "signal-hook-mio"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b75a19a7a740b25bc7944bdee6172368f988763b744e3d4dfe753f6b4ece40cc"
+dependencies = [
+ "libc 0.2.189",
+ "mio",
+ "signal-hook",
+]
+
+[[package]]
 name = "signal-hook-registry"
 version = "1.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6490,7 +7013,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc 0.2.189",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6938,7 +7461,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6981,10 +7504,86 @@ dependencies = [
 ]
 
 [[package]]
+name = "termina"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9048a889effe34a5cddee0af7f53285198b16dca3be510858d38dfdb3e62a04e"
+dependencies = [
+ "bitflags 2.13.1",
+ "parking_lot 0.12.5",
+ "rustix 1.1.4",
+ "signal-hook",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "terminfo"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4ea810f0692f9f51b382fff5893887bb4580f5fa246fde546e0b13e7fcee662"
+dependencies = [
+ "fnv",
+ "nom",
+ "phf 0.11.3",
+ "phf_codegen 0.11.3",
+]
+
+[[package]]
+name = "termios"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "411c5bf740737c7918b8b1fe232dca4dc9f8e754b8ad5e20966814001ed0ac6b"
+dependencies = [
+ "libc 0.2.189",
+]
+
+[[package]]
 name = "termtree"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
+
+[[package]]
+name = "termwiz"
+version = "0.23.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4676b37242ccbd1aabf56edb093a4827dc49086c0ffd764a5705899e0f35f8f7"
+dependencies = [
+ "anyhow",
+ "base64",
+ "bitflags 2.13.1",
+ "fancy-regex 0.11.0",
+ "filedescriptor",
+ "finl_unicode",
+ "fixedbitset",
+ "hex",
+ "lazy_static",
+ "libc 0.2.189",
+ "log",
+ "memmem",
+ "nix 0.29.0",
+ "num-derive",
+ "num-traits",
+ "ordered-float",
+ "pest",
+ "pest_derive",
+ "phf 0.11.3",
+ "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
+ "signal-hook",
+ "siphasher",
+ "terminfo",
+ "termios",
+ "thiserror 1.0.69",
+ "ucd-trie",
+ "unicode-segmentation",
+ "vtparse",
+ "wezterm-bidi",
+ "wezterm-blob-leases",
+ "wezterm-color-types",
+ "wezterm-dynamic",
+ "wezterm-input-types",
+ "winapi",
+]
 
 [[package]]
 name = "terraphim-firecracker"
@@ -7031,7 +7630,7 @@ checksum = "a3c110e28d4055002dd82b6fa904e301ab6b752038224ce1b760c2daaa885119"
 dependencies = [
  "markdown",
  "serde",
- "terraphim_types 1.22.3",
+ "terraphim_types",
  "thiserror 1.0.69",
  "ulid",
 ]
@@ -7044,7 +7643,7 @@ checksum = "1c3e63a7253f8b4473696c2625193b3e92c609642f062acce7ac92e9b0ea1581"
 dependencies = [
  "markdown",
  "serde",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "ulid",
 ]
@@ -7117,6 +7716,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "terraphim_agent"
+version = "1.21.13"
+source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
+checksum = "80122794143eef8f220a60dba372c830cd6d1240ac2a6288bcecd94fdcc0caeb"
+dependencies = [
+ "ahash 0.8.12",
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "clap",
+ "crossterm",
+ "dialoguer",
+ "directories 5.0.1",
+ "dirs 5.0.1",
+ "futures",
+ "glob",
+ "jiff",
+ "log",
+ "pulldown-cmark",
+ "ratatui",
+ "regex",
+ "reqwest 0.12.28",
+ "rustc_version",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "strsim",
+ "terraphim_automata 1.21.0",
+ "terraphim_command_runtime",
+ "terraphim_config",
+ "terraphim_hooks",
+ "terraphim_mcp_search 0.1.3 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
+ "terraphim_middleware",
+ "terraphim_orchestrator",
+ "terraphim_persistence",
+ "terraphim_rolegraph 1.20.2",
+ "terraphim_service",
+ "terraphim_settings 1.20.2",
+ "terraphim_tracker",
+ "terraphim_types",
+ "terraphim_update",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "urlencoding",
+ "uuid",
+]
+
+[[package]]
 name = "terraphim_agent_evolution"
 version = "1.20.2"
 source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
@@ -7130,7 +7779,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_persistence",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7150,7 +7799,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_persistence",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7170,7 +7819,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_agent_supervisor 1.19.2 (registry+https://github.com/rust-lang/crates.io-index)",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tokio-util",
@@ -7191,7 +7840,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_agent_supervisor 1.19.2 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tokio-util",
@@ -7216,7 +7865,7 @@ dependencies = [
  "terraphim_agent_supervisor 1.19.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "terraphim_automata 1.21.0",
  "terraphim_rolegraph 1.20.4",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7240,7 +7889,7 @@ dependencies = [
  "terraphim_agent_supervisor 1.19.2 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
  "terraphim_automata 1.21.0",
  "terraphim_rolegraph 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7260,7 +7909,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_persistence",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7280,7 +7929,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_persistence",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -7304,7 +7953,7 @@ dependencies = [
  "terraphim_rolegraph 1.20.2",
  "terraphim_service",
  "terraphim_settings 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "tokio",
 ]
 
@@ -7317,7 +7966,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_automata 2.1.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 2.0.20",
 ]
 
@@ -7329,7 +7978,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_automata 2.1.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 2.0.20",
  "unicode-segmentation",
 ]
@@ -7354,7 +8003,7 @@ dependencies = [
  "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "strsim",
  "terraphim-markdown-parser 1.20.5 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "walkdir",
@@ -7379,7 +8028,7 @@ dependencies = [
  "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "strsim",
  "terraphim-markdown-parser 1.20.5 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
 ]
 
@@ -7414,6 +8063,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "terraphim_command_runtime"
+version = "0.1.0"
+source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
+checksum = "12cd5d7035c8574fc29a02257293d51fa09a967605082a0aff3c23b19b4a1049"
+dependencies = [
+ "anyhow",
+ "terraphim_config",
+ "terraphim_persistence",
+ "terraphim_types",
+]
+
+[[package]]
 name = "terraphim_config"
 version = "1.20.2"
 source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
@@ -7434,7 +8095,7 @@ dependencies = [
  "terraphim_persistence",
  "terraphim_rolegraph 1.20.2",
  "terraphim_settings 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "toml 0.8.23",
@@ -7468,7 +8129,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "terraphim_types 1.22.2",
+ "terraphim_types",
 ]
 
 [[package]]
@@ -7493,7 +8154,7 @@ dependencies = [
  "notify-debouncer-full",
  "parking_lot 0.12.5",
  "terraphim_automata 1.21.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "tracing",
 ]
 
@@ -7541,10 +8202,24 @@ dependencies = [
  "terraphim_multi_agent 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "terraphim_rolegraph 1.20.4",
  "terraphim_service",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "terraphim_hooks"
+version = "1.21.13"
+source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
+checksum = "1a1856c868b84c386fa932eef3fefc3e871d3b4e094036d721d84caeac220286"
+dependencies = [
+ "dirs 5.0.1",
+ "serde",
+ "serde_json",
+ "terraphim_automata 1.21.0",
+ "terraphim_types",
+ "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -7559,7 +8234,7 @@ dependencies = [
  "serde_json",
  "terraphim_alternatives 0.1.0 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
  "terraphim_automata 2.1.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 2.0.20",
 ]
 
@@ -7600,7 +8275,7 @@ dependencies = [
  "tempfile",
  "terraphim_alternatives 0.1.0 (git+https://git.terraphim.cloud/terraphim/terraphim-editor.git?rev=05d0aa50151c131db4a3b30b56aba67c00add5fc)",
  "terraphim_lsp_core",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "tokio",
  "tower 0.5.3",
  "tower-lsp",
@@ -7616,7 +8291,7 @@ dependencies = [
  "terraphim_alternatives 0.1.0 (git+https://git.terraphim.cloud/terraphim/terraphim-editor.git?rev=05d0aa50151c131db4a3b30b56aba67c00add5fc)",
  "terraphim_automata 2.1.0",
  "terraphim_lab",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
 ]
 
@@ -7628,7 +8303,19 @@ dependencies = [
  "serde_json",
  "tempfile",
  "terraphim_automata 1.21.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
+]
+
+[[package]]
+name = "terraphim_mcp_search"
+version = "0.1.3"
+source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
+checksum = "28b57721618d6d92a3ca09d070b1f5808d8b910e503067d0b0a38b166c1fb4ae"
+dependencies = [
+ "serde",
+ "serde_json",
+ "terraphim_automata 1.21.0",
+ "terraphim_types",
 ]
 
 [[package]]
@@ -7642,7 +8329,7 @@ dependencies = [
  "terraphim_automata 1.21.0",
  "terraphim_persistence",
  "terraphim_sooth",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "wasm-bindgen-test",
@@ -7707,7 +8394,7 @@ dependencies = [
  "terraphim_file_search",
  "terraphim_persistence",
  "terraphim_rolegraph 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "url",
@@ -7739,7 +8426,7 @@ dependencies = [
  "terraphim_persistence",
  "terraphim_rolegraph 1.20.4",
  "terraphim_service",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "terraphim_usage 1.20.3 (registry+https://github.com/rust-lang/crates.io-index)",
  "thiserror 1.0.69",
  "tokio",
@@ -7772,7 +8459,7 @@ dependencies = [
  "terraphim_persistence",
  "terraphim_rolegraph 1.20.2",
  "terraphim_service",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "terraphim_usage 1.20.3 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
  "thiserror 1.0.69",
  "tokio",
@@ -7811,7 +8498,7 @@ dependencies = [
  "terraphim_router",
  "terraphim_spawner",
  "terraphim_tracker",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "toml 0.8.23",
@@ -7838,7 +8525,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_settings 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
@@ -7885,10 +8572,10 @@ dependencies = [
  "terraphim_agent_supervisor 1.19.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "terraphim_automata 1.21.0",
  "terraphim_config",
- "terraphim_mcp_search",
+ "terraphim_mcp_search 0.1.3",
  "terraphim_rolegraph 1.20.2",
  "terraphim_service",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "test-log",
  "thiserror 1.0.69",
  "tokio",
@@ -7913,7 +8600,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_automata 1.21.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "ulid",
@@ -7936,7 +8623,7 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim_automata 1.21.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "ulid",
@@ -7955,7 +8642,7 @@ dependencies = [
  "dirs 5.0.1",
  "serde",
  "serde_yaml",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
@@ -7986,6 +8673,7 @@ dependencies = [
  "serde_json",
  "serial_test",
  "tempfile",
+ "terraphim_agent",
  "terraphim_automata 1.21.0",
  "terraphim_config",
  "terraphim_middleware",
@@ -7995,7 +8683,7 @@ dependencies = [
  "terraphim_service",
  "terraphim_sessions",
  "terraphim_settings 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "terraphim_update",
  "tokio",
  "toml 0.8.23",
@@ -8031,7 +8719,7 @@ dependencies = [
  "terraphim_persistence",
  "terraphim_rolegraph 1.20.2",
  "terraphim_router",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -8054,7 +8742,7 @@ dependencies = [
  "serde_json",
  "terraphim-markdown-parser 1.20.5 (registry+https://github.com/rust-lang/crates.io-index)",
  "terraphim-session-analyzer 1.23.0",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
@@ -8068,7 +8756,7 @@ version = "1.20.2"
 source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
 checksum = "caffee2bdd56d3a514804bb5751b212807615670ad48f203b9cc45b1dab09555"
 dependencies = [
- "directories",
+ "directories 6.0.0",
  "log",
  "serde",
  "thiserror 1.0.69",
@@ -8081,7 +8769,7 @@ version = "1.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2d7bc417d4e9c09d41670b33f9b77527c688af1c514521310d054829f170ac6e"
 dependencies = [
- "directories",
+ "directories 6.0.0",
  "log",
  "serde",
  "thiserror 1.0.69",
@@ -8111,7 +8799,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9 (sparse+https://git.terraphim.cloud/api/packages/terraphim-mirror/cargo/)",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
@@ -8137,30 +8825,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_types"
-version = "1.22.2"
-source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
-checksum = "96ff42e183731d28373e70a0f70a0b4bfb3ff4388ecffe02018e4a9b18db08c7"
-dependencies = [
- "ahash 0.8.12",
- "anyhow",
- "chrono",
- "getrandom 0.3.4",
- "log",
- "schemars 0.8.22",
- "serde",
- "serde_json",
- "strsim",
- "thiserror 1.0.69",
- "toml 0.8.23",
- "ulid",
- "uuid",
-]
-
-[[package]]
-name = "terraphim_types"
 version = "1.22.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7129126b62a2250f76a4a135881beaf87390b652b28db6d4a6c01ecc5bc750c"
+source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
+checksum = "e92580b4c80002d731975a9a9dc0f862e4a0d47394f1d09bd8eebdab17b6cb25"
 dependencies = [
  "ahash 0.8.12",
  "anyhow",
@@ -8222,7 +8889,7 @@ dependencies = [
  "terraphim_ccusage 1.20.3 (registry+https://github.com/rust-lang/crates.io-index)",
  "terraphim_persistence",
  "terraphim_settings 1.20.4",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "toml 0.8.23",
@@ -8247,7 +8914,7 @@ dependencies = [
  "terraphim_ccusage 1.20.3 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
  "terraphim_persistence",
  "terraphim_settings 1.20.2",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "toml 0.8.23",
@@ -8292,7 +8959,7 @@ dependencies = [
  "term_size",
  "terraphim_config",
  "terraphim_server",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
  "tokio-test",
@@ -8316,7 +8983,7 @@ dependencies = [
  "tempfile",
  "terraphim_automata 1.21.0",
  "terraphim_orchestrator",
- "terraphim_types 1.22.2",
+ "terraphim_types",
  "tokio",
 ]
 
@@ -8433,7 +9100,9 @@ checksum = "cdb87b95ec50ddfa440816d227a17b2ccbdda963a316a727fda0fc4334f7d134"
 dependencies = [
  "deranged",
  "js-sys",
+ "libc 0.2.189",
  "num-conv",
+ "num_threads",
  "powerfmt",
  "serde_core",
  "time-core",
@@ -9064,6 +9733,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
 
 [[package]]
+name = "unicode-truncate"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "16b380a1238663e5f8a691f9039c73e1cdae598a30e9855f541d29b08b53e9a5"
+dependencies = [
+ "itertools 0.14.0",
+ "unicode-segmentation",
+ "unicode-width 0.2.2",
+]
+
+[[package]]
 name = "unicode-width"
 version = "0.1.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9158,6 +9838,7 @@ version = "1.26.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5772d71c9be8a8a6ac2117d949c5b224c1b72241bb611d9a3012edcf8af7812"
 dependencies = [
+ "atomic",
  "getrandom 0.4.3",
  "js-sys",
  "serde_core",
@@ -9215,6 +9896,15 @@ name = "vsimd"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
+
+[[package]]
+name = "vtparse"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d9b2acfb050df409c972a37d3b8e08cdea3bddb0c09db9d53137e504cfabed0"
+dependencies = [
+ "utf8parse",
+]
 
 [[package]]
 name = "wait-timeout"
@@ -9427,7 +10117,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba8b815c1b593dc0baf78dd0f4fc8fdb2de53198fb1163738093e9a311c33fb3"
 dependencies = [
  "phf 0.13.1",
- "phf_codegen",
+ "phf_codegen 0.13.1",
  "string_cache",
  "string_cache_codegen",
 ]
@@ -9464,6 +10154,78 @@ name = "weezl"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
+
+[[package]]
+name = "wezterm-bidi"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c0a6e355560527dd2d1cf7890652f4f09bb3433b6aadade4c9b5ed76de5f3ec"
+dependencies = [
+ "log",
+ "wezterm-dynamic",
+]
+
+[[package]]
+name = "wezterm-blob-leases"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "692daff6d93d94e29e4114544ef6d5c942a7ed998b37abdc19b17136ea428eb7"
+dependencies = [
+ "getrandom 0.3.4",
+ "mac_address",
+ "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
+ "thiserror 1.0.69",
+ "uuid",
+]
+
+[[package]]
+name = "wezterm-color-types"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7de81ef35c9010270d63772bebef2f2d6d1f2d20a983d27505ac850b8c4b4296"
+dependencies = [
+ "csscolorparser",
+ "deltae",
+ "lazy_static",
+ "wezterm-dynamic",
+]
+
+[[package]]
+name = "wezterm-dynamic"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f2ab60e120fd6eaa68d9567f3226e876684639d22a4219b313ff69ec0ccd5ac"
+dependencies = [
+ "log",
+ "ordered-float",
+ "strsim",
+ "thiserror 1.0.69",
+ "wezterm-dynamic-derive",
+]
+
+[[package]]
+name = "wezterm-dynamic-derive"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46c0cf2d539c645b448eaffec9ec494b8b19bd5077d9e58cb1ae7efece8d575b"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
+name = "wezterm-input-types"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7012add459f951456ec9d6c7e6fc340b1ce15d6fc9629f8c42853412c029e57e"
+dependencies = [
+ "bitflags 1.3.2",
+ "euclid",
+ "lazy_static",
+ "serde",
+ "wezterm-dynamic",
+]
 
 [[package]]
 name = "which"
@@ -9522,7 +10284,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -10288,13 +11050,3 @@ checksum = "73ab332fe2f6680068f3582b16a24f90ad7096d5d39b974d1c0aff0125116f02"
 dependencies = [
  "simd-adler32",
 ]
-
-[[patch.unused]]
-name = "terraphim_agent"
-version = "1.21.13"
-source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
-
-[[patch.unused]]
-name = "terraphim_hooks"
-version = "1.21.13"
-source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
