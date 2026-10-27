@@ -27,7 +27,10 @@ offers:
   severity Hint, tag `Unnecessary`; Zed fades it with
   `unnecessary_code_fade`). With the opt-in `unknownTerms` setting, also warn
   on every occurrence of a word that matches no thesaurus term, each at its
-  own range.
+  own range. With the opt-in `edmScan` setting, Rust documents are scanned for
+  Explicit Deferral Markers and reported with source `terraphim-edm`; Critical
+  and High map to Error, Medium to Warning, Low to Information and Info to
+  Hint. These findings use bounded, UTF-16-safe whole-line ranges.
 - **Lab marks** - terraphim-editor's Lab engine (`terraphim_lab`): one
   diagnostic code per mark kind (`lab-typo`, `lab-punctuation`,
   `lab-weak-sentence`, `lab-long-sentence`, `lab-convoluted-sentence`,
@@ -190,6 +193,7 @@ key):
   "inlayHints": false,
   "ghostDiagnostics": true,
   "unknownTerms": false,
+  "edmScan": false,
   "reanchorOnSave": true,
   "lab": { "actions": [], "trigger": "save" }
 }
@@ -201,6 +205,7 @@ key):
 | `inlayHints` | `false` | `[i/n]` inlay hints (the capability is always advertised) |
 | `ghostDiagnostics` | `true` | faded hints over ghosted text |
 | `unknownTerms` | `false` | a Warning (`Unknown term: X`) on every occurrence of a word that is not part of any thesaurus match; off by default because against a real thesaurus nearly every ordinary word is unknown |
+| `edmScan` | `false` | scan open Rust source with `NegativeContributionScanner` and report Explicit Deferral Markers as `terraphim-edm` diagnostics; scanner exclusions and `terraphim: allow(stub)` suppression apply |
 | `reanchorOnSave` | `true` | re-anchor the annotation block against the body on save, with one `workspace/applyEdit` when something moved (see above) |
 | `lab.actions` | `[]` | Lab actions run automatically: `typos_and_punctuation`, `weakest_sentences`, `long_sentences`, `convoluted_sentences`, `off_tone`, `hedges_and_filler` |
 | `lab.trigger` | `"save"` | `save`: Lab marks and the trim preview are recomputed on open and save; `command`: only by the commands |

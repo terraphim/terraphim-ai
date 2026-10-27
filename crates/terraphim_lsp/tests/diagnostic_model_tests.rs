@@ -26,7 +26,7 @@ const LAB_DOC: &str = include_str!("../../terraphim_lsp_core/tests/fixtures/lab_
 const BROKEN: &str = "body\n\n```terraphim-alternatives\n{\n";
 
 fn uri() -> Url {
-    Url::parse("file:///tmp/model.md").unwrap()
+    Url::parse("file:///tmp/model.rs").unwrap()
 }
 
 struct Inbox(UnboundedReceiver<(String, Value)>);
@@ -84,8 +84,16 @@ fn capabilities(pull: bool, refresh: bool) -> ClientCapabilities {
 async fn start(
     client: ClientCapabilities,
 ) -> (LspService<TerraphimLspServer>, Inbox, ServerCapabilities) {
+    start_with_options(client, None).await
+}
+
+async fn start_with_options(
+    client: ClientCapabilities,
+    initialization_options: Option<Value>,
+) -> (LspService<TerraphimLspServer>, Inbox, ServerCapabilities) {
     let params = InitializeParams {
         capabilities: client,
+        initialization_options,
         ..Default::default()
     };
     start_raw(

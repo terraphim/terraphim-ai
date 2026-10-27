@@ -1,10 +1,12 @@
 //! Diagnostic helpers for Terraphim LSP.
 //!
 //! Converts [`KgAnalysis`] results into LSP diagnostics: the core's own
-//! diagnostics (a malformed annotation block), ghost hints and, when the
-//! `unknownTerms` setting is on, one warning per unknown-word occurrence.
+//! diagnostics (a malformed annotation block), ghost hints, opt-in Explicit
+//! Deferral Marker findings and, when the `unknownTerms` setting is on, one
+//! warning per unknown-word occurrence.
 
 use terraphim_lsp_core::LineIndex;
+use terraphim_types::{FindingSeverity, ReviewFinding};
 use tower_lsp::lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 
 use crate::convert;
@@ -73,6 +75,41 @@ pub fn ghost_diagnostics(analysis: &KgAnalysis, text: &str) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// Convert a scanner [`ReviewFinding`] into an LSP diagnostic.
+///
+/// The scanner reports one-based lines but no columns. The range therefore
+/// covers the content of that line, using the server's UTF-16-aware position
+/// model rather than the predecessor's unbounded `u32::MAX` end column.
+pub fn review_finding_diagnostic(finding: &ReviewFinding, index: &LineIndex) -> Diagnostic {
+    let line = finding.line.saturating_sub(1);
+    let start_byte = index.byte_offset(terraphim_lsp_core::LinePosition { line, character: 0 });
+    let end_byte = index.byte_offset(terraphim_lsp_core::LinePosition {
+        line,
+        character: u32::MAX,
+    });
+
+    Diagnostic {
+        range: convert::byte_range(index, start_byte, end_byte),
+        severity: Some(review_severity(finding.severity)),
+        code: None,
+        code_description: None,
+        source: Some("terraphim-edm".to_string()),
+        message: finding.finding.clone(),
+        related_information: None,
+        tags: None,
+        data: None,
+    }
+}
+
+fn review_severity(severity: FindingSeverity) -> DiagnosticSeverity {
+    match severity {
+        FindingSeverity::Critical | FindingSeverity::High => DiagnosticSeverity::ERROR,
+        FindingSeverity::Medium => DiagnosticSeverity::WARNING,
+        FindingSeverity::Low => DiagnosticSeverity::INFORMATION,
+        FindingSeverity::Info => DiagnosticSeverity::HINT,
+    }
+}
+
 fn unknown_term_diagnostic(term: &str, range: Range) -> Diagnostic {
     Diagnostic {
         range,
@@ -91,6 +128,7 @@ fn unknown_term_diagnostic(term: &str, range: Range) -> Diagnostic {
 mod tests {
     use super::*;
     use terraphim_lsp_core::KgEngine;
+    use terraphim_types::{FindingCategory, ReviewFinding};
     use tower_lsp::lsp_types::Position;
 
     use crate::kg_analysis::UnknownTerm;
@@ -126,6 +164,48 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    fn review_finding(line: u32, severity: FindingSeverity) -> ReviewFinding {
+        ReviewFinding {
+            file: "src/lib.rs".to_string(),
+            line,
+            severity,
+            category: FindingCategory::Quality,
+            finding: "Explicit deferral marker".to_string(),
+            suggestion: Some("Implement this code".to_string()),
+            confidence: 0.95,
+        }
+    }
+
+    #[test]
+    fn review_findings_use_bounded_utf16_line_ranges() {
+        let text = "😀 prefix\r\nlet answer = todo!();\n";
+        let diagnostic = review_finding_diagnostic(
+            &review_finding(2, FindingSeverity::High),
+            &LineIndex::new(text),
+        );
+        assert_eq!(diagnostic.range.start, Position::new(1, 0));
+        assert_eq!(diagnostic.range.end, Position::new(1, 21));
+        assert_eq!(diagnostic.source.as_deref(), Some("terraphim-edm"));
+        assert_eq!(diagnostic.message, "Explicit deferral marker");
+    }
+
+    #[test]
+    fn review_finding_severities_match_the_predecessor_mapping() {
+        for (severity, expected) in [
+            (FindingSeverity::Critical, DiagnosticSeverity::ERROR),
+            (FindingSeverity::High, DiagnosticSeverity::ERROR),
+            (FindingSeverity::Medium, DiagnosticSeverity::WARNING),
+            (FindingSeverity::Low, DiagnosticSeverity::INFORMATION),
+            (FindingSeverity::Info, DiagnosticSeverity::HINT),
+        ] {
+            assert_eq!(
+                review_finding_diagnostic(&review_finding(0, severity), &LineIndex::new("line"))
+                    .severity,
+                Some(expected)
+            );
+        }
     }
 
     #[test]

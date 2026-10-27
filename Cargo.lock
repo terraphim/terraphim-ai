@@ -8344,7 +8344,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_lsp"
-version = "1.22.0"
+version = "1.23.0"
 dependencies = [
  "criterion",
  "env_logger",
@@ -8356,6 +8356,7 @@ dependencies = [
  "tempfile",
  "terraphim_alternatives 0.1.0 (git+https://git.terraphim.cloud/terraphim/terraphim-editor.git?rev=05d0aa50151c131db4a3b30b56aba67c00add5fc)",
  "terraphim_lsp_core",
+ "terraphim_negative_contribution",
  "terraphim_types",
  "tokio",
  "tower 0.5.3",
@@ -8546,6 +8547,17 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "terraphim_negative_contribution"
+version = "0.1.1"
+source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
+checksum = "ffa0656575aa0d2f198972e0c66f8d0a738d0fd1223051f198706e6c6a268090"
+dependencies = [
+ "log",
+ "terraphim_automata 1.21.0",
+ "terraphim_types",
 ]
 
 [[package]]

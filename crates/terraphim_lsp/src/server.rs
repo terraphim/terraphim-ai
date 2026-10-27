@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, OnceLock, PoisonError};
 
 use serde_json::Value;
 use tokio::sync::RwLock;
@@ -25,6 +25,7 @@ use terraphim_lsp_core::{
     stash_range, stored_anchor_ranges, stored_span_at, trim_cuts, trim_done, trim_plan_for,
     trim_view,
 };
+use terraphim_negative_contribution::NegativeContributionScanner;
 use terraphim_types::Thesaurus;
 
 use crate::commands::{
@@ -33,7 +34,9 @@ use crate::commands::{
 };
 use crate::completion::{build_completions, word_at_position};
 use crate::convert;
-use crate::diagnostics::{core_diagnostics, ghost_diagnostics, unknown_term_diagnostics};
+use crate::diagnostics::{
+    core_diagnostics, ghost_diagnostics, review_finding_diagnostic, unknown_term_diagnostics,
+};
 use crate::handshake::{self, InitializeHint};
 use crate::kg_analysis::analyse_kg_document;
 use crate::settings::{LabSettings, LabTrigger, ServerSettings};
@@ -51,7 +54,8 @@ use crate::thesaurus::{
 ///   `publishDiagnostics` for the others (never both) - a
 ///   malformed `terraphim-alternatives` annotation block, faded
 ///   (`Unnecessary`) hints over ghosted text and, when the `unknownTerms`
-///   setting is on, a warning on every unknown-word occurrence
+///   setting is on, a warning on every unknown-word occurrence, plus opt-in
+///   Explicit Deferral Marker diagnostics when `edmScan` is on
 /// - `textDocument/codeAction` - "Replace with X" for every other synonym of
 ///   the KG term at the cursor, keeping capitalisation and fixing `a`/`an`,
 ///   and "Apply fix: X" for Lab typo and punctuation marks
@@ -131,6 +135,9 @@ pub struct TerraphimLspServer {
     refresh_hint: Option<bool>,
     /// Current settings. A std lock: it is never held across an `.await`.
     settings: std::sync::RwLock<ServerSettings>,
+    /// Lazily initialised scanner for opt-in Explicit Deferral Marker
+    /// diagnostics. Servers that never enable the provider pay no setup cost.
+    edm_scanner: OnceLock<NegativeContributionScanner>,
     /// The Lab engine's configuration (embedded default lists), or `None`
     /// if they failed to load.
     lab_config: Option<Arc<LabConfig>>,
@@ -163,6 +170,9 @@ impl Kg {
 struct OpenDocument {
     text: String,
     version: i32,
+    /// Language identifier supplied when the document was opened. Changes do
+    /// not repeat it, so it remains attached to the document incarnation.
+    language_id: Arc<str>,
     /// Automatic reanchor reserved for this exact document version/incarnation.
     reanchoring: Option<u64>,
     /// Lab actions requested for this document through `terraphim.lab.mark`,
@@ -404,6 +414,7 @@ impl TerraphimLspServer {
             diagnostic_refresh: AtomicBool::new(false),
             refresh_hint: None,
             settings: std::sync::RwLock::new(ServerSettings::default()),
+            edm_scanner: OnceLock::new(),
             lab_config: LabConfig::with_defaults()
                 .inspect_err(|error| {
                     log::error!("terraphim_lsp: Lab engine unavailable: {error}");
@@ -628,7 +639,7 @@ impl TerraphimLspServer {
     /// Record the latest text and version of a document. Requested Lab
     /// actions and the trim level survive; their results, computed for the
     /// old text, are dropped.
-    async fn store_document(&self, uri: &Url, text: &str, version: i32) {
+    async fn store_document(&self, uri: &Url, text: &str, version: i32, language_id: Option<&str>) {
         let mut documents = self.documents.write().await;
         if documents
             .get(uri)
@@ -640,6 +651,9 @@ impl TerraphimLspServer {
         let document = documents.entry(uri.clone()).or_default();
         document.text = text.to_string();
         document.version = version;
+        if let Some(language_id) = language_id {
+            document.language_id = Arc::from(language_id);
+        }
         document.reanchoring = None;
         document.generation += 1;
         document.lab.clear();
@@ -928,10 +942,10 @@ impl TerraphimLspServer {
     }
 
     /// Every diagnostic for a document: unknown terms (when enabled), a
-    /// malformed annotation block, ghost hints (when enabled), Lab marks and
-    /// trim candidates. Pushed and pulled diagnostics both come from here, so
-    /// they always agree.
-    fn diagnostics_for(&self, document: &OpenDocument) -> Vec<Diagnostic> {
+    /// malformed annotation block, ghost hints (when enabled), opt-in EDM
+    /// findings, Lab marks and trim candidates. Pushed and pulled diagnostics
+    /// both come from here, so they always agree.
+    fn diagnostics_for(&self, uri: &Url, document: &OpenDocument) -> Vec<Diagnostic> {
         let text = document.text.as_str();
         let settings = self.settings();
         let analysis = analyse_kg_document(text, &self.kg().engine);
@@ -943,6 +957,25 @@ impl TerraphimLspServer {
         diagnostics.extend(core_diagnostics(&analysis, text));
         if settings.ghost_diagnostics {
             diagnostics.extend(ghost_diagnostics(&analysis, text));
+        }
+        if settings.edm_scan
+            && (document.language_id.as_ref() == "rust" || uri.path().ends_with(".rs"))
+        {
+            let path = uri
+                .to_file_path()
+                .ok()
+                .and_then(|path| path.to_str().map(str::to_owned))
+                .unwrap_or_else(|| uri.path().to_string());
+            let scanner = self
+                .edm_scanner
+                .get_or_init(NegativeContributionScanner::new);
+            let index = LineIndex::new(text);
+            diagnostics.extend(
+                scanner
+                    .scan_file(&path, text)
+                    .iter()
+                    .map(|finding| review_finding_diagnostic(finding, &index)),
+            );
         }
         let trim = document
             .trim
@@ -966,7 +999,7 @@ impl TerraphimLspServer {
         if self.pull_diagnostics.load(Ordering::Relaxed) {
             return;
         }
-        let diagnostics = self.diagnostics_for(document);
+        let diagnostics = self.diagnostics_for(uri, document);
         self.send_push(uri.clone(), diagnostics, Some(document.version))
             .await;
     }
@@ -2126,10 +2159,16 @@ impl LanguageServer for TerraphimLspServer {
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
         let uri = params.text_document.uri;
         let text = params.text_document.text;
+        let language_id = params.text_document.language_id;
         // Opening starts a new client version sequence, including version 0.
         self.documents.write().await.remove(&uri);
-        self.store_document(&uri, &text, params.text_document.version)
-            .await;
+        self.store_document(
+            &uri,
+            &text,
+            params.text_document.version,
+            Some(&language_id),
+        )
+        .await;
         if self.settings().lab.trigger == LabTrigger::Save {
             self.refresh_lab_and_publish(&uri).await;
         } else {
@@ -2170,7 +2209,7 @@ impl LanguageServer for TerraphimLspServer {
         let uri = params.text_document.uri;
         let version = params.text_document.version;
         if let Some(change) = params.content_changes.into_iter().last() {
-            self.store_document(&uri, &change.text, version).await;
+            self.store_document(&uri, &change.text, version, None).await;
             self.push_open(&uri).await;
         }
     }
@@ -2410,14 +2449,10 @@ impl LanguageServer for TerraphimLspServer {
         &self,
         params: DocumentDiagnosticParams,
     ) -> Result<DocumentDiagnosticReportResult> {
-        let document = self
-            .documents
-            .read()
-            .await
-            .get(&params.text_document.uri)
-            .cloned();
+        let uri = &params.text_document.uri;
+        let document = self.documents.read().await.get(uri).cloned();
         let items = document
-            .map(|document| self.diagnostics_for(&document))
+            .map(|document| self.diagnostics_for(uri, &document))
             .unwrap_or_default();
 
         Ok(DocumentDiagnosticReportResult::Report(
@@ -3087,6 +3122,35 @@ mod tests {
         move |document: &mut OpenDocument| document.lab_actions.push(action)
     }
 
+    #[test]
+    fn edm_scanner_is_initialised_only_when_enabled() {
+        let (service, _socket) = server_without_thesaurus();
+        let server = service.inner();
+        let document = OpenDocument {
+            text: "fn value() { todo!() }\n".to_string(),
+            language_id: Arc::from("rust"),
+            ..OpenDocument::default()
+        };
+
+        assert!(server.edm_scanner.get().is_none());
+        assert!(server.diagnostics_for(&uri(), &document).is_empty());
+        assert!(server.edm_scanner.get().is_none());
+
+        server.set_settings(ServerSettings {
+            edm_scan: true,
+            ..ServerSettings::default()
+        });
+        assert_eq!(
+            server
+                .diagnostics_for(&Url::parse("file:///tmp/lazy.rs").unwrap(), &document)
+                .iter()
+                .filter(|diagnostic| diagnostic.source.as_deref() == Some("terraphim-edm"))
+                .count(),
+            1
+        );
+        assert!(server.edm_scanner.get().is_some());
+    }
+
     /// The steps of a Lab command are driven one by one, so these tests do
     /// not depend on scheduling: an edit landing between snapshot and
     /// install always wins.
@@ -3094,13 +3158,13 @@ mod tests {
     async fn an_edit_during_a_lab_command_wins() {
         let (service, _socket) = server_without_thesaurus();
         let server = service.inner();
-        server.store_document(&uri(), LAB_DOC, 1).await;
+        server.store_document(&uri(), LAB_DOC, 1, None).await;
         let job = server
             .begin_lab_update(&uri(), Some(1), request(LabAction::HedgesAndFiller))
             .await
             .unwrap();
         let edited = LAB_DOC.replacen("I think ", "", 1);
-        server.store_document(&uri(), &edited, 2).await;
+        server.store_document(&uri(), &edited, 2, None).await;
         let error = server.finish_lab_update(&uri(), job).await.unwrap_err();
         assert_eq!(error.code, tower_lsp::jsonrpc::ErrorCode::ContentModified);
         let document = installed(server).await;
@@ -3117,14 +3181,14 @@ mod tests {
     async fn results_for_a_superseded_version_are_dropped() {
         let (service, _socket) = server_without_thesaurus();
         let server = service.inner();
-        server.store_document(&uri(), LAB_DOC, 1).await;
+        server.store_document(&uri(), LAB_DOC, 1, None).await;
         let job = {
             let mut documents = server.documents.write().await;
             let document = documents.get_mut(&uri()).unwrap();
             document.lab_actions = vec![LabAction::HedgesAndFiller];
             server.lab_job(document)
         };
-        server.store_document(&uri(), "Edited.", 2).await;
+        server.store_document(&uri(), "Edited.", 2, None).await;
         let results = server.run_lab_job(job.clone()).await.expect("Lab engine");
         assert!(!results.lab.is_empty(), "the run itself found marks");
         assert!(matches!(
@@ -3141,7 +3205,7 @@ mod tests {
     async fn an_older_snapshot_never_overwrites_newer_lab_state() {
         let (service, _socket) = server_without_thesaurus();
         let server = service.inner();
-        server.store_document(&uri(), LAB_DOC, 1).await;
+        server.store_document(&uri(), LAB_DOC, 1, None).await;
         let trim_job = server
             .begin_lab_update(&uri(), Some(1), |document| {
                 document.trim_level = Some(TrimLevel::Slight);
@@ -3185,7 +3249,7 @@ mod tests {
     async fn a_clear_supersedes_a_preview_in_flight() {
         let (service, _socket) = server_without_thesaurus();
         let server = service.inner();
-        server.store_document(&uri(), LAB_DOC, 1).await;
+        server.store_document(&uri(), LAB_DOC, 1, None).await;
         let job = server
             .begin_lab_update(&uri(), None, |document| {
                 document.trim_level = Some(TrimLevel::Half);
