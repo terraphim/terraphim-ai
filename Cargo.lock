@@ -5441,7 +5441,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.13.0",
+ "itertools 0.14.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -7823,7 +7823,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "strsim",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_command_runtime",
  "terraphim_config",
  "terraphim_hooks",
@@ -7831,7 +7831,7 @@ dependencies = [
  "terraphim_middleware",
  "terraphim_orchestrator",
  "terraphim_persistence",
- "terraphim_rolegraph 1.20.4 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
+ "terraphim_rolegraph 1.20.2",
  "terraphim_service",
  "terraphim_sessions 1.21.1",
  "terraphim_settings 1.20.2",
@@ -7944,8 +7944,8 @@ dependencies = [
  "serde_json",
  "terraphim_agent_messaging 1.19.2 (registry+https://github.com/rust-lang/crates.io-index)",
  "terraphim_agent_supervisor 1.19.2 (registry+https://github.com/rust-lang/crates.io-index)",
- "terraphim_automata 1.22.0",
- "terraphim_rolegraph 1.20.4 (registry+https://github.com/rust-lang/crates.io-index)",
+ "terraphim_automata 1.21.0",
+ "terraphim_rolegraph 1.20.4",
  "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
@@ -7968,8 +7968,8 @@ dependencies = [
  "serde_json",
  "terraphim_agent_messaging 1.19.2 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
  "terraphim_agent_supervisor 1.19.2 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
- "terraphim_automata 1.22.0",
- "terraphim_rolegraph 1.20.4 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
+ "terraphim_automata 1.21.0",
+ "terraphim_rolegraph 1.20.2",
  "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
@@ -8028,10 +8028,10 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_config",
  "terraphim_persistence",
- "terraphim_rolegraph 1.20.4 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
+ "terraphim_rolegraph 1.20.2",
  "terraphim_service",
  "terraphim_settings 1.20.2",
  "terraphim_types",
@@ -8066,17 +8066,17 @@ dependencies = [
 
 [[package]]
 name = "terraphim_automata"
-version = "1.22.0"
+version = "1.21.0"
 source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
-checksum = "15f0181d47fb1a4289f10c600a679ba9396388564b4d7affed36be960d947b59"
+checksum = "a1fcd49ac4c9a3efd5afaff26f4d8aba4d17fbcc8fc0a8f0e3dc3329f3324ef5"
 dependencies = [
  "ahash 0.8.12",
  "aho-corasick",
  "bincode",
+ "cached",
  "fst",
  "getrandom 0.3.4",
  "log",
- "memoize",
  "regex",
  "reqwest 0.12.28",
  "serde",
@@ -8087,6 +8087,7 @@ dependencies = [
  "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
+ "walkdir",
 ]
 
 [[package]]
@@ -8171,9 +8172,9 @@ dependencies = [
  "schemars 0.8.22",
  "serde",
  "serde_json",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_persistence",
- "terraphim_rolegraph 1.20.4 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
+ "terraphim_rolegraph 1.20.2",
  "terraphim_settings 1.20.2",
  "terraphim_types",
  "thiserror 1.0.69",
@@ -8233,7 +8234,7 @@ dependencies = [
  "notify 8.2.0",
  "notify-debouncer-full",
  "parking_lot 0.12.5",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_types",
  "tracing",
 ]
@@ -8280,7 +8281,7 @@ dependencies = [
  "terraphim-firecracker",
  "terraphim_agent_evolution 1.20.2",
  "terraphim_multi_agent 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
- "terraphim_rolegraph 1.20.4 (registry+https://github.com/rust-lang/crates.io-index)",
+ "terraphim_rolegraph 1.20.4",
  "terraphim_service",
  "terraphim_types",
  "thiserror 1.0.69",
@@ -8297,7 +8298,7 @@ dependencies = [
  "dirs 5.0.1",
  "serde",
  "serde_json",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_types",
  "thiserror 1.0.69",
 ]
@@ -8383,7 +8384,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_types",
 ]
 
@@ -8395,7 +8396,7 @@ checksum = "28b57721618d6d92a3ca09d070b1f5808d8b910e503067d0b0a38b166c1fb4ae"
 dependencies = [
  "serde",
  "serde_json",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_types",
 ]
 
@@ -8407,7 +8408,7 @@ dependencies = [
  "rand_core 0.10.1",
  "serde",
  "serde_json",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_persistence",
  "terraphim_sooth",
  "terraphim_types",
@@ -8470,11 +8471,11 @@ dependencies = [
  "serde",
  "serde_json",
  "terraphim-session-analyzer 1.21.1 (registry+https://github.com/rust-lang/crates.io-index)",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_config",
  "terraphim_file_search",
  "terraphim_persistence",
- "terraphim_rolegraph 1.20.4 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
+ "terraphim_rolegraph 1.20.2",
  "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
@@ -8502,10 +8503,10 @@ dependencies = [
  "serde_json",
  "terraphim_agent_evolution 1.20.4",
  "terraphim_agent_registry 1.19.2 (registry+https://github.com/rust-lang/crates.io-index)",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_config",
  "terraphim_persistence",
- "terraphim_rolegraph 1.20.4 (registry+https://github.com/rust-lang/crates.io-index)",
+ "terraphim_rolegraph 1.20.4",
  "terraphim_service",
  "terraphim_types",
  "terraphim_usage 1.20.3 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -8535,10 +8536,10 @@ dependencies = [
  "serde_json",
  "terraphim_agent_evolution 1.20.2",
  "terraphim_agent_registry 1.19.2 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_config",
  "terraphim_persistence",
- "terraphim_rolegraph 1.20.4 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
+ "terraphim_rolegraph 1.20.2",
  "terraphim_service",
  "terraphim_types",
  "terraphim_usage 1.20.3 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
@@ -8555,7 +8556,7 @@ source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
 checksum = "ffa0656575aa0d2f198972e0c66f8d0a738d0fd1223051f198706e6c6a268090"
 dependencies = [
  "log",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_types",
 ]
 
@@ -8585,7 +8586,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "terraphim_agent_evolution 1.20.2",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_persistence",
  "terraphim_router",
  "terraphim_spawner 1.21.0 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
@@ -8662,10 +8663,10 @@ dependencies = [
  "tempfile",
  "terraphim-firecracker",
  "terraphim_agent_supervisor 1.19.2 (registry+https://github.com/rust-lang/crates.io-index)",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_config",
  "terraphim_mcp_search 0.1.3",
- "terraphim_rolegraph 1.20.4 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
+ "terraphim_rolegraph 1.20.2",
  "terraphim_service",
  "terraphim_types",
  "test-log",
@@ -8675,6 +8676,29 @@ dependencies = [
  "tokio-util",
  "ulid",
  "wait-timeout",
+]
+
+[[package]]
+name = "terraphim_rolegraph"
+version = "1.20.2"
+source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
+checksum = "ab633a304367605007cd9e278d0d4035630e1eb0251557697609b71c394327d0"
+dependencies = [
+ "ahash 0.8.12",
+ "aho-corasick",
+ "cached",
+ "itertools 0.14.0",
+ "log",
+ "regex",
+ "serde",
+ "serde_json",
+ "terraphim_automata 1.21.0",
+ "terraphim_types",
+ "thiserror 1.0.69",
+ "tokio",
+ "ulid",
+ "unicode-segmentation",
+ "url",
 ]
 
 [[package]]
@@ -8691,32 +8715,9 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_types",
  "thiserror 1.0.69",
- "tokio",
- "ulid",
- "unicode-segmentation",
- "url",
-]
-
-[[package]]
-name = "terraphim_rolegraph"
-version = "1.20.4"
-source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
-checksum = "6be6dda65a883e6e24e172f91cff6e500b1e5e48f6c384dcb41c023644b674e7"
-dependencies = [
- "ahash 0.8.12",
- "aho-corasick",
- "cached",
- "itertools 0.14.0",
- "log",
- "regex",
- "serde",
- "serde_json",
- "terraphim_automata 1.22.0",
- "terraphim_types",
- "thiserror 2.0.20",
  "tokio",
  "ulid",
  "unicode-segmentation",
@@ -8766,12 +8767,12 @@ dependencies = [
  "serial_test",
  "tempfile",
  "terraphim_agent",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_config",
  "terraphim_middleware",
  "terraphim_multi_agent 1.0.0 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
  "terraphim_persistence",
- "terraphim_rolegraph 1.20.4 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
+ "terraphim_rolegraph 1.20.2",
  "terraphim_service",
  "terraphim_settings 1.20.2",
  "terraphim_types",
@@ -8804,11 +8805,11 @@ dependencies = [
  "serde",
  "serde_json",
  "strsim",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_config",
  "terraphim_middleware",
  "terraphim_persistence",
- "terraphim_rolegraph 1.20.4 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
+ "terraphim_rolegraph 1.20.2",
  "terraphim_router",
  "terraphim_types",
  "thiserror 1.0.69",
@@ -8859,8 +8860,8 @@ dependencies = [
  "tempfile",
  "terraphim-markdown-parser 1.20.5",
  "terraphim-session-analyzer 1.21.1 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
- "terraphim_automata 1.22.0",
- "terraphim_rolegraph 1.20.4 (sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/)",
+ "terraphim_automata 1.21.0",
+ "terraphim_rolegraph 1.20.2",
  "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
@@ -8961,9 +8962,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_types"
-version = "1.22.3"
+version = "1.22.2"
 source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
-checksum = "e92580b4c80002d731975a9a9dc0f862e4a0d47394f1d09bd8eebdab17b6cb25"
+checksum = "96ff42e183731d28373e70a0f70a0b4bfb3ff4388ecffe02018e4a9b18db08c7"
 dependencies = [
  "ahash 0.8.12",
  "anyhow",
@@ -9145,7 +9146,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "terraphim_automata 1.22.0",
+ "terraphim_automata 1.21.0",
  "terraphim_orchestrator",
  "terraphim_types",
  "tokio",
@@ -11243,8 +11244,3 @@ checksum = "73ab332fe2f6680068f3582b16a24f90ad7096d5d39b974d1c0aff0125116f02"
 dependencies = [
  "simd-adler32",
 ]
-
-[[patch.unused]]
-name = "terraphim_rolegraph"
-version = "1.20.2"
-source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
