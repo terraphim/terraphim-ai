@@ -32,7 +32,6 @@ TOKEN=""
 
 # Monorepo-resident crates only (post-#1910 polyrepo extraction).
 CRATES=(
-  "terraphim_update"
   "terraphim_github_runner"
   "terraphim_gitea_runner"
   "terraphim_rlm"
