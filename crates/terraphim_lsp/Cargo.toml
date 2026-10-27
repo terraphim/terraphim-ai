@@ -16,7 +16,7 @@ readme = "README.md"
 
 [dependencies]
 same-file = "1.0.6"
-terraphim_negative_contribution = { version = "0.1.0", registry = "terraphim" }
+terraphim_negative_contribution = { version = "0.1.1", registry = "terraphim" }
 # Pure analysis core (also consumed in-process by terraphim-editor as WASM).
 terraphim_lsp_core = { path = "../terraphim_lsp_core", version = "1.23.0", registry = "terraphim" }
 terraphim_types = { version = "1.22.2", registry = "terraphim" }
