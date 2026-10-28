@@ -26,7 +26,7 @@ terraphim_automata = { version = "2.1.0", registry = "terraphim", default-featur
 terraphim_types = { version = "1.22.2", registry = "terraphim", default-features = false }
 # The editor's annotation-block parser and a/an rules, used directly so
 # both sides agree byte for byte (terraphim/terraphim-editor#67).
-terraphim_alternatives = { git = "https://git.terraphim.cloud/terraphim/terraphim-editor.git", rev = "05d0aa50151c131db4a3b30b56aba67c00add5fc", version = "0.1.0" }
+terraphim_alternatives = { git = "https://git.terraphim.cloud/terraphim/terraphim-editor.git", rev = "05d0aa50151c131db4a3b30b56aba67c00add5fc", version = "0.1.0", registry = "terraphim" }
 # The editor's Lab mark and trim engine, for Lab diagnostics and trim
 # candidates (terraphim/terraphim-editor#68).
 terraphim_lab = { version = "0.1", registry = "terraphim" }
