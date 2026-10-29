@@ -18,7 +18,7 @@ readme = "README.md"
 same-file = "1.0.6"
 terraphim_negative_contribution = { version = "0.1.1", registry = "terraphim" }
 # Pure analysis core (also consumed in-process by terraphim-editor as WASM).
-terraphim_lsp_core = { path = "../terraphim_lsp_core", version = "1.23.0", registry = "terraphim" }
+terraphim_lsp_core = { path = "../terraphim_lsp_core", version = "2.0.0", registry = "terraphim" }
 terraphim_types = { version = "1.22.2", registry = "terraphim" }
 tower-lsp = "0.20"
 tokio = { workspace = true }
@@ -34,7 +34,7 @@ tempfile = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 futures = "0.3"
 # Reads back the blocks the add-alternative command writes.
-terraphim_alternatives = { git = "https://git.terraphim.cloud/terraphim/terraphim-editor.git", rev = "05d0aa50151c131db4a3b30b56aba67c00add5fc", version = "0.1.0" }
+terraphim_alternatives = { version = "0.2.0", registry = "terraphim" }
 criterion = "0.8"
 
 [[bench]]
