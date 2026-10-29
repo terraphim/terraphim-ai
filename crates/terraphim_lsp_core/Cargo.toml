@@ -2,7 +2,7 @@
 name = "terraphim_lsp_core"
 # Its own version, ahead of the workspace: earlier private-registry releases
 # lack APIs required by the current terraphim_lsp implementation.
-version = "1.24.0"
+version = "2.0.0"
 edition.workspace = true
 rust-version.workspace = true
 authors = ["Terraphim Team <team@terraphim.ai>"]
