@@ -28,6 +28,7 @@ struct Server {
     base: String,
     dir: TempDir,
     data_dir: PathBuf,
+    env: Vec<(String, String)>,
 }
 
 impl Drop for Server {
@@ -146,11 +147,39 @@ async fn start(launch: Launch<'_>) -> Server {
             .expect("make persistence read-only");
     }
 
-    let log = std::fs::File::create(root.join("server.log")).expect("log file");
+    let env: Vec<(String, String)> = launch
+        .env
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    let child = spawn_server(root, &env);
+
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let mut server = Server {
+        child,
+        base: format!("http://{addr}"),
+        dir,
+        data_dir,
+        env,
+    };
+    wait_ready(&mut server).await;
+    server
+}
+
+/// Spawn the real binary on the settings, config and data under `root`.
+fn spawn_server(root: &Path, env: &[(String, String)]) -> Child {
+    let home = root.join("home");
+    let xdg_config = root.join("xdg-config");
+    let settings_dir = xdg_config.join("terraphim");
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("server.log"))
+        .expect("log file");
     let mut command = Command::new(env!("CARGO_BIN_EXE_terraphim_server"));
     command
         .arg("--config")
-        .arg(&config_path)
+        .arg(root.join("config.json"))
         .current_dir(root)
         .env_clear()
         .env("PATH", std::env::var("PATH").unwrap_or_default())
@@ -162,20 +191,19 @@ async fn start(launch: Launch<'_>) -> Server {
         .env("RUST_LOG", "info")
         .stdout(Stdio::null())
         .stderr(log.try_clone().expect("log handle"));
-    for (name, value) in &launch.env {
+    for (name, value) in env {
         command.env(name, value);
     }
-    let child = command.spawn().expect("spawn terraphim_server");
+    command.spawn().expect("spawn terraphim_server")
+}
 
-    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-    let mut server = Server {
-        child,
-        base: format!("http://{addr}"),
-        dir,
-        data_dir,
-    };
-    wait_ready(&mut server).await;
-    server
+/// Stop the server process and start a new one on the same port, settings,
+/// config file and data.
+async fn restart(server: &mut Server) {
+    let _ = server.child.kill();
+    let _ = server.child.wait();
+    server.child = spawn_server(server.dir.path(), &server.env);
+    wait_ready(server).await;
 }
 
 async fn wait_ready(server: &mut Server) {
@@ -749,6 +777,38 @@ async fn writes_need_a_current_if_match() {
         StatusCode::PRECONDITION_FAILED
     );
     assert_eq!(read_config(&server).await.0["selected_role"], "Reviewer");
+}
+
+/// The ETag is keyed per process: the same config read from a second server
+/// process carries a different tag, and the first process's tag is stale
+/// there, so the client simply reads again.
+#[tokio::test]
+async fn etags_differ_across_server_processes_for_the_same_config() {
+    let mut server = start(Launch::with_key()).await;
+    let (first_config, first_etag) = read_config(&server).await;
+    // Same config again in the same process: the tag is stable.
+    assert_eq!(read_config(&server).await.1, first_etag);
+
+    restart(&mut server).await;
+    let (second_config, second_etag) = read_config(&server).await;
+    assert_eq!(
+        first_config, second_config,
+        "both processes serve one config"
+    );
+    assert_ne!(first_etag, second_etag);
+
+    assert_eq!(
+        post_config(&server, &second_config, Some(&first_etag))
+            .await
+            .status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+    assert_eq!(
+        post_config(&server, &second_config, Some(&second_etag))
+            .await
+            .status(),
+        StatusCode::OK
+    );
 }
 
 /// Concurrent writers racing on one ETag: exactly one wins, every other write

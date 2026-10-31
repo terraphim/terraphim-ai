@@ -8661,6 +8661,7 @@ dependencies = [
  "clap",
  "env_logger",
  "futures-util",
+ "hmac 0.12.1",
  "log",
  "mime_guess",
  "portpicker",

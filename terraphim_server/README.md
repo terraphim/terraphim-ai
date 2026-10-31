@@ -56,7 +56,11 @@ and lowercasing, so `apiKey`, `API-KEY` and `db_password` all match while
 `"[REDACTED]"` back keeps the stored value; sending it where nothing is stored
 is a 400.
 
-`GET /config` returns an `ETag`. `POST /config` and `POST /config/selected_role`
+`GET /config` returns an opaque `ETag`: an HMAC-SHA256 of the full config under
+a random key drawn once per server process and never logged or stored. It
+changes with any change, including a secret-only one, but cannot be used to
+check a guess at a redacted secret, and a tag from before a restart no longer
+matches (read again). `POST /config` and `POST /config/selected_role`
 require `If-Match` with that value: missing is 428, stale is 412 (`*` and weak
 tags are not accepted). On 412 the desktop UI re-reads the config once and
 shows "configuration changed elsewhere, reloaded"; it does not retry the write. A write is validated (`selected_role` and

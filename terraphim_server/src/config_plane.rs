@@ -26,13 +26,15 @@
 //!   `authorization`) is replaced by `"[REDACTED]"` in responses. On write, a
 //!   `"[REDACTED]"` value keeps the stored secret; a marker with nothing stored
 //!   behind it is rejected.
-//! * **Optimistic concurrency.** `GET /config` carries an `ETag` (SHA-256 of
-//!   the canonical config JSON). Writes must send a matching `If-Match`: a
+//! * **Optimistic concurrency.** `GET /config` carries an opaque `ETag`
+//!   (HMAC-SHA256 of the canonical config JSON under a random key drawn once
+//!   per process, so it cannot be used to check guesses at redacted secrets,
+//!   and tags do not survive a restart). Writes must send a matching `If-Match`: a
 //!   missing header returns 428, a stale one 412.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::{
     Json,
@@ -42,6 +44,8 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
+use hmac::{Hmac, Mac};
+use rand::{TryRng, rngs::SysRng};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -574,13 +578,42 @@ fn matching_element<'a>(item: &Value, index: usize, stored: &'a [Value]) -> Opti
     stored.get(index)
 }
 
-/// Strong entity tag for a config: quoted hex SHA-256 of its canonical JSON
-/// (object keys sorted at every depth, so map iteration order is irrelevant).
+/// Strong entity tag for a config: quoted hex HMAC-SHA256 of its canonical
+/// JSON (object keys sorted at every depth, so map iteration order is
+/// irrelevant), keyed with [`etag_key`].
+///
+/// The tag covers the full, unredacted config, so a change to a secret alone
+/// still invalidates earlier tags. It is keyed rather than a plain digest
+/// because it is sent next to the redacted body: a plain hash would let a
+/// client confirm a guessed secret offline by re-hashing the config with the
+/// guess in place.
 pub fn config_etag(config: &impl serde::Serialize) -> serde_json::Result<String> {
     let canonical = canonicalise(serde_json::to_value(config)?);
-    let digest = Sha256::digest(serde_json::to_vec(&canonical)?);
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut mac = HmacSha256::new_from_slice(etag_key()).expect("HMAC takes a key of any length");
+    mac.update(&serde_json::to_vec(&canonical)?);
+    let hex: String = mac
+        .finalize()
+        .into_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     Ok(format!("\"{hex}\""))
+}
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// The ETag HMAC key: 32 bytes from the operating system RNG, drawn once per
+/// process on first use. It is never logged or persisted, so tags from an
+/// earlier process no longer match and the client simply reads again.
+fn etag_key() -> &'static [u8; 32] {
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut key = [0u8; 32];
+        SysRng
+            .try_fill_bytes(&mut key)
+            .expect("the operating system RNG must be available to key config ETags");
+        key
+    })
 }
 
 fn canonicalise(value: Value) -> Value {
@@ -1038,6 +1071,30 @@ mod tests {
         );
         let tag = config_etag(&a).unwrap();
         assert!(tag.starts_with('"') && tag.ends_with('"') && tag.len() == 66);
+    }
+
+    #[test]
+    fn etag_changes_when_only_a_secret_changes() {
+        let stored = stored_config();
+        let mut rotated = stored.clone();
+        rotated["roles"]["Engineer"]["llm_api_key"] = json!("sk-rotated");
+        assert_ne!(
+            config_etag(&stored).unwrap(),
+            config_etag(&rotated).unwrap()
+        );
+    }
+
+    #[test]
+    fn etag_is_not_a_plain_digest_of_the_config() {
+        // A plain SHA-256 would let a client confirm a guessed secret offline
+        // by re-hashing the redacted body with the guess filled in.
+        let config = stored_config();
+        let canonical = serde_json::to_vec(&canonicalise(config.clone())).unwrap();
+        let plain: String = Sha256::digest(&canonical)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_ne!(config_etag(&config).unwrap(), format!("\"{plain}\""));
     }
 
     #[test]
