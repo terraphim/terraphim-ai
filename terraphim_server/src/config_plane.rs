@@ -349,7 +349,7 @@ pub fn is_allowed_host(host: &str, allowed_hosts: &[String]) -> bool {
         || ip_literal
             .parse::<std::net::IpAddr>()
             .is_ok_and(|ip| ip.is_loopback())
-        || allowed_hosts.iter().any(|allowed| *allowed == name)
+        || allowed_hosts.contains(&name)
 }
 
 /// Axum middleware enforcing [`ConfigAuth`] on the config routes.
