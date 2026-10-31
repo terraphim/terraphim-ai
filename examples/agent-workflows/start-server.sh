@@ -37,14 +37,13 @@ echo "   - Haystack path from config: docs/src"
 echo "   - Knowledge graph path: docs/src/kg"
 echo "   - Working directory: $(pwd)"
 
-# Clear any existing saved config to force using our config file
-echo "🧹 Clearing any cached config to ensure fresh start..."
-rm -rf ~/.config/terraphim 2>/dev/null || true
-rm -rf ~/.cache/terraphim 2>/dev/null || true
-
-# Start the server and update config via REST API
+# Start the server with the intended config. `--config` uses the file as-is
+# and skips any persisted config, so neither clearing saved config nor a
+# post-start POST /config (which needs If-Match since #3543) is required.
 echo "🌟 Starting server..."
-cargo run --release &
+# Loopback mode (#3543): loopback bind, no key, config plane limited to loopback Hosts.
+TERRAPHIM_SERVER_HOSTNAME="127.0.0.1:8000" TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK=1 \
+    cargo run --release -- --config "$PROJECT_ROOT/terraphim_server/default/ollama_llama_config.json" &
 SERVER_PID=$!
 
 # Wait for server to be ready
@@ -62,15 +61,11 @@ for i in {1..30}; do
     sleep 1
 done
 
-# Update configuration via REST API
-echo "🔧 Updating server configuration via REST API..."
-if curl -s -X POST http://127.0.0.1:8000/config \
-    -H "Content-Type: application/json" \
-    -d @"$PROJECT_ROOT/terraphim_server/default/ollama_llama_config.json" \
-    > /dev/null; then
-    echo "✅ Configuration updated successfully!"
+# Confirm the config plane answers; -f makes any HTTP error fail the script.
+if curl -fsS http://127.0.0.1:8000/config > /dev/null; then
+    echo "✅ Configuration loaded from ollama_llama_config.json"
 else
-    echo "❌ Failed to update configuration"
+    echo "❌ Failed to read configuration"
     kill $SERVER_PID 2>/dev/null
     exit 1
 fi

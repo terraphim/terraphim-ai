@@ -7,7 +7,12 @@ mod tests {
     #[allow(unused_imports)]
     use ahash::AHashMap;
     use terraphim_automata::AutomataPath;
-    use terraphim_server::{CreateDocumentResponse, SearchResponse, Status, axum_server};
+    use terraphim_server::{
+        CreateDocumentResponse, SearchResponse, ServerSecurity, Status, axum_server_with_security,
+    };
+
+    /// Config-plane bearer key the test server is started with (#3543).
+    const CONFIG_API_KEY: &str = "integration-test-config-key";
 
     use std::{net::SocketAddr, time::Duration};
     use terraphim_config::{
@@ -123,9 +128,13 @@ mod tests {
             .expect("Failed to create config state");
 
         tokio::spawn(async move {
-            axum_server(server_hostname, config_state)
-                .await
-                .expect("Server failed to start");
+            axum_server_with_security(
+                server_hostname,
+                config_state,
+                ServerSecurity::with_api_key(CONFIG_API_KEY),
+            )
+            .await
+            .expect("Server failed to start");
         });
 
         server_hostname
@@ -275,7 +284,10 @@ mod tests {
     #[serial]
     async fn test_get_config() {
         let server = ensure_server_started().await;
-        let response = reqwest::get(format!("http://{server}/config"))
+        let response = reqwest::Client::new()
+            .get(format!("http://{server}/config"))
+            .bearer_auth(CONFIG_API_KEY)
+            .send()
             .await
             .unwrap();
         assert_eq!(response.status(), 200);
@@ -304,7 +316,13 @@ mod tests {
         let server = ensure_server_started().await;
         let config_url = format!("http://{server}/config");
 
-        let response = reqwest::get(&config_url).await.unwrap();
+        let response = reqwest::Client::new()
+            .get(&config_url)
+            .bearer_auth(CONFIG_API_KEY)
+            .send()
+            .await
+            .unwrap();
+        let etag = response.headers()["etag"].to_str().unwrap().to_string();
         let orig_config: ConfigResponse = response.json().await.unwrap();
         assert!(matches!(orig_config.status, Status::Success));
         assert_eq!(orig_config.config.default_role, "Default".into());
@@ -320,6 +338,8 @@ mod tests {
             .expect("Failed to create HTTP client");
         let response = client
             .post(&config_url)
+            .bearer_auth(CONFIG_API_KEY)
+            .header("If-Match", etag)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .body(serde_json::to_string(&new_config).unwrap())

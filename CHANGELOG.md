@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **terraphim_server config plane** (#3543). `/config*` needs `TERRAPHIM_SERVER_API_KEY` as a bearer key, except in loopback mode (loopback bind, no key, `TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK=1`), which the desktop app and all development start paths use (`scripts/run-dev-server.sh`, `yarn run server:dev`). Loopback mode refuses a `Host` that is not loopback or listed in `TERRAPHIM_SERVER_ALLOWED_HOSTS` (DNS rebinding); writes accept only `application/json` (415). Responses redact secrets as `"[REDACTED]"`, which writes send back unchanged to keep the stored value. `GET /config` carries an `ETag`; writes need it as `If-Match` (428 missing, 412 stale). CORS is an allow-list: Tauri origins plus `http://localhost:5173` and `http://127.0.0.1:5173`. The desktop UI uses one shared config client (`desktop/src/lib/configClient.ts`) for all of this and never sends a config key (a `VITE_*` value would be public in the bundle); remote deployments are out of scope for the browser UI. A whole-config save is sent only with the ETag of the snapshot this client read; without one it reloads and reports a conflict. The ETag is an opaque per-process HMAC. The TUI client (terraphim-clients) does not send `If-Match` yet, so its role writes get 428 until it is updated.
+
 ### Added
 
 - **terraphim-lsp 1.22.0-rc.3 and terraphim_lsp_core 1.23.0** (Zed editing of the terraphim-alternatives block; Refs terraphim/zed-terraphim#1). New since rc.2:

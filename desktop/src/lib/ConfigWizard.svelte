@@ -4,7 +4,9 @@ import { invoke } from '@tauri-apps/api/tauri';
 import { onMount } from 'svelte';
 import { get, writable } from 'svelte/store';
 
-import { configStore, is_tauri } from '$lib/stores';
+import { configEtag, configStore, is_tauri } from '$lib/stores';
+import { type ConfigSnapshot, configClient } from './configClient';
+import { submitConfigEdit } from './configEdit';
 // Import generated types
 import type {
 	ConfigId,
@@ -139,6 +141,10 @@ const _availableThemes = [
 	'yeti',
 ];
 
+// The confirmed config (and its ETag) the wizard draft was made from. A save
+// merges the draft into this config and is sent against this version only.
+let draftBase: ConfigSnapshot = { config: get(configStore) as any, etag: get(configEtag) };
+
 $effect(() => {
 	(async () => {
 		try {
@@ -146,12 +152,12 @@ $effect(() => {
 			if (get(is_tauri)) {
 				schemaJson = await invoke('get_config_schema');
 			} else {
-				const res = await fetch('/config/schema');
-				schemaJson = await res.json();
+				schemaJson = await configClient().getSchema();
 			}
 			schema.set(schemaJson);
-			// initialize draft from existing config
+			// initialize draft from existing config, keeping the version it came from
 			const current: any = get(configStore);
+			draftBase = { config: current, etag: get(configEtag) };
 			if (current?.id) {
 				draft.update((d) => ({
 					...d,
@@ -258,7 +264,8 @@ async function _fetchLlmModels(roleIdx: number) {
 
 let currentStep = 1;
 const totalSteps = 3;
-let __saveStatus = ''; // 'success' or 'error'
+let __saveStatus = $state(''); // 'success', 'conflict' or 'error'
+let __saveMessage = $state('');
 function __next() {
 	if (currentStep < totalSteps) currentStep += 1;
 }
@@ -355,7 +362,7 @@ function _handleParameterKeyChange(roleIdx: number, hsIdx: number, oldKey: strin
 
 async function __save() {
 	const data = get(draft);
-	const existing = get(configStore) as any;
+	const existing = draftBase.config as any;
 	const updated = { ...existing } as any;
 	updated.id = data.id;
 	updated.global_shortcut = data.global_shortcut;
@@ -368,6 +375,10 @@ async function __save() {
 		// clean key by removing potential wrapping quotes
 		const cleanKey = key.replace(/^"|"$/g, '');
 		rolesMap[cleanKey] = {
+			// Start from the stored role so fields the form does not show, in
+			// particular secrets the server returns as "[REDACTED]", are sent
+			// back unchanged and the server keeps them (#3543).
+			...(existing.roles?.[key] ?? {}),
 			// Preserve `extra` from existing config, or default for new roles.
 			extra: existing.roles?.[key]?.extra ?? {},
 
@@ -416,6 +427,9 @@ async function __save() {
 		if (typeof r.llm_auto_summarize === 'boolean')
 			extraUpdates.llm_auto_summarize = r.llm_auto_summarize;
 		rolesMap[cleanKey].extra = { ...(rolesMap[cleanKey].extra || {}), ...extraUpdates };
+		if (!r.openrouter_enabled && 'openrouter_enabled' in rolesMap[cleanKey]) {
+			rolesMap[cleanKey].openrouter_enabled = false;
+		}
 	});
 	updated.roles = rolesMap;
 
@@ -426,19 +440,23 @@ async function __save() {
 	updated.selected_role = updated.default_role;
 
 	try {
-		if (get(is_tauri)) {
-			await invoke('update_config', { configNew: updated });
-		} else {
-			const response = await fetch('/config', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(updated),
-			});
-			if (!response.ok) {
-				throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-			}
+		// The store changes only from the server's answer.
+		const outcome = await submitConfigEdit(
+			{ config: updated, etag: draftBase.etag },
+			{ tauri: get(is_tauri), client: configClient() }
+		);
+		if (outcome.kind === 'keep') {
+			throw new Error(outcome.notice || 'Saving configuration was not confirmed');
 		}
-		configStore.set(updated);
+		draftBase = outcome.snapshot;
+		configEtag.set(outcome.snapshot.etag);
+		configStore.set(outcome.snapshot.config as any);
+		if (outcome.notice) {
+			// Not saved: another writer changed the config. Show the reload.
+			__saveStatus = 'conflict';
+			__saveMessage = outcome.notice;
+			return;
+		}
 		__saveStatus = 'success';
 		setTimeout(() => {
 			__saveStatus = '';
@@ -446,6 +464,7 @@ async function __save() {
 	} catch (e) {
 		console.error(e);
 		__saveStatus = 'error';
+		__saveMessage = e instanceof Error ? e.message : String(e);
 		setTimeout(() => {
 			__saveStatus = '';
 		}, 3000); // Clear status after 3 seconds
@@ -476,6 +495,14 @@ function _closeWizard() {
     <div class="notification is-danger" data-testid="wizard-error">
       <button class="delete" on:click={() => __saveStatus = ''}></button>
       Failed to _save configuration. Please try again.
+      {#if __saveMessage}<br />{__saveMessage}{/if}
+    </div>
+  {/if}
+
+  {#if __saveStatus === 'conflict'}
+    <div class="notification is-warning" data-testid="wizard-conflict">
+      <button class="delete" aria-label="Dismiss" on:click={() => __saveStatus = ''}></button>
+      {__saveMessage}
     </div>
   {/if}
   {#if currentStep === 1}

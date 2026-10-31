@@ -14,7 +14,10 @@ services:
     environment:
       - RUST_LOG=info
       - LOG_LEVEL=info
+      # Non-loopback bind: /config needs TERRAPHIM_SERVER_API_KEY (passed through
+      # from the host environment); without it config requests get 403 (#3543).
       - TERRAPHIM_SERVER_HOSTNAME=0.0.0.0:8000
+      - TERRAPHIM_SERVER_API_KEY
       - TERRAPHIM_SERVER_API_ENDPOINT=http://localhost:8000/api
       - RUST_BACKTRACE=1
     healthcheck:

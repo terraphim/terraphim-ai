@@ -27,6 +27,10 @@ const is_tauri = writable<boolean>(false);
 const _atomic_configured = writable<boolean>(false);
 const serverUrl = writable<string>(`${CONFIG.ServerURL}/documents/search`);
 const configStore = writable<Config>(defaultConfig); // Store the whole config object
+// ETag of the server snapshot in configStore (null before a REST read and in
+// Tauri). Always set together with configStore, so an editor that copies both
+// at once holds a draft and the version it came from (issue #3543).
+const configEtag = writable<string | null>(null);
 const isInitialSetupComplete = writable<boolean>(false);
 
 // Roles should be an array of Role objects - using generated Role type
@@ -80,6 +84,7 @@ const showSessionList = writable<boolean>(false);
 const contexts = writable<ContextItem[]>([]);
 
 export {
+	configEtag,
 	configStore,
 	input,
 	is_tauri,

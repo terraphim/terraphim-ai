@@ -4,7 +4,10 @@
 mod tests {
     use ahash::AHashMap;
 
-    use terraphim_server::{Status, axum_server};
+    use terraphim_server::{ServerSecurity, Status, axum_server_with_security};
+
+    /// Config-plane bearer key the test server is started with (#3543).
+    const CONFIG_API_KEY: &str = "integration-test-config-key";
 
     use std::{net::SocketAddr, time::Duration};
     use terraphim_config::{
@@ -80,9 +83,13 @@ mod tests {
             .expect("Failed to create config state");
 
         tokio::spawn(async move {
-            axum_server(server_hostname, config_state)
-                .await
-                .expect("Server failed to start");
+            axum_server_with_security(
+                server_hostname,
+                config_state,
+                ServerSecurity::with_api_key(CONFIG_API_KEY),
+            )
+            .await
+            .expect("Server failed to start");
         });
 
         server_hostname
@@ -199,6 +206,7 @@ mod tests {
 
         let response = client
             .get(format!("http://{server}/config"))
+            .bearer_auth(CONFIG_API_KEY)
             .send()
             .await
             .unwrap();

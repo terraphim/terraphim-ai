@@ -45,6 +45,9 @@ WORKDIR /home/terraphim
 RUN mkdir -p .config/terraphim
 
 # Environment variables
+# Non-loopback bind: the /config endpoints need TERRAPHIM_SERVER_API_KEY
+# (bearer key) and refuse requests with 403 without it; loopback mode never
+# applies here (#3543).
 ENV TERRAPHIM_SERVER_HOSTNAME="0.0.0.0:8000"
 ENV TERRAPHIM_SERVER_API_ENDPOINT="http://localhost:8000/api"
 ENV RUST_LOG="info"

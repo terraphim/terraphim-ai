@@ -38,12 +38,16 @@ describe('Agent Workflow Integration Tests', () => {
 				'--',
 				'--config',
 				'terraphim_server/default/ollama_llama_config.json',
-				'--port',
-				TEST_CONFIG.serverPort.toString(),
 			],
 			{
 				stdio: 'pipe',
 				cwd: process.cwd() + '/..',
+				// Loopback mode (#3543): loopback bind, no key, config plane open to loopback Hosts.
+				env: {
+					...process.env,
+					TERRAPHIM_SERVER_HOSTNAME: `127.0.0.1:${TEST_CONFIG.serverPort}`,
+					TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK: '1',
+				},
 			}
 		);
 

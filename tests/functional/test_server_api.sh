@@ -19,9 +19,11 @@ echo "=== Terraphim Server API Functional Test ===" | tee $TEST_LOG
 echo "Started at: $(date)" | tee -a $TEST_LOG
 echo "" | tee -a $TEST_LOG
 
-# Start server
+# Start server in loopback mode (#3543): loopback bind, no key, so the config
+# plane answers requests from this host only.
 echo "Starting server..." | tee -a $TEST_LOG
-$SERVER_BINARY &
+TERRAPHIM_SERVER_HOSTNAME="127.0.0.1:8000" TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK=1 \
+    $SERVER_BINARY &
 SERVER_PID=$!
 sleep 3
 
@@ -35,6 +37,8 @@ test_endpoint() {
     local data="$3"
     local expected="$4"
     local description="$5"
+    # Optional extra request header, for example "If-Match: <etag>".
+    local extra_header="${6:-}"
 
     echo -e "${YELLOW}Testing:${NC} $description" | tee -a $TEST_LOG
     echo "Endpoint: $method $endpoint" | tee -a $TEST_LOG
@@ -45,6 +49,7 @@ test_endpoint() {
     else
         response=$(curl -s -w "\nHTTP_STATUS:%{http_code}" -X "$method" \
             -H "Content-Type: application/json" \
+            ${extra_header:+-H "$extra_header"} \
             -d "$data" \
             "$SERVER_URL$endpoint" || true)
     fi
@@ -83,7 +88,12 @@ test_endpoint "GET" "/health" "" "OK" "Health check endpoint"
 
 # Configuration
 test_endpoint "GET" "/config" "" "status.*success" "Get configuration"
-test_endpoint "POST" "/config" '{"selected_role":"Default"}' "" "Update configuration"
+# Writes need the current ETag as If-Match (#3543): round-trip the config as read.
+config_headers=$(mktemp)
+current_config=$(curl -fsS -D "$config_headers" "$SERVER_URL/config" | jq -c '.config')
+config_etag=$(tr -d '\r' < "$config_headers" | sed -n 's/^[Ee][Tt][Aa][Gg]: //p')
+rm -f "$config_headers"
+test_endpoint "POST" "/config" "$current_config" "status.*success" "Update configuration" "If-Match: $config_etag"
 
 # Search
 test_endpoint "POST" "/search" '{"query":"test","role":"Default"}' "" "Search documents"

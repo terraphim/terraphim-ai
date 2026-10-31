@@ -5,7 +5,9 @@ use serial_test::serial;
 use tokio::time::sleep;
 
 use terraphim_config::{Config, ConfigState};
-use terraphim_server::{ConfigResponse, SearchResponse, axum_server};
+use terraphim_server::{ConfigResponse, SearchResponse, ServerSecurity, axum_server_with_security};
+/// Config-plane bearer key the test server is started with (#3543).
+const CONFIG_API_KEY: &str = "integration-test-config-key";
 
 /// Integration test for Knowledge Graph term to document lookup functionality
 ///
@@ -86,7 +88,13 @@ async fn test_kg_term_to_document_lookup() {
     // Start the server
     let server_addr = "127.0.0.1:8001".parse().unwrap();
     let server_handle = tokio::spawn(async move {
-        if let Err(e) = axum_server(server_addr, config_state).await {
+        if let Err(e) = axum_server_with_security(
+            server_addr,
+            config_state,
+            ServerSecurity::with_api_key(CONFIG_API_KEY),
+        )
+        .await
+        {
             log::error!("Server error: {:?}", e);
         }
     });
@@ -115,6 +123,7 @@ async fn test_kg_term_to_document_lookup() {
     log::info!("🧪 Testing config endpoint");
     let config_response = client
         .get(format!("{}/config", base_url))
+        .bearer_auth(CONFIG_API_KEY)
         .timeout(Duration::from_secs(10))
         .send()
         .await;
@@ -295,7 +304,13 @@ async fn test_kg_term_lookup_invalid_role() {
     // Start the server
     let server_addr = "127.0.0.1:8002".parse().unwrap();
     let server_handle = tokio::spawn(async move {
-        if let Err(e) = axum_server(server_addr, config_state).await {
+        if let Err(e) = axum_server_with_security(
+            server_addr,
+            config_state,
+            ServerSecurity::with_api_key(CONFIG_API_KEY),
+        )
+        .await
+        {
             log::error!("Server error: {:?}", e);
         }
     });

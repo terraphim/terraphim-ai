@@ -124,10 +124,14 @@ async function testAtomicBase64Fix() {
     // Test 4: Try to update the Terraphim server with the fixed config
     console.log('🔧 Testing Terraphim server update with fixed config...');
 
+    // Writes need the current ETag from GET /config as If-Match (#3543).
+    const currentConfig = await fetch('http://localhost:8000/config');
+    const etag = currentConfig.headers.get('etag') ?? '';
     const updateResponse = await fetch('http://localhost:8000/config', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        'If-Match': etag,
       },
       body: JSON.stringify(testConfig)
     });

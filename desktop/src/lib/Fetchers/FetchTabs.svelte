@@ -1,45 +1,44 @@
 <script lang="ts">
 // @ts-nocheck
-import { invoke } from '@tauri-apps/api/tauri';
 import { Agent } from '@tomic/lib';
 import { store } from '@tomic/svelte';
 import { Button, Field, Input, Select, Switch } from 'svelma';
 // import { JSONEditor } from 'svelte-jsoneditor'; // Removed - using textarea instead
 import { Route } from 'tinro';
-import { configStore, is_tauri } from '$lib/stores';
-import { CONFIG } from '../../config';
+import { configEtag, configStore, is_tauri } from '$lib/stores';
+import { configClient, parseConfigText } from '../configClient';
+import { submitConfigEdit } from '../configEdit';
 import FetchRole from './FetchRole.svelte';
 
 let _content = $state({
 	json: $configStore,
 });
-function _handleChange(updatedContent) {
-	console.log('contents changed:', updatedContent);
-	console.log('is tauri', $is_tauri);
-	configStore.update((config) => {
-		config = updatedContent.json;
-		return config;
-	});
-	if (is_tauri) {
-		console.log('Updating config on server');
-		invoke('update_config', { configNew: updatedContent.json })
-			.then((res) => {
-				console.log(`Message: ${res}`);
-			})
-			.catch((e) => console.error(e));
-	} else {
-		// post to server using /api/config
-		const configURL = `${CONFIG.ServerURL}/config/`;
-		fetch(configURL, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify(updatedContent.json),
-		});
+// ETag of the server snapshot the text above was drafted from.
+let draftEtag = $state<string | null>($configEtag);
+// Notice shown after a refused or conflicting write.
+let configNotice = $state('');
+async function _handleChange(updatedContent) {
+	let next: Record<string, any>;
+	try {
+		next = parseConfigText(updatedContent.json);
+	} catch (e) {
+		configNotice = `Not valid JSON: ${e instanceof Error ? e.message : String(e)}`;
+		return;
 	}
-	_content = updatedContent;
-	_content;
+	// "[REDACTED]" values are sent back unchanged so the server keeps them.
+	// The store changes only from the server's answer; on an error it keeps
+	// the last confirmed config and the draft stays in the editor.
+	const outcome = await submitConfigEdit(
+		{ config: next, etag: draftEtag },
+		{ tauri: $is_tauri, client: configClient() }
+	);
+	configNotice = outcome.notice;
+	if (outcome.kind === 'apply') {
+		configEtag.set(outcome.snapshot.etag);
+		configStore.set(outcome.snapshot.config);
+		_content = { json: outcome.snapshot.config };
+		draftEtag = outcome.snapshot.etag;
+	}
 }
 let isWiki = $state(false);
 let fetchUrl = $state(
@@ -171,6 +170,9 @@ $effect(() => {
         or Ctrl-R to see changes</i
       >
     </p>
+    {#if configNotice}
+      <p class="help is-warning" data-testid="config-notice">{configNotice}</p>
+    {/if}
     <div class="editor">
       <textarea class="textarea" rows="20" bind:value={_content.json} on:change={() => _handleChange(_content)} style="font-family: monospace;"></textarea>
     </div>

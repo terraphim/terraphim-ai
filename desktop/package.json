@@ -9,6 +9,7 @@
 	},
 	"scripts": {
 		"dev": "vite",
+		"server:dev": "bash ../scripts/run-dev-server.sh",
 		"build": "vite build",
 		"build:ci": "NODE_OPTIONS='--max-old-space-size=8192' npm run build",
 		"build:minimal": "vite build --mode minimal",
@@ -17,7 +18,7 @@
 		"check": "svelte-check --tsconfig ./tsconfig.json",
 		"check:ci": "svelte-check --tsconfig ./tsconfig.json --workspace src",
 		"test": "vitest",
-		"test:ci": "CI=true vitest run --reporter=verbose --no-coverage",
+		"test:ci": "bash scripts/test-ci.sh",
 		"test:watch": "vitest --watch",
 		"test:coverage": "vitest --coverage",
 		"test:ui": "vitest --ui",

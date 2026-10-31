@@ -5,7 +5,9 @@ use serial_test::serial;
 use tokio::time::sleep;
 
 use terraphim_config::{Config, ConfigState};
-use terraphim_server::{ConfigResponse, SearchResponse, axum_server};
+use terraphim_server::{ConfigResponse, SearchResponse, ServerSecurity, axum_server_with_security};
+/// Config-plane bearer key the test server is started with (#3543).
+const CONFIG_API_KEY: &str = "integration-test-config-key";
 
 /// Integration test for Python Engineer configuration with grep.app haystack
 ///
@@ -100,7 +102,13 @@ async fn test_python_engineer_grepapp_integration() {
     // Start server on a test port
     let server_addr = "127.0.0.1:8082".parse().unwrap();
     let server_handle = tokio::spawn(async move {
-        if let Err(e) = axum_server(server_addr, config_state).await {
+        if let Err(e) = axum_server_with_security(
+            server_addr,
+            config_state,
+            ServerSecurity::with_api_key(CONFIG_API_KEY),
+        )
+        .await
+        {
             log::error!("Server error: {:?}", e);
         }
     });
@@ -131,6 +139,7 @@ async fn test_python_engineer_grepapp_integration() {
     log::info!("🔍 Testing configuration endpoint...");
     let config_response = client
         .get(format!("{}/config", base_url))
+        .bearer_auth(CONFIG_API_KEY)
         .send()
         .await
         .expect("Config request failed");

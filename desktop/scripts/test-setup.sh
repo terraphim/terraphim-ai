@@ -213,7 +213,9 @@ cd desktop
 # Start backend server in background
 print_status "Starting backend server with Ollama config..."
 cd ..
-cargo run --release -- --config "$BACKEND_CONFIG" &
+# Loopback mode (#3543): loopback bind, no key, config plane limited to loopback Hosts.
+TERRAPHIM_SERVER_HOSTNAME="127.0.0.1:8080" TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK=1 \
+    cargo run --release -- --config "$BACKEND_CONFIG" &
 BACKEND_PID=$!
 echo $BACKEND_PID > desktop/.backend_pid
 cd desktop

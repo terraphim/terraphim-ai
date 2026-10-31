@@ -6,6 +6,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Config endpoints require `TERRAPHIM_SERVER_API_KEY` (or the loopback-only
+  developer opt-in), CORS uses an allow-list, `GET /config` redacts secrets,
+  and writes need `If-Match` and persist before they apply (#3543).
+- Loopback mode (no key, loopback bind,
+  `TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK=1`) refuses config requests
+  whose `Host` is not loopback or listed in `TERRAPHIM_SERVER_ALLOWED_HOSTS`
+  (DNS rebinding guard). Config writes reject non-JSON bodies with 415. The
+  CORS defaults add the desktop Vite dev origins `http://localhost:5173` and
+  `http://127.0.0.1:5173`. Desktop and dev start paths run in loopback mode
+  (`scripts/run-dev-server.sh`); a key is required on any other bind (#3543).
+
 ## [0.1.0](https://github.com/terraphim/terraphim-ai/releases/tag/terraphim_server-v0.1.0) - 2024-04-29
 
 ### Fixed

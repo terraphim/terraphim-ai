@@ -65,7 +65,9 @@ start_test_server() {
 
     # Start server in background
     cd terraphim_server && \
-    cargo run -- --config "$temp_config" --port "$port" > "/tmp/terraphim_server_$port.log" 2>&1 &
+    # Loopback mode (#3543): loopback bind, no key, config plane limited to loopback Hosts.
+    TERRAPHIM_SERVER_HOSTNAME="127.0.0.1:$port" TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK=1 \
+    cargo run -- --config "$temp_config" > "/tmp/terraphim_server_$port.log" 2>&1 &
     echo $! > "/tmp/terraphim_server_$port.pid"
 
     cd - > /dev/null
