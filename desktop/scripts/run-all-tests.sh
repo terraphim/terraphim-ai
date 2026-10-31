@@ -223,16 +223,19 @@ if [ "$SKIP_FRONTEND" = false ]; then
     print_success "Terraphim Server is up and running"
 
     print_status "Running frontend tests (Svelte/Vitest)..."
+    # scripts/test-ci.sh builds the exact terraphim_server binary and runs
+    # vitest with TERRAPHIM_CONFIG_SECURITY_E2E=1 and TERRAPHIM_SERVER_BIN set,
+    # so the real-server config-plane suites fail rather than skip (#3543).
 
     if [ "$COVERAGE" = true ]; then
-        if yarn test:coverage; then
+        if bash scripts/test-ci.sh --coverage; then
             print_success "Frontend tests with coverage passed"
         else
             print_error "Frontend tests failed"
             FRONTEND_RESULT=1
         fi
     else
-        if yarn test; then
+        if yarn test:ci; then
             print_success "Frontend tests passed"
         else
             print_error "Frontend tests failed"
