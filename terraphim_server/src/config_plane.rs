@@ -693,12 +693,12 @@ fn match_elements(items: &[Value], stored: &[Value]) -> Vec<Option<usize>> {
                 consumed[index] = true;
             }
         }
-        for index in 0..items.len() {
-            if matches[index].is_some() {
+        for (index, matched) in matches.iter_mut().enumerate() {
+            if matched.is_some() {
                 continue;
             }
             if let Some(position) = only_unused(index, &consumed, same_content) {
-                matches[index] = Some(position);
+                *matched = Some(position);
                 consumed[position] = true;
             }
         }
