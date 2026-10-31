@@ -366,6 +366,151 @@ async fn opt_in_value_other_than_one_does_not_enable_loopback_access() {
     );
 }
 
+fn loopback_mode() -> Launch<'static> {
+    Launch::loopback().env("TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK", "1")
+}
+
+fn port(server: &Server) -> u16 {
+    server.base.rsplit(':').next().unwrap().parse().unwrap()
+}
+
+/// GET /config without a key, sending `host` as the `Host` header.
+async fn get_config_with_host(server: &Server, host: &str) -> StatusCode {
+    client()
+        .get(format!("{}/config", server.base))
+        .header(header::HOST, host)
+        .send()
+        .await
+        .expect("GET /config")
+        .status()
+}
+
+#[tokio::test]
+async fn loopback_mode_accepts_loopback_host_headers() {
+    let server = start(loopback_mode()).await;
+    let port = port(&server);
+    for host in [
+        format!("127.0.0.1:{port}"),
+        format!("localhost:{port}"),
+        format!("[::1]:{port}"),
+        "localhost".to_string(),
+    ] {
+        assert_eq!(
+            get_config_with_host(&server, &host).await,
+            StatusCode::OK,
+            "Host: {host}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn loopback_mode_rejects_a_rebound_host_with_403() {
+    let server = start(loopback_mode()).await;
+    let port = port(&server);
+    for host in [
+        "evil.example".to_string(),
+        format!("evil.example:{port}"),
+        format!("localhost.evil.example:{port}"),
+    ] {
+        assert_eq!(
+            get_config_with_host(&server, &host).await,
+            StatusCode::FORBIDDEN,
+            "Host: {host}"
+        );
+    }
+    // Writes are guarded before the precondition or body is looked at.
+    let write = client()
+        .post(format!("{}/config/selected_role", server.base))
+        .header(header::HOST, "evil.example")
+        .json(&json!({ "selected_role": "Reviewer" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(write.status(), StatusCode::FORBIDDEN);
+    let body: Value = write.json().await.unwrap();
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("TERRAPHIM_SERVER_ALLOWED_HOSTS"),
+        "{body}"
+    );
+    // The rest of the API is outside this guard (see the issue notes).
+    let health = client()
+        .get(format!("{}/health", server.base))
+        .header(header::HOST, "evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn allowed_hosts_admits_a_listed_host_in_loopback_mode() {
+    let server = start(loopback_mode().env(
+        "TERRAPHIM_SERVER_ALLOWED_HOSTS",
+        "devbox.internal, other.internal",
+    ))
+    .await;
+    let port = port(&server);
+    assert_eq!(
+        get_config_with_host(&server, &format!("devbox.internal:{port}")).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        get_config_with_host(&server, "OTHER.internal").await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        get_config_with_host(&server, "evil.example").await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get_config_with_host(&server, &format!("127.0.0.1:{port}")).await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn config_writes_reject_non_json_bodies_with_415() {
+    for launch in [loopback_mode(), Launch::with_key()] {
+        let server = start(launch).await;
+        let (config, etag) = read_config(&server).await;
+        let writes = [
+            ("/config", config.to_string()),
+            (
+                "/config/selected_role",
+                json!({ "selected_role": "Reviewer" }).to_string(),
+            ),
+        ];
+        for (path, body) in writes {
+            // A cross-site HTML form can only send these content types.
+            for content_type in [
+                "text/plain",
+                "application/x-www-form-urlencoded",
+                "multipart/form-data; boundary=x",
+            ] {
+                let response = client()
+                    .post(format!("{}{path}", server.base))
+                    .bearer_auth(API_KEY)
+                    .header(header::IF_MATCH, &etag)
+                    .header(header::CONTENT_TYPE, content_type)
+                    .body(body.clone())
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status(),
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    "POST {path} as {content_type}"
+                );
+            }
+        }
+        // Nothing was written: the ETag is unchanged.
+        assert_eq!(read_config(&server).await.1, etag);
+    }
+}
+
 async fn cors_probe(server: &Server, origin: &str) -> (Option<String>, Option<String>) {
     let simple = get_config_with_origin(server, origin).await;
     let preflight = client()
@@ -406,9 +551,14 @@ async fn cors_allows_only_the_desktop_origins_by_default() {
         (None, None)
     );
     assert_eq!(
-        cors_probe(&server, "http://localhost:5173").await,
+        cors_probe(&server, "http://localhost:3000").await,
         (None, None)
     );
+    // The desktop Vite dev server origins are allowed alongside Tauri.
+    for origin in ["http://localhost:5173", "http://127.0.0.1:5173"] {
+        let dev = Some(origin.to_string());
+        assert_eq!(cors_probe(&server, origin).await, (dev.clone(), dev));
+    }
     let tauri = Some("tauri://localhost".to_string());
     assert_eq!(
         cors_probe(&server, "tauri://localhost").await,
@@ -427,12 +577,17 @@ async fn cors_allows_only_the_desktop_origins_by_default() {
 #[tokio::test]
 async fn cors_origins_come_from_the_environment_and_wildcards_are_dropped() {
     let server =
-        start(Launch::with_key().env("TERRAPHIM_SERVER_CORS_ORIGINS", "http://localhost:5173, *"))
+        start(Launch::with_key().env("TERRAPHIM_SERVER_CORS_ORIGINS", "http://localhost:4000, *"))
             .await;
-    let dev = Some("http://localhost:5173".to_string());
+    let dev = Some("http://localhost:4000".to_string());
+    assert_eq!(
+        cors_probe(&server, "http://localhost:4000").await,
+        (dev.clone(), dev)
+    );
+    // The variable replaces the defaults rather than extending them.
     assert_eq!(
         cors_probe(&server, "http://localhost:5173").await,
-        (dev.clone(), dev)
+        (None, None)
     );
     assert_eq!(
         cors_probe(&server, "https://evil.example").await,

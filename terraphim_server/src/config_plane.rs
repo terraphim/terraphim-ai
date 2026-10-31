@@ -10,6 +10,13 @@
 //!   config request is refused with 403, unless the server is bound to a
 //!   loopback address and `TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK=1`
 //!   is set as an explicit developer opt-in.
+//! * **Host guard (DNS rebinding).** In that unauthenticated loopback mode a
+//!   config request whose `Host` is not `localhost`, a loopback IP literal or
+//!   a name in `TERRAPHIM_SERVER_ALLOWED_HOSTS` (comma separated) is refused
+//!   with 403, so a page on an attacker domain that resolves to 127.0.0.1
+//!   cannot reach the config plane through the browser.
+//! * **Content type.** Writes only accept `Content-Type: application/json`
+//!   (415 otherwise), so a cross-site "simple" form post cannot reach them.
 //! * **CORS.** An origin allow-list from `TERRAPHIM_SERVER_CORS_ORIGINS`
 //!   (comma separated), defaulting to the Tauri desktop origins only. Wildcard
 //!   origins are never accepted and credentials are never allowed.
@@ -46,14 +53,19 @@ pub const ALLOW_UNAUTHENTICATED_LOOPBACK_ENV: &str =
     "TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK";
 /// Environment variable holding the comma-separated CORS origin allow-list.
 pub const CORS_ORIGINS_ENV: &str = "TERRAPHIM_SERVER_CORS_ORIGINS";
+/// Environment variable holding extra `Host` names admitted in loopback mode.
+pub const ALLOWED_HOSTS_ENV: &str = "TERRAPHIM_SERVER_ALLOWED_HOSTS";
 
 /// Origins used when `TERRAPHIM_SERVER_CORS_ORIGINS` is unset: the Tauri
 /// desktop webview origins (`tauri://localhost` on macOS and Linux,
-/// `http(s)://tauri.localhost` on Windows for Tauri 2 and 1 respectively).
+/// `http(s)://tauri.localhost` on Windows for Tauri 2 and 1 respectively)
+/// and the desktop Vite dev server (`yarn dev`, default port 5173).
 pub const DEFAULT_CORS_ORIGINS: &[&str] = &[
     "tauri://localhost",
     "http://tauri.localhost",
     "https://tauri.localhost",
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
 ];
 
 /// Literal that replaces secret values in config responses.
@@ -72,8 +84,13 @@ pub type ConfigWriteLock = Arc<tokio::sync::Mutex<()>>;
 pub enum ConfigAuth {
     /// A bearer key is required; only its SHA-256 digest is kept.
     ApiKey([u8; 32]),
-    /// No key configured, loopback bind, explicit opt-in: no authentication.
-    UnauthenticatedLoopback,
+    /// No key configured, loopback bind, explicit opt-in: no authentication,
+    /// but the `Host` header must name a loopback host or an allowed host.
+    UnauthenticatedLoopback {
+        /// Extra host names (lower case, without port) admitted besides the
+        /// loopback names, from `TERRAPHIM_SERVER_ALLOWED_HOSTS`.
+        allowed_hosts: Vec<String>,
+    },
     /// No key configured: every config request is refused with 403.
     Disabled {
         /// Operator-facing explanation returned in the 403 body.
@@ -85,7 +102,10 @@ impl std::fmt::Debug for ConfigAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::ApiKey(_) => f.write_str("ApiKey([REDACTED])"),
-            Self::UnauthenticatedLoopback => f.write_str("UnauthenticatedLoopback"),
+            Self::UnauthenticatedLoopback { allowed_hosts } => f
+                .debug_struct("UnauthenticatedLoopback")
+                .field("allowed_hosts", allowed_hosts)
+                .finish(),
             Self::Disabled { reason } => {
                 f.debug_struct("Disabled").field("reason", reason).finish()
             }
@@ -99,6 +119,9 @@ const REASON_NOT_LOOPBACK: &str = "config endpoints are disabled: \
      TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK only applies to a loopback bind; set \
      TERRAPHIM_SERVER_API_KEY instead";
 
+const REASON_BAD_HOST: &str = "config endpoints in unauthenticated loopback mode only accept a \
+     loopback Host (localhost, 127.0.0.1, [::1]) or one listed in TERRAPHIM_SERVER_ALLOWED_HOSTS";
+
 impl ConfigAuth {
     /// Require `key` as a bearer token.
     pub fn with_api_key(key: &str) -> Self {
@@ -109,18 +132,20 @@ impl ConfigAuth {
     ///
     /// `bind` is the address the server listens on; `None` (an unknown bind,
     /// as in a router built without a listener) never honours the loopback
-    /// opt-in. An empty key counts as unset.
+    /// opt-in. An empty key counts as unset. `allowed_hosts` only matters in
+    /// loopback mode; see [`parse_allowed_hosts`].
     pub fn resolve(
         api_key: Option<&str>,
         allow_unauthenticated_loopback: bool,
         bind: Option<SocketAddr>,
+        allowed_hosts: Vec<String>,
     ) -> Self {
         match api_key.map(str::trim).filter(|key| !key.is_empty()) {
             Some(key) => Self::with_api_key(key),
             None if allow_unauthenticated_loopback
                 && bind.is_some_and(|addr| addr.ip().is_loopback()) =>
             {
-                Self::UnauthenticatedLoopback
+                Self::UnauthenticatedLoopback { allowed_hosts }
             }
             None if allow_unauthenticated_loopback => Self::Disabled {
                 reason: REASON_NOT_LOOPBACK,
@@ -131,10 +156,17 @@ impl ConfigAuth {
         }
     }
 
-    /// Check request headers against the policy.
-    pub fn check(&self, headers: &HeaderMap) -> Result<(), Rejection> {
+    /// Check a request against the policy. `host` is the request's target
+    /// host (the `Host` header, or the URI authority for HTTP/2).
+    pub fn check(&self, headers: &HeaderMap, host: Option<&str>) -> Result<(), Rejection> {
         match self {
-            Self::UnauthenticatedLoopback => Ok(()),
+            Self::UnauthenticatedLoopback { allowed_hosts } => {
+                if host.is_some_and(|host| is_allowed_host(host, allowed_hosts)) {
+                    Ok(())
+                } else {
+                    Err(reject(StatusCode::FORBIDDEN, REASON_BAD_HOST))
+                }
+            }
             Self::Disabled { reason } => Err(reject(StatusCode::FORBIDDEN, reason)),
             Self::ApiKey(expected) => match bearer_token(headers) {
                 Some(token) if constant_time_eq(&hash_secret(token), expected) => Ok(()),
@@ -182,8 +214,16 @@ impl ServerSecurity {
             Some(raw) => parse_cors_origins(&raw),
             None => default_cors_origins(),
         };
+        let allowed_hosts = lookup(ALLOWED_HOSTS_ENV)
+            .map(|raw| parse_allowed_hosts(&raw))
+            .unwrap_or_default();
         Self {
-            config_auth: ConfigAuth::resolve(api_key.as_deref(), allow_loopback, bind),
+            config_auth: ConfigAuth::resolve(
+                api_key.as_deref(),
+                allow_loopback,
+                bind,
+                allowed_hosts,
+            ),
             cors_origins,
         }
     }
@@ -193,9 +233,10 @@ impl ServerSecurity {
             ConfigAuth::ApiKey(_) => {
                 log::info!("Config endpoints require a bearer key ({API_KEY_ENV})");
             }
-            ConfigAuth::UnauthenticatedLoopback => log::warn!(
+            ConfigAuth::UnauthenticatedLoopback { allowed_hosts } => log::warn!(
                 "{ALLOW_UNAUTHENTICATED_LOOPBACK_ENV}=1 on loopback bind {bind:?}: config \
-                 endpoints accept UNAUTHENTICATED requests (developer mode only)"
+                 endpoints accept UNAUTHENTICATED requests (developer mode only) whose Host is \
+                 loopback or one of {allowed_hosts:?}"
             ),
             ConfigAuth::Disabled { reason } => log::warn!("{reason}"),
         }
@@ -258,13 +299,76 @@ pub fn parse_cors_origins(raw: &str) -> Vec<HeaderValue> {
         .collect()
 }
 
+/// Parse a comma-separated host allow-list into lower-case host names
+/// without port. Empty and unparseable entries are dropped with a warning.
+pub fn parse_allowed_hosts(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .filter_map(|entry| match host_name(entry) {
+            Some(name) => Some(name),
+            None => {
+                log::warn!("{ALLOWED_HOSTS_ENV}: invalid host `{entry}` ignored");
+                None
+            }
+        })
+        .collect()
+}
+
+/// Lower-case host name of a `Host` value (`name`, `name:port`, `[v6]` or
+/// `[v6]:port`), or `None` when it is malformed (including an unbracketed
+/// IPv6 literal or a non-numeric port).
+fn host_name(value: &str) -> Option<String> {
+    let value = value.trim();
+    let (name, port) = if let Some(bracketed) = value.strip_prefix('[') {
+        let (inside, rest) = bracketed.split_once(']')?;
+        let port = match rest {
+            "" => None,
+            rest => Some(rest.strip_prefix(':')?),
+        };
+        (format!("[{inside}]"), port)
+    } else {
+        match value.split_once(':') {
+            Some((name, port)) => (name.to_string(), Some(port)),
+            None => (value.to_string(), None),
+        }
+    };
+    let bad_port =
+        port.is_some_and(|port| port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()));
+    (!bad_port && !name.is_empty() && name != "[]").then(|| name.to_ascii_lowercase())
+}
+
+/// Whether `host` names `localhost`, a loopback IP literal, or a host in
+/// `allowed_hosts` (already normalised by [`parse_allowed_hosts`]).
+pub fn is_allowed_host(host: &str, allowed_hosts: &[String]) -> bool {
+    let Some(name) = host_name(host) else {
+        return false;
+    };
+    let ip_literal = name.trim_start_matches('[').trim_end_matches(']');
+    name == "localhost"
+        || ip_literal
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+        || allowed_hosts.iter().any(|allowed| *allowed == name)
+}
+
 /// Axum middleware enforcing [`ConfigAuth`] on the config routes.
 pub async fn config_auth_middleware(
     State(auth): State<Arc<ConfigAuth>>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    match auth.check(request.headers()) {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .or_else(|| {
+            request
+                .uri()
+                .authority()
+                .map(|authority| authority.as_str())
+        });
+    match auth.check(request.headers(), host) {
         Ok(()) => next.run(request).await,
         Err(response) => *response,
     }
@@ -518,6 +622,13 @@ mod tests {
         headers
     }
 
+    impl ConfigAuth {
+        /// `check` with a loopback `Host`, for tests about authentication.
+        fn check_host(&self, headers: &HeaderMap) -> Result<(), Rejection> {
+            self.check(headers, Some("127.0.0.1:8000"))
+        }
+    }
+
     fn loopback() -> Option<SocketAddr> {
         Some("127.0.0.1:8000".parse().unwrap())
     }
@@ -525,10 +636,12 @@ mod tests {
     #[test]
     fn api_key_accepts_exact_key_and_rejects_equal_length_wrong_key() {
         let auth = ConfigAuth::with_api_key("correct-key-0001");
-        assert!(auth.check(&bearer("Bearer correct-key-0001")).is_ok());
-        let wrong = auth.check(&bearer("Bearer correct-key-0002")).unwrap_err();
+        assert!(auth.check_host(&bearer("Bearer correct-key-0001")).is_ok());
+        let wrong = auth
+            .check_host(&bearer("Bearer correct-key-0002"))
+            .unwrap_err();
         assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
-        let missing = auth.check(&HeaderMap::new()).unwrap_err();
+        let missing = auth.check_host(&HeaderMap::new()).unwrap_err();
         assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(missing.headers()[header::WWW_AUTHENTICATE], "Bearer");
     }
@@ -536,44 +649,44 @@ mod tests {
     #[test]
     fn bearer_scheme_is_case_insensitive_and_other_schemes_fail() {
         let auth = ConfigAuth::with_api_key("k");
-        assert!(auth.check(&bearer("bearer k")).is_ok());
-        assert!(auth.check(&bearer("Basic k")).is_err());
-        assert!(auth.check(&bearer("Bearer ")).is_err());
+        assert!(auth.check_host(&bearer("bearer k")).is_ok());
+        assert!(auth.check_host(&bearer("Basic k")).is_err());
+        assert!(auth.check_host(&bearer("Bearer ")).is_err());
     }
 
     #[test]
     fn unset_key_refuses_with_403() {
-        let auth = ConfigAuth::resolve(None, false, loopback());
-        let response = auth.check(&bearer("Bearer anything")).unwrap_err();
+        let auth = ConfigAuth::resolve(None, false, loopback(), vec![]);
+        let response = auth.check_host(&bearer("Bearer anything")).unwrap_err();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        let empty = ConfigAuth::resolve(Some("  "), false, loopback());
+        let empty = ConfigAuth::resolve(Some("  "), false, loopback(), vec![]);
         assert!(matches!(empty, ConfigAuth::Disabled { .. }));
     }
 
     #[test]
     fn loopback_opt_in_needs_both_loopback_bind_and_variable() {
         assert!(matches!(
-            ConfigAuth::resolve(None, true, loopback()),
-            ConfigAuth::UnauthenticatedLoopback
+            ConfigAuth::resolve(None, true, loopback(), vec![]),
+            ConfigAuth::UnauthenticatedLoopback { .. }
         ));
         assert!(matches!(
-            ConfigAuth::resolve(None, true, Some("[::1]:8000".parse().unwrap())),
-            ConfigAuth::UnauthenticatedLoopback
+            ConfigAuth::resolve(None, true, Some("[::1]:8000".parse().unwrap()), vec![]),
+            ConfigAuth::UnauthenticatedLoopback { .. }
         ));
         for bind in [Some("0.0.0.0:8000".parse().unwrap()), None] {
-            let auth = ConfigAuth::resolve(None, true, bind);
+            let auth = ConfigAuth::resolve(None, true, bind, vec![]);
             assert_eq!(
-                auth.check(&HeaderMap::new()).unwrap_err().status(),
+                auth.check_host(&HeaderMap::new()).unwrap_err().status(),
                 StatusCode::FORBIDDEN
             );
         }
         assert!(matches!(
-            ConfigAuth::resolve(None, false, loopback()),
+            ConfigAuth::resolve(None, false, loopback(), vec![]),
             ConfigAuth::Disabled { .. }
         ));
         // A configured key always wins over the opt-in.
         assert!(matches!(
-            ConfigAuth::resolve(Some("k"), true, loopback()),
+            ConfigAuth::resolve(Some("k"), true, loopback(), vec![]),
             ConfigAuth::ApiKey(_)
         ));
     }
@@ -583,17 +696,84 @@ mod tests {
         let security = ServerSecurity::from_lookup(loopback(), |name| match name {
             ALLOW_UNAUTHENTICATED_LOOPBACK_ENV => Some("1".into()),
             CORS_ORIGINS_ENV => Some("http://localhost:5173, *".into()),
+            ALLOWED_HOSTS_ENV => Some(" Dev.Example:8000 ,, bad:port ".into()),
             _ => None,
         });
-        assert!(matches!(
-            security.config_auth,
-            ConfigAuth::UnauthenticatedLoopback
-        ));
+        match &security.config_auth {
+            ConfigAuth::UnauthenticatedLoopback { allowed_hosts } => {
+                assert_eq!(allowed_hosts, &vec!["dev.example".to_string()]);
+            }
+            other => panic!("expected loopback mode, got {other:?}"),
+        }
         assert_eq!(security.cors_origins, vec!["http://localhost:5173"]);
 
         let defaults = ServerSecurity::from_lookup(loopback(), |_| None);
         assert_eq!(defaults.cors_origins, default_cors_origins());
         assert!(matches!(defaults.config_auth, ConfigAuth::Disabled { .. }));
+    }
+
+    #[test]
+    fn default_cors_origins_include_tauri_and_vite_dev_server() {
+        let origins = default_cors_origins();
+        for origin in [
+            "tauri://localhost",
+            "http://tauri.localhost",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ] {
+            assert!(origins.iter().any(|value| value == origin), "{origin}");
+        }
+    }
+
+    #[test]
+    fn host_guard_admits_loopback_names_and_listed_hosts_only() {
+        let allowed = parse_allowed_hosts("desktop.internal");
+        for host in [
+            "localhost",
+            "localhost:8000",
+            "LOCALHOST:8000",
+            "127.0.0.1",
+            "127.0.0.1:8000",
+            "[::1]",
+            "[::1]:8000",
+            "desktop.internal:9000",
+        ] {
+            assert!(is_allowed_host(host, &allowed), "{host}");
+        }
+        for host in [
+            "evil.example",
+            "evil.example:8000",
+            "localhost.evil.example",
+            "127.0.0.1.evil.example",
+            "::1",
+            "localhost:",
+            "localhost:80a",
+            "[::1]x",
+            "user@localhost",
+            "",
+        ] {
+            assert!(!is_allowed_host(host, &allowed), "{host}");
+        }
+    }
+
+    #[test]
+    fn loopback_mode_rejects_foreign_or_missing_host_with_403() {
+        let auth = ConfigAuth::resolve(None, true, loopback(), vec![]);
+        assert!(
+            auth.check(&HeaderMap::new(), Some("localhost:8000"))
+                .is_ok()
+        );
+        for host in [Some("evil.example"), None] {
+            let response = auth.check(&HeaderMap::new(), host).unwrap_err();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host:?}");
+        }
+        // With a key the Host is not consulted: the key is the guard.
+        let keyed = ConfigAuth::with_api_key("k");
+        assert!(
+            keyed
+                .check(&bearer("Bearer k"), Some("server.example"))
+                .is_ok()
+        );
     }
 
     #[test]

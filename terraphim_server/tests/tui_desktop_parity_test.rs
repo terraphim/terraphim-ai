@@ -11,7 +11,7 @@ use terraphim_agent::client::ApiClient;
 use terraphim_config::{
     ConfigBuilder, ConfigState, Haystack, KnowledgeGraph, KnowledgeGraphLocal, Role, ServiceType,
 };
-use terraphim_server::{ConfigAuth, ServerSecurity, axum_server_with_security};
+use terraphim_server::{ServerSecurity, axum_server_with_security};
 use terraphim_types::{
     KnowledgeGraphInputType, Layer, NormalizedTermValue, RelevanceFunction, RoleName, SearchQuery,
 };
@@ -84,13 +84,13 @@ async fn start_server() -> SocketAddr {
         .expect("Failed to create config state");
 
     tokio::spawn(async move {
-        // The published TUI client (terraphim_agent) sends no config-plane
-        // key yet, so this server runs in the documented loopback developer
-        // mode (#3543): no key, loopback bind, explicit opt-in.
-        let security = ServerSecurity {
-            config_auth: ConfigAuth::resolve(None, true, Some(server_addr)),
-            cors_origins: terraphim_server::config_plane::default_cors_origins(),
-        };
+        // First-party desktop and dev setups run the server in loopback mode
+        // (#3543): loopback bind, no key, explicit opt-in, Host guard on.
+        // This is the policy the dev start paths produce from the environment.
+        let security = ServerSecurity::from_lookup(Some(server_addr), |name| {
+            (name == terraphim_server::config_plane::ALLOW_UNAUTHENTICATED_LOOPBACK_ENV)
+                .then(|| "1".to_string())
+        });
         axum_server_with_security(server_addr, config_state, security)
             .await
             .expect("Server failed to start");
@@ -275,8 +275,18 @@ async fn test_tui_vs_direct_api_role_switching_parity() {
         "expected 428 Precondition Required, got: {tui_error}"
     );
 
-    // Direct HTTP API role update with the ETag read from GET /config.
+    // Direct HTTP API role update, as the desktop UI does it: the ETag read
+    // from GET /config is sent as If-Match. A stale tag is refused with 412.
     let http_client = Client::new();
+    let stale = http_client
+        .post(format!("{}/config/selected_role", test_url))
+        .header("If-Match", "\"stale\"")
+        .json(&serde_json::json!({ "selected_role": test_role }))
+        .send()
+        .await
+        .expect("stale POST /config/selected_role");
+    assert_eq!(stale.status().as_u16(), 412);
+
     let etag = http_client
         .get(format!("{}/config", test_url))
         .send()
