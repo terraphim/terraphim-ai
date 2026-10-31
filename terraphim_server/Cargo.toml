@@ -46,6 +46,7 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 futures-util = "0.3"
 rand = "0.10"
+sha2 = "0.10"
 
 [features]
 # Minimal default - core server with SQLite for persistence

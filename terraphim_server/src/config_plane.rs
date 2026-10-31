@@ -1,0 +1,755 @@
+//! Security policy for the configuration plane (`/config*` endpoints).
+//!
+//! Issue #3543. The configuration endpoints can read and replace every role,
+//! haystack and LLM key the server holds, so they are guarded separately from
+//! the search API:
+//!
+//! * **Authentication.** A bearer key from `TERRAPHIM_SERVER_API_KEY`, compared
+//!   in constant time over SHA-256 digests of both sides (the pattern used by
+//!   the terraphim-llm-proxy management plane). With no key configured every
+//!   config request is refused with 403, unless the server is bound to a
+//!   loopback address and `TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK=1`
+//!   is set as an explicit developer opt-in.
+//! * **CORS.** An origin allow-list from `TERRAPHIM_SERVER_CORS_ORIGINS`
+//!   (comma separated), defaulting to the Tauri desktop origins only. Wildcard
+//!   origins are never accepted and credentials are never allowed.
+//! * **Redaction.** Every JSON field whose name contains `api_key`, `secret`
+//!   or `token` is replaced by `"[REDACTED]"` in responses. On write, a
+//!   `"[REDACTED]"` value keeps the stored secret; a marker with nothing stored
+//!   behind it is rejected.
+//! * **Optimistic concurrency.** `GET /config` carries an `ETag` (SHA-256 of
+//!   the canonical config JSON). Writes must send a matching `If-Match`: a
+//!   missing header returns 428, a stale one 412.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::{
+    Json,
+    body::Body,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tower_http::cors::{AllowOrigin, CorsLayer};
+
+use crate::error::{ErrorResponse, Status};
+
+/// Environment variable holding the config-plane bearer key.
+pub const API_KEY_ENV: &str = "TERRAPHIM_SERVER_API_KEY";
+/// Environment variable enabling unauthenticated config access on loopback.
+pub const ALLOW_UNAUTHENTICATED_LOOPBACK_ENV: &str =
+    "TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK";
+/// Environment variable holding the comma-separated CORS origin allow-list.
+pub const CORS_ORIGINS_ENV: &str = "TERRAPHIM_SERVER_CORS_ORIGINS";
+
+/// Origins used when `TERRAPHIM_SERVER_CORS_ORIGINS` is unset: the Tauri
+/// desktop webview origins (`tauri://localhost` on macOS and Linux,
+/// `http(s)://tauri.localhost` on Windows for Tauri 2 and 1 respectively).
+pub const DEFAULT_CORS_ORIGINS: &[&str] = &[
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+];
+
+/// Literal that replaces secret values in config responses.
+pub const REDACTED: &str = "[REDACTED]";
+
+/// Substrings that mark a JSON key as carrying a secret (case-insensitive,
+/// camelCase is split first so `apiKey` matches `api_key`).
+pub const SECRET_KEY_MARKERS: &[&str] = &["api_key", "secret", "token"];
+
+/// Serialises config writers so the `If-Match` check, persistence and swap
+/// of one write cannot interleave with another.
+pub type ConfigWriteLock = Arc<tokio::sync::Mutex<()>>;
+
+/// How the config endpoints authenticate callers.
+#[derive(Clone)]
+pub enum ConfigAuth {
+    /// A bearer key is required; only its SHA-256 digest is kept.
+    ApiKey([u8; 32]),
+    /// No key configured, loopback bind, explicit opt-in: no authentication.
+    UnauthenticatedLoopback,
+    /// No key configured: every config request is refused with 403.
+    Disabled {
+        /// Operator-facing explanation returned in the 403 body.
+        reason: &'static str,
+    },
+}
+
+impl std::fmt::Debug for ConfigAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ApiKey(_) => f.write_str("ApiKey([REDACTED])"),
+            Self::UnauthenticatedLoopback => f.write_str("UnauthenticatedLoopback"),
+            Self::Disabled { reason } => {
+                f.debug_struct("Disabled").field("reason", reason).finish()
+            }
+        }
+    }
+}
+
+const REASON_NO_KEY: &str = "config endpoints are disabled: set TERRAPHIM_SERVER_API_KEY and send \
+     it as `Authorization: Bearer <key>`";
+const REASON_NOT_LOOPBACK: &str = "config endpoints are disabled: \
+     TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK only applies to a loopback bind; set \
+     TERRAPHIM_SERVER_API_KEY instead";
+
+impl ConfigAuth {
+    /// Require `key` as a bearer token.
+    pub fn with_api_key(key: &str) -> Self {
+        Self::ApiKey(hash_secret(key))
+    }
+
+    /// Resolve the policy from raw setting values.
+    ///
+    /// `bind` is the address the server listens on; `None` (an unknown bind,
+    /// as in a router built without a listener) never honours the loopback
+    /// opt-in. An empty key counts as unset.
+    pub fn resolve(
+        api_key: Option<&str>,
+        allow_unauthenticated_loopback: bool,
+        bind: Option<SocketAddr>,
+    ) -> Self {
+        match api_key.map(str::trim).filter(|key| !key.is_empty()) {
+            Some(key) => Self::with_api_key(key),
+            None if allow_unauthenticated_loopback
+                && bind.is_some_and(|addr| addr.ip().is_loopback()) =>
+            {
+                Self::UnauthenticatedLoopback
+            }
+            None if allow_unauthenticated_loopback => Self::Disabled {
+                reason: REASON_NOT_LOOPBACK,
+            },
+            None => Self::Disabled {
+                reason: REASON_NO_KEY,
+            },
+        }
+    }
+
+    /// Check request headers against the policy.
+    pub fn check(&self, headers: &HeaderMap) -> Result<(), Response> {
+        match self {
+            Self::UnauthenticatedLoopback => Ok(()),
+            Self::Disabled { reason } => Err(error_response(StatusCode::FORBIDDEN, reason)),
+            Self::ApiKey(expected) => match bearer_token(headers) {
+                Some(token) if constant_time_eq(&hash_secret(token), expected) => Ok(()),
+                Some(_) => Err(unauthorised("invalid API key")),
+                None => Err(unauthorised(
+                    "missing API key: send `Authorization: Bearer <TERRAPHIM_SERVER_API_KEY>`",
+                )),
+            },
+        }
+    }
+}
+
+/// Security settings shared by the router: config-plane auth and CORS.
+#[derive(Debug, Clone)]
+pub struct ServerSecurity {
+    /// Authentication policy for the `/config*` endpoints.
+    pub config_auth: ConfigAuth,
+    /// Origins allowed to make cross-origin requests.
+    pub cors_origins: Vec<HeaderValue>,
+}
+
+impl ServerSecurity {
+    /// Require `key` on the config endpoints and allow the default origins.
+    pub fn with_api_key(key: &str) -> Self {
+        Self {
+            config_auth: ConfigAuth::with_api_key(key),
+            cors_origins: default_cors_origins(),
+        }
+    }
+
+    /// Read the policy from the process environment for a server bound to
+    /// `bind` and log the outcome.
+    pub fn from_env(bind: Option<SocketAddr>) -> Self {
+        let security = Self::from_lookup(bind, |name| std::env::var(name).ok());
+        security.log_startup(bind);
+        security
+    }
+
+    /// Resolve the policy from a variable lookup (pure; used by `from_env`).
+    pub fn from_lookup(bind: Option<SocketAddr>, lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let api_key = lookup(API_KEY_ENV);
+        let allow_loopback =
+            lookup(ALLOW_UNAUTHENTICATED_LOOPBACK_ENV).is_some_and(|value| value.trim() == "1");
+        let cors_origins = match lookup(CORS_ORIGINS_ENV) {
+            Some(raw) => parse_cors_origins(&raw),
+            None => default_cors_origins(),
+        };
+        Self {
+            config_auth: ConfigAuth::resolve(api_key.as_deref(), allow_loopback, bind),
+            cors_origins,
+        }
+    }
+
+    fn log_startup(&self, bind: Option<SocketAddr>) {
+        match &self.config_auth {
+            ConfigAuth::ApiKey(_) => {
+                log::info!("Config endpoints require a bearer key ({API_KEY_ENV})");
+            }
+            ConfigAuth::UnauthenticatedLoopback => log::warn!(
+                "{ALLOW_UNAUTHENTICATED_LOOPBACK_ENV}=1 on loopback bind {bind:?}: config \
+                 endpoints accept UNAUTHENTICATED requests (developer mode only)"
+            ),
+            ConfigAuth::Disabled { reason } => log::warn!("{reason}"),
+        }
+        let origins: Vec<&str> = self
+            .cors_origins
+            .iter()
+            .filter_map(|origin| origin.to_str().ok())
+            .collect();
+        log::info!("CORS allowed origins: {origins:?}");
+    }
+
+    /// CORS layer allowing only the configured origins, without credentials.
+    pub fn cors_layer(&self) -> CorsLayer {
+        CorsLayer::new()
+            .allow_origin(AllowOrigin::list(self.cors_origins.clone()))
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PUT,
+                Method::DELETE,
+                Method::OPTIONS,
+            ])
+            .allow_headers([
+                header::AUTHORIZATION,
+                header::CONTENT_TYPE,
+                header::ACCEPT,
+                header::IF_MATCH,
+            ])
+            .expose_headers([header::ETAG])
+    }
+}
+
+/// The default CORS allow-list as header values.
+pub fn default_cors_origins() -> Vec<HeaderValue> {
+    DEFAULT_CORS_ORIGINS
+        .iter()
+        .map(|origin| HeaderValue::from_static(origin))
+        .collect()
+}
+
+/// Parse a comma-separated origin list. Empty entries, wildcards and values
+/// that are not valid header values are dropped with a warning.
+pub fn parse_cors_origins(raw: &str) -> Vec<HeaderValue> {
+    raw.split(',')
+        .map(|origin| origin.trim().trim_end_matches('/'))
+        .filter(|origin| !origin.is_empty())
+        .filter_map(|origin| {
+            if origin.contains('*') {
+                log::warn!("{CORS_ORIGINS_ENV}: wildcard origin `{origin}` ignored");
+                return None;
+            }
+            match HeaderValue::from_str(origin) {
+                Ok(value) => Some(value),
+                Err(_) => {
+                    log::warn!("{CORS_ORIGINS_ENV}: invalid origin `{origin}` ignored");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// Axum middleware enforcing [`ConfigAuth`] on the config routes.
+pub async fn config_auth_middleware(
+    State(auth): State<Arc<ConfigAuth>>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    match auth.check(request.headers()) {
+        Ok(()) => next.run(request).await,
+        Err(response) => response,
+    }
+}
+
+/// SHA-256 digest of a secret.
+pub fn hash_secret(secret: &str) -> [u8; 32] {
+    Sha256::digest(secret.as_bytes()).into()
+}
+
+/// Constant-time equality of two digests.
+fn constant_time_eq(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then(|| token.trim())
+        .filter(|token| !token.is_empty())
+}
+
+fn unauthorised(message: &str) -> Response {
+    let mut response = error_response(StatusCode::UNAUTHORIZED, message);
+    response
+        .headers_mut()
+        .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    response
+}
+
+/// JSON error body in the server's standard [`ErrorResponse`] shape.
+pub fn error_response(status: StatusCode, message: &str) -> Response {
+    (
+        status,
+        Json(ErrorResponse {
+            status: Status::Error,
+            message: message.to_string(),
+            category: None,
+            recoverable: None,
+        }),
+    )
+        .into_response()
+}
+
+/// Whether a JSON key name carries a secret value.
+pub fn is_secret_key(key: &str) -> bool {
+    let normalised = split_camel_case(key).to_ascii_lowercase();
+    SECRET_KEY_MARKERS
+        .iter()
+        .any(|marker| normalised.contains(marker))
+}
+
+fn split_camel_case(key: &str) -> String {
+    let mut out = String::with_capacity(key.len() + 4);
+    let mut previous_lower = false;
+    for character in key.chars() {
+        if character.is_ascii_uppercase() && previous_lower {
+            out.push('_');
+        }
+        out.push(character);
+        previous_lower = character.is_ascii_lowercase() || character.is_ascii_digit();
+    }
+    out
+}
+
+/// Replace every non-null secret field with [`REDACTED`], recursively through
+/// objects (including flattened `extra` maps) and arrays.
+pub fn redact_in_place(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, field) in map.iter_mut() {
+                if is_secret_key(key) && !field.is_null() {
+                    *field = Value::String(REDACTED.to_string());
+                } else {
+                    redact_in_place(field);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_in_place),
+        _ => {}
+    }
+}
+
+/// A `[REDACTED]` marker in an incoming body had no stored secret to keep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnresolvedRedaction {
+    /// JSON path of the offending field.
+    pub path: String,
+}
+
+impl std::fmt::Display for UnresolvedRedaction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "`{}` is {REDACTED} but no secret is stored there; send the real value",
+            self.path
+        )
+    }
+}
+
+impl std::error::Error for UnresolvedRedaction {}
+
+/// Replace every `[REDACTED]` secret in `incoming` with the value stored at
+/// the same place in `stored`.
+///
+/// Objects match by key (roles are keyed by name). Array elements match by
+/// identity (`location` plus `service`, then `name`, then `id`); elements with
+/// none of those fall back to the same index. A marker with no stored
+/// non-null counterpart is an error, so the literal can never become a secret.
+pub fn resolve_redacted(incoming: &mut Value, stored: &Value) -> Result<(), UnresolvedRedaction> {
+    resolve_at(incoming, Some(stored), "$")
+}
+
+fn resolve_at(
+    incoming: &mut Value,
+    stored: Option<&Value>,
+    path: &str,
+) -> Result<(), UnresolvedRedaction> {
+    match incoming {
+        Value::Object(map) => {
+            for (key, field) in map.iter_mut() {
+                let field_path = format!("{path}.{key}");
+                let stored_field = stored.and_then(|value| value.get(key));
+                if is_secret_key(key) && field.as_str() == Some(REDACTED) {
+                    match stored_field {
+                        Some(previous)
+                            if !previous.is_null() && previous.as_str() != Some(REDACTED) =>
+                        {
+                            *field = previous.clone();
+                        }
+                        _ => return Err(UnresolvedRedaction { path: field_path }),
+                    }
+                } else {
+                    resolve_at(field, stored_field, &field_path)?;
+                }
+            }
+            Ok(())
+        }
+        Value::Array(items) => {
+            let stored_items = stored.and_then(Value::as_array);
+            for (index, item) in items.iter_mut().enumerate() {
+                let counterpart = stored_items.and_then(|list| matching_element(item, index, list));
+                resolve_at(item, counterpart, &format!("{path}[{index}]"))?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+const IDENTITY_KEYS: &[&[&str]] = &[&["location", "service"], &["name"], &["id"]];
+
+fn matching_element<'a>(item: &Value, index: usize, stored: &'a [Value]) -> Option<&'a Value> {
+    for keys in IDENTITY_KEYS {
+        if item.get(keys[0]).is_some() {
+            return stored
+                .iter()
+                .find(|candidate| keys.iter().all(|key| candidate.get(key) == item.get(key)));
+        }
+    }
+    stored.get(index)
+}
+
+/// Strong entity tag for a config: quoted hex SHA-256 of its canonical JSON
+/// (object keys sorted at every depth, so map iteration order is irrelevant).
+pub fn config_etag(config: &impl serde::Serialize) -> serde_json::Result<String> {
+    let canonical = canonicalise(serde_json::to_value(config)?);
+    let digest = Sha256::digest(serde_json::to_vec(&canonical)?);
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("\"{hex}\""))
+}
+
+fn canonicalise(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<String, Value> = map
+                .into_iter()
+                .map(|(key, field)| (key, canonicalise(field)))
+                .collect();
+            Value::Object(sorted.into_iter().collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(canonicalise).collect()),
+        other => other,
+    }
+}
+
+/// Outcome of an `If-Match` precondition check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Precondition {
+    /// The header names the current entity tag.
+    Matches,
+    /// The header is absent (428 Precondition Required).
+    Missing,
+    /// The header names only other tags (412 Precondition Failed).
+    Stale,
+}
+
+/// Check `If-Match` against `current_etag` using strong comparison. `*` and
+/// weak tags never match: a writer must prove which version it read.
+pub fn check_if_match(headers: &HeaderMap, current_etag: &str) -> Precondition {
+    let values: Vec<&HeaderValue> = headers.get_all(header::IF_MATCH).iter().collect();
+    if values.is_empty() {
+        return Precondition::Missing;
+    }
+    let matches = values
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|tag| tag == current_etag);
+    if matches {
+        Precondition::Matches
+    } else {
+        Precondition::Stale
+    }
+}
+
+/// Map a failed precondition to its response.
+pub fn precondition_response(precondition: Precondition) -> Option<Response> {
+    match precondition {
+        Precondition::Matches => None,
+        Precondition::Missing => Some(error_response(
+            StatusCode::PRECONDITION_REQUIRED,
+            "If-Match is required: send the ETag from GET /config",
+        )),
+        Precondition::Stale => Some(error_response(
+            StatusCode::PRECONDITION_FAILED,
+            "config changed since it was read: GET /config again and retry with the new ETag",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn bearer(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, HeaderValue::from_str(value).unwrap());
+        headers
+    }
+
+    fn loopback() -> Option<SocketAddr> {
+        Some("127.0.0.1:8000".parse().unwrap())
+    }
+
+    #[test]
+    fn api_key_accepts_exact_key_and_rejects_equal_length_wrong_key() {
+        let auth = ConfigAuth::with_api_key("correct-key-0001");
+        assert!(auth.check(&bearer("Bearer correct-key-0001")).is_ok());
+        let wrong = auth.check(&bearer("Bearer correct-key-0002")).unwrap_err();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+        let missing = auth.check(&HeaderMap::new()).unwrap_err();
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(missing.headers()[header::WWW_AUTHENTICATE], "Bearer");
+    }
+
+    #[test]
+    fn bearer_scheme_is_case_insensitive_and_other_schemes_fail() {
+        let auth = ConfigAuth::with_api_key("k");
+        assert!(auth.check(&bearer("bearer k")).is_ok());
+        assert!(auth.check(&bearer("Basic k")).is_err());
+        assert!(auth.check(&bearer("Bearer ")).is_err());
+    }
+
+    #[test]
+    fn unset_key_refuses_with_403() {
+        let auth = ConfigAuth::resolve(None, false, loopback());
+        let response = auth.check(&bearer("Bearer anything")).unwrap_err();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let empty = ConfigAuth::resolve(Some("  "), false, loopback());
+        assert!(matches!(empty, ConfigAuth::Disabled { .. }));
+    }
+
+    #[test]
+    fn loopback_opt_in_needs_both_loopback_bind_and_variable() {
+        assert!(matches!(
+            ConfigAuth::resolve(None, true, loopback()),
+            ConfigAuth::UnauthenticatedLoopback
+        ));
+        assert!(matches!(
+            ConfigAuth::resolve(None, true, Some("[::1]:8000".parse().unwrap())),
+            ConfigAuth::UnauthenticatedLoopback
+        ));
+        for bind in [Some("0.0.0.0:8000".parse().unwrap()), None] {
+            let auth = ConfigAuth::resolve(None, true, bind);
+            assert_eq!(
+                auth.check(&HeaderMap::new()).unwrap_err().status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert!(matches!(
+            ConfigAuth::resolve(None, false, loopback()),
+            ConfigAuth::Disabled { .. }
+        ));
+        // A configured key always wins over the opt-in.
+        assert!(matches!(
+            ConfigAuth::resolve(Some("k"), true, loopback()),
+            ConfigAuth::ApiKey(_)
+        ));
+    }
+
+    #[test]
+    fn from_lookup_reads_variables() {
+        let security = ServerSecurity::from_lookup(loopback(), |name| match name {
+            ALLOW_UNAUTHENTICATED_LOOPBACK_ENV => Some("1".into()),
+            CORS_ORIGINS_ENV => Some("http://localhost:5173, *".into()),
+            _ => None,
+        });
+        assert!(matches!(
+            security.config_auth,
+            ConfigAuth::UnauthenticatedLoopback
+        ));
+        assert_eq!(security.cors_origins, vec!["http://localhost:5173"]);
+
+        let defaults = ServerSecurity::from_lookup(loopback(), |_| None);
+        assert_eq!(defaults.cors_origins, default_cors_origins());
+        assert!(matches!(defaults.config_auth, ConfigAuth::Disabled { .. }));
+    }
+
+    #[test]
+    fn cors_parsing_drops_wildcards_blanks_and_trailing_slashes() {
+        let origins =
+            parse_cors_origins(" https://a.example/ ,,*,https://*.example, tauri://localhost");
+        assert_eq!(origins, vec!["https://a.example", "tauri://localhost"]);
+        assert!(parse_cors_origins("").is_empty());
+    }
+
+    #[test]
+    fn debug_never_prints_key_digest() {
+        let rendered = format!("{:?}", ConfigAuth::with_api_key("secret"));
+        assert_eq!(rendered, "ApiKey([REDACTED])");
+    }
+
+    #[test]
+    fn secret_markers_match_case_and_camel_case() {
+        for key in [
+            "llm_api_key",
+            "openrouter_api_key",
+            "apiKey",
+            "atomic_server_secret",
+            "clientSecret",
+            "access_token",
+            "TOKEN",
+        ] {
+            assert!(is_secret_key(key), "{key}");
+        }
+        for key in ["name", "location", "llm_model", "key_rotation"] {
+            assert!(!is_secret_key(key), "{key}");
+        }
+    }
+
+    fn stored_config() -> Value {
+        json!({
+            "roles": {
+                "Engineer": {
+                    "name": "Engineer",
+                    "llm_api_key": "sk-stored",
+                    "openrouter_api_key": "or-stored",
+                    "haystacks": [
+                        {"location": "https://a", "service": "Atomic", "atomic_server_secret": "atomic-a"},
+                        {"location": "https://b", "service": "Atomic", "atomic_server_secret": "atomic-b"}
+                    ]
+                }
+            },
+            "nested": {"extra": {"deep": {"auth_token": "bearer-stored"}}},
+            "absent_secret": null
+        })
+    }
+
+    #[test]
+    fn redaction_covers_typed_fields_extra_maps_and_arrays() {
+        let mut value = stored_config();
+        redact_in_place(&mut value);
+        let rendered = value.to_string();
+        for secret in [
+            "sk-stored",
+            "or-stored",
+            "atomic-a",
+            "atomic-b",
+            "bearer-stored",
+        ] {
+            assert!(!rendered.contains(secret), "{secret} leaked: {rendered}");
+        }
+        assert_eq!(value["roles"]["Engineer"]["llm_api_key"], REDACTED);
+        assert_eq!(value["nested"]["extra"]["deep"]["auth_token"], REDACTED);
+        assert!(value["absent_secret"].is_null());
+        assert_eq!(value["roles"]["Engineer"]["name"], "Engineer");
+    }
+
+    #[test]
+    fn redacted_round_trip_restores_every_stored_secret() {
+        let stored = stored_config();
+        let mut incoming = stored.clone();
+        redact_in_place(&mut incoming);
+        resolve_redacted(&mut incoming, &stored).unwrap();
+        assert_eq!(incoming, stored);
+    }
+
+    #[test]
+    fn array_elements_match_by_identity_not_position() {
+        let stored = stored_config();
+        let mut incoming = stored.clone();
+        redact_in_place(&mut incoming);
+        // Drop the first haystack: the remaining one must keep `atomic-b`.
+        incoming["roles"]["Engineer"]["haystacks"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+        resolve_redacted(&mut incoming, &stored).unwrap();
+        assert_eq!(
+            incoming["roles"]["Engineer"]["haystacks"][0]["atomic_server_secret"],
+            "atomic-b"
+        );
+    }
+
+    #[test]
+    fn marker_without_stored_secret_is_rejected() {
+        let stored = stored_config();
+        let mut new_role = stored.clone();
+        new_role["roles"]["Other"] = json!({"name": "Other", "llm_api_key": REDACTED});
+        let error = resolve_redacted(&mut new_role, &stored).unwrap_err();
+        assert_eq!(error.path, "$.roles.Other.llm_api_key");
+
+        let mut null_slot = stored.clone();
+        null_slot["absent_secret"] = json!(REDACTED);
+        assert!(resolve_redacted(&mut null_slot, &stored).is_err());
+    }
+
+    #[test]
+    fn new_real_secret_replaces_stored_one() {
+        let stored = stored_config();
+        let mut incoming = stored.clone();
+        incoming["roles"]["Engineer"]["llm_api_key"] = json!("sk-new");
+        resolve_redacted(&mut incoming, &stored).unwrap();
+        assert_eq!(incoming["roles"]["Engineer"]["llm_api_key"], "sk-new");
+    }
+
+    #[test]
+    fn etag_is_order_independent_and_changes_with_content() {
+        let a = json!({"b": 1, "a": {"y": 2, "x": 3}});
+        let b: Value = serde_json::from_str(r#"{"a": {"x": 3, "y": 2}, "b": 1}"#).unwrap();
+        assert_eq!(config_etag(&a).unwrap(), config_etag(&b).unwrap());
+        assert_ne!(
+            config_etag(&a).unwrap(),
+            config_etag(&json!({"b": 2})).unwrap()
+        );
+        let tag = config_etag(&a).unwrap();
+        assert!(tag.starts_with('"') && tag.ends_with('"') && tag.len() == 66);
+    }
+
+    #[test]
+    fn if_match_requires_current_strong_tag() {
+        let current = "\"abc\"";
+        assert_eq!(
+            check_if_match(&HeaderMap::new(), current),
+            Precondition::Missing
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::IF_MATCH,
+            HeaderValue::from_static("\"old\", \"abc\""),
+        );
+        assert_eq!(check_if_match(&headers, current), Precondition::Matches);
+        for stale in ["\"old\"", "*", "W/\"abc\""] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::IF_MATCH, HeaderValue::from_static(stale));
+            assert_eq!(
+                check_if_match(&headers, current),
+                Precondition::Stale,
+                "{stale}"
+            );
+        }
+        assert_eq!(
+            precondition_response(Precondition::Missing)
+                .unwrap()
+                .status(),
+            StatusCode::PRECONDITION_REQUIRED
+        );
+        assert_eq!(
+            precondition_response(Precondition::Stale).unwrap().status(),
+            StatusCode::PRECONDITION_FAILED
+        );
+    }
+}

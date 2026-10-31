@@ -10,6 +10,7 @@ use std::sync::Arc;
 use axum::{
     Extension, Router,
     http::{StatusCode, Uri, header},
+    middleware,
     response::{Html, IntoResponse, Response},
     routing::{delete, get, post},
 };
@@ -32,7 +33,6 @@ use terraphim_service::summarization_queue::QueueConfig;
 use terraphim_types::IndexedDocument;
 use terraphim_types::{Document, RelevanceFunction};
 use tokio::sync::broadcast::channel;
-use tower_http::cors::{Any, CorsLayer};
 use walkdir::WalkDir;
 
 /// Create a proper description from document content
@@ -126,7 +126,11 @@ fn create_document_description(content: &str) -> Option<String> {
 }
 
 mod api;
+/// Config-plane security: auth, CORS allow-list, redaction and ETags (#3543).
+pub mod config_plane;
 mod error;
+
+pub use config_plane::{ConfigAuth, ServerSecurity};
 
 /// HTTP handlers for multi-agent, optimisation, orchestration, parallel, prompt-chain, routing, VM-execution, and WebSocket workflows.
 pub mod workflows;
@@ -184,11 +188,27 @@ pub struct AppState {
 /// server and the test harness can never drift. `serve_static` toggles the
 /// static-asset fallback used by the production binary (the test harness omits
 /// it so unmatched paths surface as 404s).
+///
+/// The security policy is read from the environment with an unknown bind, so
+/// the loopback opt-in is never honoured here; use
+/// [`build_router_with_security`] to pass an explicit policy.
 pub fn build_router(
     app_state: AppState,
     tx: tokio::sync::broadcast::Sender<IndexedDocument>,
     summarization_manager: Arc<SummarizationManager>,
     serve_static: bool,
+) -> Router {
+    let security = ServerSecurity::from_env(None);
+    build_router_with_security(app_state, tx, summarization_manager, serve_static, security)
+}
+
+/// [`build_router`] with an explicit config-plane and CORS policy.
+pub fn build_router_with_security(
+    app_state: AppState,
+    tx: tokio::sync::broadcast::Sender<IndexedDocument>,
+    summarization_manager: Arc<SummarizationManager>,
+    serve_static: bool,
+    security: ServerSecurity,
 ) -> Router {
     let router = Router::new()
         .route("/health", get(health))
@@ -233,14 +253,7 @@ pub fn build_router(
         .route("/summarization/queue/stats/", get(api::get_queue_stats))
         .route("/chat", post(api::chat_completion))
         .route("/chat/", post(api::chat_completion))
-        .route("/config", get(api::get_config))
-        .route("/config/", get(api::get_config))
-        .route("/config", post(api::update_config))
-        .route("/config/", post(api::update_config))
-        .route("/config/schema", get(api::get_config_schema))
-        .route("/config/schema/", get(api::get_config_schema))
-        .route("/config/selected_role", post(api::update_selected_role))
-        .route("/config/selected_role/", post(api::update_selected_role))
+        .merge(config_routes(&security))
         .route("/rolegraph", get(get_rolegraph))
         .route("/rolegraph/", get(get_rolegraph))
         .route(
@@ -298,16 +311,41 @@ pub fn build_router(
         .with_state(app_state)
         .layer(Extension(tx))
         .layer(Extension(summarization_manager))
-        .layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_headers(Any)
-                .allow_methods(Any),
-        )
+        .layer(security.cors_layer())
 }
 
-/// Starts the Axum HTTP server, builds all routes, and serves until shutdown.
-pub async fn axum_server(server_hostname: SocketAddr, mut config_state: ConfigState) -> Result<()> {
+/// The `/config*` routes, guarded by the config-plane auth middleware and
+/// sharing one writer lock (issue #3543).
+fn config_routes(security: &ServerSecurity) -> Router<AppState> {
+    let auth = Arc::new(security.config_auth.clone());
+    let write_lock: config_plane::ConfigWriteLock = Arc::default();
+    Router::new()
+        .route("/config", get(api::get_config).post(api::update_config))
+        .route("/config/", get(api::get_config).post(api::update_config))
+        .route("/config/schema", get(api::get_config_schema))
+        .route("/config/schema/", get(api::get_config_schema))
+        .route("/config/selected_role", post(api::update_selected_role))
+        .route("/config/selected_role/", post(api::update_selected_role))
+        .layer(Extension(write_lock))
+        .route_layer(middleware::from_fn_with_state(
+            auth,
+            config_plane::config_auth_middleware,
+        ))
+}
+
+/// Starts the Axum HTTP server with the security policy read from the
+/// environment (see [`config_plane`]), and serves until shutdown.
+pub async fn axum_server(server_hostname: SocketAddr, config_state: ConfigState) -> Result<()> {
+    let security = ServerSecurity::from_env(Some(server_hostname));
+    axum_server_with_security(server_hostname, config_state, security).await
+}
+
+/// Starts the Axum HTTP server with an explicit security policy.
+pub async fn axum_server_with_security(
+    server_hostname: SocketAddr,
+    mut config_state: ConfigState,
+    security: ServerSecurity,
+) -> Result<()> {
     log::info!("Starting axum server");
 
     let mut config = config_state.config.lock().await.clone();
@@ -578,7 +616,7 @@ pub async fn axum_server(server_hostname: SocketAddr, mut config_state: ConfigSt
         websocket_broadcaster,
     };
 
-    let app = build_router(app_state, tx, summarization_manager, true);
+    let app = build_router_with_security(app_state, tx, summarization_manager, true, security);
 
     // Note: Prefixing the host with `http://` makes the URL clickable in some terminals
     println!("listening on http://{server_hostname}");

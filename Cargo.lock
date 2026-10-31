@@ -8672,6 +8672,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serial_test",
+ "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
  "tempfile",
  "terraphim_agent",
  "terraphim_automata 1.21.0",

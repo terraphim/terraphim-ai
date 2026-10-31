@@ -1,8 +1,8 @@
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
-    http::StatusCode,
-    response::IntoResponse,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 #[cfg(feature = "schema")]
 use schemars::schema_for;
@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 use tokio::sync::broadcast::Sender;
 
 use crate::AppState;
+use crate::config_plane::{self, ConfigWriteLock};
 use terraphim_config::Config;
 use terraphim_persistence::Persistable;
 use terraphim_rolegraph::RoleGraph;
@@ -167,52 +168,128 @@ pub struct ConfigResponse {
     pub config: Config,
 }
 
-/// API handler for Terraphim Config
-pub(crate) async fn get_config(State(app_state): State<AppState>) -> Result<Json<ConfigResponse>> {
-    log::debug!("Called API endpoint get_config");
-    let terraphim_service = TerraphimService::new(app_state.config_state);
-    let config = terraphim_service.fetch_config().await;
-    Ok(Json(ConfigResponse {
-        status: Status::Success,
-        config,
-    }))
+/// Serialise `config` as a [`ConfigResponse`]-shaped body with every secret
+/// redacted, and attach its `ETag`.
+fn redacted_config_response(config: &Config) -> std::result::Result<Response, Response> {
+    let etag = config_plane::config_etag(config).map_err(internal_error)?;
+    let mut redacted = serde_json::to_value(config).map_err(internal_error)?;
+    config_plane::redact_in_place(&mut redacted);
+    let body = serde_json::json!({ "status": Status::Success, "config": redacted });
+    let mut response = Json(body).into_response();
+    let etag = HeaderValue::from_str(&etag).map_err(internal_error)?;
+    response.headers_mut().insert(header::ETAG, etag);
+    Ok(response)
 }
 
-/// API handler for Terraphim Config update
-///
-/// This function updates the configuration both in-memory and persists it to disk
-/// so that the changes survive server restarts.
-pub(crate) async fn update_config(
-    State(app_state): State<AppState>,
-    Json(config_new): Json<Config>,
-) -> Result<Json<ConfigResponse>> {
-    log::info!("Updating configuration and persisting to disk");
+fn internal_error(error: impl std::fmt::Display) -> Response {
+    log::error!("config serialisation failed: {error}");
+    config_plane::error_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "config serialisation failed",
+    )
+}
 
-    // Update in-memory configuration
-    let mut config = app_state.config_state.config.lock().await;
-    *config = config_new.clone();
-    drop(config); // Release the lock before async save operation
-
-    // Persist the configuration to disk
-    match config_new.save().await {
-        Ok(()) => {
-            log::info!("Configuration successfully updated and persisted");
-            Ok(Json(ConfigResponse {
-                status: Status::Success,
-                config: config_new,
-            }))
-        }
-        Err(e) => {
-            log::error!("Failed to persist configuration: {:?}", e);
-            // The configuration was updated in memory but not persisted
-            // This is still partially successful, so we return the new config
-            // but log the persistence error
-            Ok(Json(ConfigResponse {
-                status: Status::Success,
-                config: config_new,
-            }))
+/// Both role pointers must name a configured role.
+fn validate_config(config: &Config) -> std::result::Result<(), String> {
+    for (field, role) in [
+        ("selected_role", &config.selected_role),
+        ("default_role", &config.default_role),
+    ] {
+        if !config.roles.contains_key(role) {
+            return Err(format!(
+                "{field} `{role}` is not one of the configured roles"
+            ));
         }
     }
+    Ok(())
+}
+
+/// Validate `candidate`, persist it, and only then make it the in-memory
+/// config. The caller holds the config write lock and has already checked
+/// `If-Match` against `expected_etag`; the in-memory config is re-checked at
+/// swap time so a change made outside the config plane is not overwritten.
+async fn persist_then_swap(
+    app_state: &AppState,
+    candidate: Config,
+    expected_etag: &str,
+) -> std::result::Result<Response, Response> {
+    validate_config(&candidate)
+        .map_err(|message| config_plane::error_response(StatusCode::BAD_REQUEST, &message))?;
+
+    if let Err(error) = candidate.save().await {
+        log::error!("Failed to persist configuration, in-memory config unchanged: {error:?}");
+        return Err(config_plane::error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to persist configuration; the running configuration is unchanged",
+        ));
+    }
+
+    let mut current = app_state.config_state.config.lock().await;
+    let current_etag = config_plane::config_etag(&*current).map_err(internal_error)?;
+    if current_etag != expected_etag {
+        return Err(
+            config_plane::precondition_response(config_plane::Precondition::Stale)
+                .unwrap_or_else(|| internal_error("precondition")),
+        );
+    }
+    *current = candidate;
+    log::info!("Configuration persisted and applied");
+    redacted_config_response(&current)
+}
+
+/// Snapshot the in-memory config and enforce `If-Match` against it.
+async fn snapshot_matching(
+    app_state: &AppState,
+    headers: &HeaderMap,
+) -> std::result::Result<(Config, String), Response> {
+    let current = app_state.config_state.config.lock().await.clone();
+    let etag = config_plane::config_etag(&current).map_err(internal_error)?;
+    if let Some(rejection) =
+        config_plane::precondition_response(config_plane::check_if_match(headers, &etag))
+    {
+        return Err(rejection);
+    }
+    Ok((current, etag))
+}
+
+/// API handler for Terraphim Config. Secrets are redacted; the `ETag`
+/// header identifies the version for a later `If-Match` write.
+pub(crate) async fn get_config(State(app_state): State<AppState>) -> Response {
+    log::debug!("Called API endpoint get_config");
+    let config = app_state.config_state.config.lock().await.clone();
+    redacted_config_response(&config).unwrap_or_else(|response| response)
+}
+
+/// API handler for Terraphim Config update.
+///
+/// Requires `If-Match` (428 if missing, 412 if stale). Secret fields sent as
+/// `"[REDACTED]"` keep the stored value; a marker with nothing stored is a
+/// 400. The new config is validated (400), persisted (500 on failure, memory
+/// unchanged) and only then swapped in.
+pub(crate) async fn update_config(
+    State(app_state): State<AppState>,
+    Extension(write_lock): Extension<ConfigWriteLock>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> Response {
+    log::info!("Updating configuration");
+    let _writer = write_lock.lock().await;
+    let result = async {
+        let (current, etag) = snapshot_matching(&app_state, &headers).await?;
+        let stored = serde_json::to_value(&current).map_err(internal_error)?;
+        config_plane::resolve_redacted(&mut body, &stored).map_err(|error| {
+            config_plane::error_response(StatusCode::BAD_REQUEST, &error.to_string())
+        })?;
+        let candidate: Config = serde_json::from_value(body).map_err(|error| {
+            config_plane::error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &format!("invalid config: {error}"),
+            )
+        })?;
+        persist_then_swap(&app_state, candidate, &etag).await
+    }
+    .await;
+    result.unwrap_or_else(|response| response)
 }
 
 /// Returns JSON Schema for Terraphim Config
@@ -236,20 +313,24 @@ pub struct SelectedRoleRequest {
     pub selected_role: terraphim_types::RoleName,
 }
 
-/// Update only the selected role without replacing the whole config
+/// Update only the selected role without replacing the whole config.
+///
+/// Same contract as [`update_config`]: `If-Match` required, validate,
+/// persist, then swap.
 pub(crate) async fn update_selected_role(
     State(app_state): State<AppState>,
+    Extension(write_lock): Extension<ConfigWriteLock>,
+    headers: HeaderMap,
     Json(payload): Json<SelectedRoleRequest>,
-) -> Result<Json<ConfigResponse>> {
-    let terraphim_service = TerraphimService::new(app_state.config_state.clone());
-    let config = terraphim_service
-        .update_selected_role(payload.selected_role)
-        .await?;
-
-    Ok(Json(ConfigResponse {
-        status: Status::Success,
-        config,
-    }))
+) -> Response {
+    let _writer = write_lock.lock().await;
+    let result = async {
+        let (mut candidate, etag) = snapshot_matching(&app_state, &headers).await?;
+        candidate.selected_role = payload.selected_role;
+        persist_then_swap(&app_state, candidate, &etag).await
+    }
+    .await;
+    result.unwrap_or_else(|response| response)
 }
 
 // NOTE: RoleGraph visualisation DTOs
