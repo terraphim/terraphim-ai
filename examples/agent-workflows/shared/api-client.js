@@ -274,9 +274,15 @@ class TerraphimApiClient {
     return this.request('/config');
   }
 
+  // Writes need the current ETag from GET /config as If-Match (#3543).
   async updateConfig(config) {
+    const current = await fetch(`${this.baseUrl}/config`, { headers: this.headers });
+    if (!current.ok) {
+      throw new Error(`HTTP ${current.status}: ${current.statusText}`);
+    }
     return this.request('/config', {
       method: 'POST',
+      headers: { ...this.headers, 'If-Match': current.headers.get('etag') ?? '' },
       body: JSON.stringify(config),
     });
   }

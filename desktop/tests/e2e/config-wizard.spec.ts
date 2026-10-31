@@ -302,11 +302,14 @@ test.describe('Configuration Wizard', () => {
 			default_role: configData.config.default_role || 'Default',
 		};
 
-		// Update the configuration via API
+		// Update the configuration via API; writes need the ETag as If-Match (#3543)
+		const etag = response.headers().etag;
+		expect(etag).toBeTruthy();
 		const updateResponse = await page.request.post('http://localhost:8000/config', {
 			data: testConfig,
 			headers: {
 				'Content-Type': 'application/json',
+				'If-Match': etag,
 			},
 		});
 

@@ -8,6 +8,7 @@ import { spawn, ChildProcess } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { postConfigWithIfMatch } from '../helpers/config-write';
 
 // Ensure __filename and __dirname are defined before use
 const __filename = fileURLToPath(import.meta.url);
@@ -234,14 +235,12 @@ test.describe('Atomic Server Haystack Integration', () => {
 		const configData = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 
 		// Update Terraphim server configuration
-		const updateResponse = await fetch('http://localhost:8000/config', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify(configData),
-			signal: AbortSignal.timeout(10000),
-		});
+		const updateResponse = await postConfigWithIfMatch(
+			'http://localhost:8000',
+			JSON.stringify(configData),
+			'/config',
+			AbortSignal.timeout(10000)
+		);
 
 		console.log('Config update response status:', updateResponse.status);
 		if (!updateResponse.ok) {
@@ -354,17 +353,12 @@ test.describe('Atomic Server Haystack Integration', () => {
 
 		// Switch to dual haystack role
 		const configData = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-		const switchResponse = await fetch('http://localhost:8000/config', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify({
-				...configData,
-				selected_role: 'Dual Haystack Tester',
-			}),
-			signal: AbortSignal.timeout(10000),
-		});
+		const switchResponse = await postConfigWithIfMatch(
+			'http://localhost:8000',
+			{ ...configData, selected_role: 'Dual Haystack Tester' },
+			'/config',
+			AbortSignal.timeout(10000)
+		);
 
 		expect(switchResponse.ok).toBeTruthy();
 

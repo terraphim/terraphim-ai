@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { postConfigWithIfMatch } from '../helpers/config-write';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -191,13 +192,10 @@ test.describe('Atomic Server Haystack Debug Tests', () => {
 
 		try {
 			// Start Terraphim server with atomic configuration
-			const updateResponse = await fetch('http://localhost:8000/config', {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-				},
-				body: fs.readFileSync(configPath, 'utf8'),
-			});
+			const updateResponse = await postConfigWithIfMatch(
+				'http://localhost:8000',
+				fs.readFileSync(configPath, 'utf8')
+			);
 
 			console.log('📊 Config update response status:', updateResponse.status());
 			if (!updateResponse.ok) {

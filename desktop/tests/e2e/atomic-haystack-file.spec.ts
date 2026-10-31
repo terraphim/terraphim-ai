@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import fs from 'fs';
 import path from 'path';
+import { postConfigWithIfMatch } from '../helpers/config-write';
 
 test.describe('Atomic Server Haystack File Tests', () => {
 	test('should configure and test atomic haystack using file config', async () => {
@@ -19,13 +20,10 @@ test.describe('Atomic Server Haystack File Tests', () => {
 
 		// Step 2: Configure the server
 		console.log('📝 Step 2: Configuring Terraphim server...');
-		const updateResponse = await fetch('http://localhost:8000/config', {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify(config),
-		});
+		const updateResponse = await postConfigWithIfMatch(
+			'http://localhost:8000',
+			JSON.stringify(config)
+		);
 
 		console.log('📊 Config update response status:', updateResponse.status);
 		expect(updateResponse.status).toBe(200);

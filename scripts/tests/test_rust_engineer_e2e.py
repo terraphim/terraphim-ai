@@ -106,11 +106,17 @@ def update_config_with_rust_engineer():
     }
 
     try:
-        # Update configuration via HTTP API
+        # Update configuration via HTTP API; writes need the current ETag
+        # from GET /config as If-Match (#3543).
+        current = requests.get("http://localhost:8000/config", timeout=5)
+        current.raise_for_status()
         response = requests.post(
             "http://localhost:8000/config",
             json=rust_engineer_config,
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "If-Match": current.headers.get("ETag", ""),
+            },
             timeout=10
         )
 

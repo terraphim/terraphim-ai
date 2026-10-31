@@ -266,8 +266,11 @@ Create a role per collection:
 Switch between collections by changing the selected role:
 
 ```bash
-# Via API
-curl -X POST http://localhost:PORT/config \
+# Via API: writes need the ETag from GET /config as If-Match
+ETAG=$(curl -fsS -D - -o /dev/null http://localhost:PORT/config \
+  | tr -d '\r' | sed -n 's/^[Ee][Tt][Aa][Gg]: //p')
+curl -fsS -X POST http://localhost:PORT/config/selected_role \
+  -H "Content-Type: application/json" -H "If-Match: $ETAG" \
   -d '{"selected_role": "Web Backend Engineer"}'
 
 # Via TUI

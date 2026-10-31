@@ -156,8 +156,12 @@ assert!(health_response.status().is_success());
 
 #### 2. API Integration Testing
 ```rust
-// Test configuration endpoint
-let config_response = client.post(&format!("{}/config", server_url))
+// Test configuration endpoint. Writes need the ETag from GET /config as
+// If-Match (428 without it, 412 when stale).
+let current = client.get(format!("{server_url}/config")).send().await?;
+let etag = current.headers()[reqwest::header::ETAG].clone();
+let config_response = client.post(format!("{server_url}/config"))
+    .header(reqwest::header::IF_MATCH, etag)
     .json(&role_config)
     .send()
     .await?;
