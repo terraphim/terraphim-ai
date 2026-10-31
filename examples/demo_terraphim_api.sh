@@ -28,9 +28,13 @@ echo
 
 echo "📋 5. Testing Role Switching"
 echo "Switching to Engineer role:"
-curl -s -X POST http://localhost:8000/config/selected_role \
+# Writes need the current ETag as If-Match (#3543); -f fails on any HTTP error.
+ETAG=$(curl -fsS -D - -o /dev/null http://localhost:8000/config \
+  | tr -d '\r' | sed -n 's/^[Ee][Tt][Aa][Gg]: //p')
+curl -fsS -X POST http://localhost:8000/config/selected_role \
   -H "Content-Type: application/json" \
-  -d '{"role_name": "Engineer"}' | jq -r '.message'
+  -H "If-Match: $ETAG" \
+  -d '{"selected_role": "Engineer"}' | jq -r '.config.selected_role'
 echo
 
 echo "📋 6. Testing Knowledge Graph"
