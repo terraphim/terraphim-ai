@@ -7,7 +7,6 @@ mod tests {
     use terraphim_server::{ServerSecurity, Status, axum_server_with_security};
 
     /// Config-plane bearer key the test server is started with (#3543).
-
     const CONFIG_API_KEY: &str = "integration-test-config-key";
 
     use std::{net::SocketAddr, time::Duration};

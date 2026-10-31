@@ -170,7 +170,9 @@ pub struct ConfigResponse {
 
 /// Serialise `config` as a [`ConfigResponse`]-shaped body with every secret
 /// redacted, and attach its `ETag`.
-fn redacted_config_response(config: &Config) -> std::result::Result<Response, Response> {
+fn redacted_config_response(
+    config: &Config,
+) -> std::result::Result<Response, config_plane::Rejection> {
     let etag = config_plane::config_etag(config).map_err(internal_error)?;
     let mut redacted = serde_json::to_value(config).map_err(internal_error)?;
     config_plane::redact_in_place(&mut redacted);
@@ -181,9 +183,9 @@ fn redacted_config_response(config: &Config) -> std::result::Result<Response, Re
     Ok(response)
 }
 
-fn internal_error(error: impl std::fmt::Display) -> Response {
+fn internal_error(error: impl std::fmt::Display) -> config_plane::Rejection {
     log::error!("config serialisation failed: {error}");
-    config_plane::error_response(
+    config_plane::reject(
         StatusCode::INTERNAL_SERVER_ERROR,
         "config serialisation failed",
     )
@@ -212,13 +214,13 @@ async fn persist_then_swap(
     app_state: &AppState,
     candidate: Config,
     expected_etag: &str,
-) -> std::result::Result<Response, Response> {
+) -> std::result::Result<Response, config_plane::Rejection> {
     validate_config(&candidate)
-        .map_err(|message| config_plane::error_response(StatusCode::BAD_REQUEST, &message))?;
+        .map_err(|message| config_plane::reject(StatusCode::BAD_REQUEST, &message))?;
 
     if let Err(error) = candidate.save().await {
         log::error!("Failed to persist configuration, in-memory config unchanged: {error:?}");
-        return Err(config_plane::error_response(
+        return Err(config_plane::reject(
             StatusCode::INTERNAL_SERVER_ERROR,
             "failed to persist configuration; the running configuration is unchanged",
         ));
@@ -229,6 +231,7 @@ async fn persist_then_swap(
     if current_etag != expected_etag {
         return Err(
             config_plane::precondition_response(config_plane::Precondition::Stale)
+                .map(Box::new)
                 .unwrap_or_else(|| internal_error("precondition")),
         );
     }
@@ -241,13 +244,13 @@ async fn persist_then_swap(
 async fn snapshot_matching(
     app_state: &AppState,
     headers: &HeaderMap,
-) -> std::result::Result<(Config, String), Response> {
+) -> std::result::Result<(Config, String), config_plane::Rejection> {
     let current = app_state.config_state.config.lock().await.clone();
     let etag = config_plane::config_etag(&current).map_err(internal_error)?;
     if let Some(rejection) =
         config_plane::precondition_response(config_plane::check_if_match(headers, &etag))
     {
-        return Err(rejection);
+        return Err(Box::new(rejection));
     }
     Ok((current, etag))
 }
@@ -257,7 +260,7 @@ async fn snapshot_matching(
 pub(crate) async fn get_config(State(app_state): State<AppState>) -> Response {
     log::debug!("Called API endpoint get_config");
     let config = app_state.config_state.config.lock().await.clone();
-    redacted_config_response(&config).unwrap_or_else(|response| response)
+    redacted_config_response(&config).unwrap_or_else(|response| *response)
 }
 
 /// API handler for Terraphim Config update.
@@ -277,11 +280,10 @@ pub(crate) async fn update_config(
     let result = async {
         let (current, etag) = snapshot_matching(&app_state, &headers).await?;
         let stored = serde_json::to_value(&current).map_err(internal_error)?;
-        config_plane::resolve_redacted(&mut body, &stored).map_err(|error| {
-            config_plane::error_response(StatusCode::BAD_REQUEST, &error.to_string())
-        })?;
+        config_plane::resolve_redacted(&mut body, &stored)
+            .map_err(|error| config_plane::reject(StatusCode::BAD_REQUEST, &error.to_string()))?;
         let candidate: Config = serde_json::from_value(body).map_err(|error| {
-            config_plane::error_response(
+            config_plane::reject(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 &format!("invalid config: {error}"),
             )
@@ -289,7 +291,7 @@ pub(crate) async fn update_config(
         persist_then_swap(&app_state, candidate, &etag).await
     }
     .await;
-    result.unwrap_or_else(|response| response)
+    result.unwrap_or_else(|response| *response)
 }
 
 /// Returns JSON Schema for Terraphim Config
@@ -330,7 +332,7 @@ pub(crate) async fn update_selected_role(
         persist_then_swap(&app_state, candidate, &etag).await
     }
     .await;
-    result.unwrap_or_else(|response| response)
+    result.unwrap_or_else(|response| *response)
 }
 
 // NOTE: RoleGraph visualisation DTOs

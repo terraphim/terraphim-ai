@@ -132,16 +132,16 @@ impl ConfigAuth {
     }
 
     /// Check request headers against the policy.
-    pub fn check(&self, headers: &HeaderMap) -> Result<(), Response> {
+    pub fn check(&self, headers: &HeaderMap) -> Result<(), Rejection> {
         match self {
             Self::UnauthenticatedLoopback => Ok(()),
-            Self::Disabled { reason } => Err(error_response(StatusCode::FORBIDDEN, reason)),
+            Self::Disabled { reason } => Err(reject(StatusCode::FORBIDDEN, reason)),
             Self::ApiKey(expected) => match bearer_token(headers) {
                 Some(token) if constant_time_eq(&hash_secret(token), expected) => Ok(()),
-                Some(_) => Err(unauthorised("invalid API key")),
-                None => Err(unauthorised(
+                Some(_) => Err(Box::new(unauthorised("invalid API key"))),
+                None => Err(Box::new(unauthorised(
                     "missing API key: send `Authorization: Bearer <TERRAPHIM_SERVER_API_KEY>`",
-                )),
+                ))),
             },
         }
     }
@@ -266,7 +266,7 @@ pub async fn config_auth_middleware(
 ) -> Response {
     match auth.check(request.headers()) {
         Ok(()) => next.run(request).await,
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -295,6 +295,14 @@ fn unauthorised(message: &str) -> Response {
         .headers_mut()
         .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
     response
+}
+
+/// A ready-made error response, boxed to keep `Result` small.
+pub type Rejection = Box<Response>;
+
+/// [`error_response`] as a [`Rejection`].
+pub fn reject(status: StatusCode, message: &str) -> Rejection {
+    Box::new(error_response(status, message))
 }
 
 /// JSON error body in the server's standard [`ErrorResponse`] shape.
