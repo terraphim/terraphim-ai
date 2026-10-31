@@ -7,6 +7,7 @@
 //! per scenario is what lets one test use a read-only persistence directory.
 
 use std::net::SocketAddr;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -36,6 +37,7 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
         // Restore write permission so the temporary directory can be removed.
+        #[cfg(unix)]
         let _ = std::fs::set_permissions(&self.data_dir, std::fs::Permissions::from_mode(0o755));
     }
 }
@@ -43,6 +45,8 @@ impl Drop for Server {
 struct Launch<'a> {
     bind_ip: &'a str,
     env: Vec<(&'a str, &'a str)>,
+    /// Unix only: makes the persistence directory read-only via mode bits.
+    #[cfg(unix)]
     read_only_persistence: bool,
 }
 
@@ -51,6 +55,7 @@ impl<'a> Launch<'a> {
         Self {
             bind_ip: "127.0.0.1",
             env: Vec::new(),
+            #[cfg(unix)]
             read_only_persistence: false,
         }
     }
@@ -142,6 +147,7 @@ async fn start(launch: Launch<'_>) -> Server {
     let config_path = root.join("config.json");
     std::fs::write(&config_path, test_config(&haystack).to_string()).expect("write config");
 
+    #[cfg(unix)]
     if launch.read_only_persistence {
         std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o555))
             .expect("make persistence read-only");
@@ -716,6 +722,8 @@ async fn post_config_validates_role_pointers() {
     );
 }
 
+// Relies on Unix permission bits to make the SQLite directory unwritable.
+#[cfg(unix)]
 #[tokio::test]
 async fn persistence_failure_returns_500_and_leaves_memory_unchanged() {
     let server = start(Launch {
