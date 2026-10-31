@@ -3,6 +3,7 @@ import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/tauri';
 import { type ConfigWriteResult, configClient } from './configClient';
 import type { Role as RoleInterface } from './generated/types';
+import { type RoleChangeOutcome, roleChangeOutcome, tauriRoleChangeOutcome } from './roleSelection';
 import { configStore, is_tauri, role, roles, theme, typeahead } from './stores';
 
 interface ConfigResponse {
@@ -153,56 +154,43 @@ async function initializeConfig() {
 	await loadConfig();
 }
 
-function updateRole(event: Event) {
+// True while a role change is with the server; the selector is disabled.
+let roleRequestInFlight = $state(false);
+
+/**
+ * Ask the server for the new role and show only what it answers: the stores
+ * change from the response, and any error reloads the persisted config.
+ */
+async function updateRole(event: Event) {
 	const target = event.currentTarget as HTMLSelectElement;
 	const newRoleName = target.value;
+	if (roleRequestInFlight) return;
 	console.log('Role change requested:', newRoleName);
 
-	// Persist the newly selected role
-	role.set(newRoleName);
-
-	// Find role settings
-	const roleSettings = $roles.find((r) => {
-		const roleName = typeof r.name === 'string' ? r.name : r.name.original;
-		return roleName === newRoleName;
-	});
-	if (!roleSettings) {
-		console.error(`No role settings found for role: ${newRoleName}.`);
-		return;
-	}
-
-	const newTheme = roleSettings.theme || 'spacelab';
-	theme.set(newTheme);
-	console.log(`Theme changed to ${newTheme}`);
-
-	// Toggle typeahead based on the newly selected role's KG configuration
+	roleRequestInFlight = true;
 	try {
-		const kg = (roleSettings as any)?.kg;
-		const hasLocal =
-			Boolean(kg?.knowledge_graph_local?.path) && String(kg.knowledge_graph_local.path).length > 0;
-		const ap = kg?.automata_path as any | undefined;
-		const hasAutomata =
-			Boolean(ap?.Local && String(ap.Local).length > 0) ||
-			Boolean(ap?.Remote && String(ap.Remote).length > 0);
-		typeahead.set(Boolean(hasLocal || hasAutomata));
-	} catch {
-		typeahead.set(false);
-	}
-
-	// Update selected role in config
-	configStore.update((cfg) => {
-		(cfg as any).selected_role = newRoleName;
-		return cfg;
-	});
-
-	// In Tauri, notify the backend
-	if ($is_tauri) {
-		invoke('select_role', { roleName: newRoleName }).catch((e) =>
-			console.error('Error selecting role:', e)
-		);
-	} else {
-		// For web mode, update the selected role on the server
-		configClient().selectRole(newRoleName).then(applyWriteResult);
+		let outcome: RoleChangeOutcome;
+		if ($is_tauri) {
+			try {
+				outcome = tauriRoleChangeOutcome(await invoke('select_role', { roleName: newRoleName }));
+			} catch (error) {
+				outcome = tauriRoleChangeOutcome(undefined, error);
+			}
+		} else {
+			outcome = roleChangeOutcome(await configClient().selectRole(newRoleName));
+		}
+		configNotice = outcome.notice;
+		if (outcome.kind === 'apply') {
+			updateStoresFromConfig(outcome.config as ConfigResponse['config']);
+		} else {
+			console.error(outcome.notice || 'Role change not confirmed; reloading config');
+			await loadConfig();
+		}
+	} finally {
+		roleRequestInFlight = false;
+		// The native select keeps the user's pick when the role store did not
+		// change, so put it back to the role the stores now hold.
+		target.value = $role;
 	}
 }
 </script>
@@ -210,7 +198,13 @@ function updateRole(event: Event) {
 <div class="field is-grouped is-grouped-right">
 	<div class="control">
 		<div class="select">
-			<select value={$role} on:change={updateRole} data-testid="role-selector">
+			<select
+				value={$role}
+				on:change={updateRole}
+				disabled={roleRequestInFlight}
+				aria-busy={roleRequestInFlight}
+				data-testid="role-selector"
+			>
 				{#each $roles as r}
 					{@const roleName = typeof r.name === 'string' ? r.name : r.name.original}
 					<option value={roleName}>{roleName}</option>

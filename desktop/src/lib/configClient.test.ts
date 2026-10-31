@@ -6,7 +6,9 @@
  * process with its own temporary HOME, settings and SQLite store. Point
  * `TERRAPHIM_SERVER_BIN` at the binary (built with
  * `cargo build -p terraphim_server`); without it the server tests are skipped
- * and the pure tests still run.
+ * and the pure tests still run. With `TERRAPHIM_CONFIG_SECURITY_E2E=1` the
+ * server tests are required: a missing or wrong `TERRAPHIM_SERVER_BIN` fails
+ * them with a clear error instead of skipping.
  */
 import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -23,6 +25,7 @@ import {
 	REDACTED,
 	readConfigResponse,
 } from './configClient';
+import { roleChangeOutcome } from './roleSelection';
 
 const LLM_KEY = 'sk-desktop-test-secret-1111';
 const API_KEY = 'desktop-config-key-0123456789';
@@ -79,10 +82,18 @@ describe('parseConfigText', () => {
 
 // Real-server tests ---------------------------------------------------------
 
+/** Set to `1` to make the real-server tests mandatory. */
+const REQUIRE_SERVER_ENV = 'TERRAPHIM_CONFIG_SECURITY_E2E';
+const serverRequired = process.env[REQUIRE_SERVER_ENV] === '1';
+
 const serverBinary = (() => {
 	const explicit = process.env.TERRAPHIM_SERVER_BIN;
 	if (explicit) {
 		return existsSync(explicit) ? explicit : undefined;
+	}
+	if (serverRequired) {
+		// Required runs use exactly the binary named, never a stale build.
+		return undefined;
 	}
 	const roots = [process.env.CARGO_TARGET_DIR, resolve(__dirname, '../../../target')];
 	for (const root of roots) {
@@ -95,6 +106,24 @@ const serverBinary = (() => {
 	}
 	return undefined;
 })();
+
+/** Run the server suites when a binary was found or they are required. */
+const runServerSuites = Boolean(serverBinary) || serverRequired;
+
+/** The binary to start; throws the reason when a required run has none. */
+function requireServerBinary(): string {
+	if (serverBinary) {
+		return serverBinary;
+	}
+	const explicit = process.env.TERRAPHIM_SERVER_BIN;
+	const reason = explicit
+		? `TERRAPHIM_SERVER_BIN points at a missing file: ${explicit}`
+		: 'TERRAPHIM_SERVER_BIN is not set';
+	throw new Error(
+		`${REQUIRE_SERVER_ENV}=1 requires the real terraphim_server binary, but ${reason}. ` +
+			'Build it with `cargo build -p terraphim_server` and set TERRAPHIM_SERVER_BIN to its path.'
+	);
+}
 
 interface RunningServer {
 	baseUrl: string;
@@ -151,6 +180,7 @@ function testConfig(haystack: string) {
 }
 
 async function startServer(env: Record<string, string>): Promise<RunningServer> {
+	const binary = requireServerBinary();
 	const dir = mkdtempSync(join(tmpdir(), 'terraphim-desktop-config-'));
 	const home = join(dir, 'home');
 	const settingsDir = join(dir, 'xdg-config', 'terraphim');
@@ -181,7 +211,7 @@ async function startServer(env: Record<string, string>): Promise<RunningServer> 
 	writeFileSync(configPath, JSON.stringify(testConfig(haystack)));
 
 	let output = '';
-	const child = spawn(serverBinary as string, ['--config', configPath], {
+	const child = spawn(binary, ['--config', configPath], {
 		cwd: dir,
 		env: {
 			PATH: process.env.PATH ?? '',
@@ -224,7 +254,7 @@ function stopServer(server: RunningServer | undefined) {
 	rmSync(server.dir, { recursive: true, force: true });
 }
 
-describe.skipIf(!serverBinary)('ConfigClient against a loopback-mode server', () => {
+describe.skipIf(!runServerSuites)('ConfigClient against a loopback-mode server', () => {
 	let server: RunningServer | undefined;
 
 	beforeAll(async () => {
@@ -298,9 +328,35 @@ describe.skipIf(!serverBinary)('ConfigClient against a loopback-mode server', ()
 		expect(retried.kind).toBe('saved');
 		expect((await observer.getConfig()).config.selected_role).toBe('Engineer');
 	});
+
+	it('role selector state follows only what the server answered', async () => {
+		const observer = client();
+		const persisted = async () => (await observer.getConfig()).config.selected_role;
+		expect(await persisted()).toBe('Engineer');
+
+		// Saved: apply the server's config, which names the new role.
+		const selector = client();
+		const saved = roleChangeOutcome(await selector.selectRole('Reviewer'));
+		expect(saved.kind).toBe('apply');
+		if (saved.kind === 'apply') expect(saved.config.selected_role).toBe('Reviewer');
+
+		// Error: a role the server refuses (400) reloads; nothing changed on the server.
+		const refused = roleChangeOutcome(await selector.selectRole('No Such Role'));
+		expect(refused.kind).toBe('reload');
+		expect(refused.notice).toContain('No Such Role');
+		expect(await persisted()).toBe('Reviewer');
+
+		// Conflict: another writer moved the role; the selector shows the
+		// server's role, not the one it asked for.
+		expect((await client().selectRole('Engineer')).kind).toBe('saved');
+		const conflict = roleChangeOutcome(await selector.selectRole('Reviewer'));
+		expect(conflict).toMatchObject({ kind: 'apply', notice: CONFIG_CHANGED_MESSAGE });
+		if (conflict.kind === 'apply') expect(conflict.config.selected_role).toBe('Engineer');
+		expect(await persisted()).toBe('Engineer');
+	});
 });
 
-describe.skipIf(!serverBinary)('ConfigClient against a server with a config key', () => {
+describe.skipIf(!runServerSuites)('ConfigClient against a server with a config key', () => {
 	let server: RunningServer | undefined;
 
 	beforeAll(async () => {
