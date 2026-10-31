@@ -208,8 +208,10 @@ fn validate_config(config: &Config) -> std::result::Result<(), String> {
 
 /// Validate `candidate`, persist it, and only then make it the in-memory
 /// config. The caller holds the config write lock and has already checked
-/// `If-Match` against `expected_etag`; the in-memory config is re-checked at
-/// swap time so a change made outside the config plane is not overwritten.
+/// `If-Match` against `expected_etag`. The in-memory config lock is taken
+/// first and held across the ETag re-check, the save and the swap, so a
+/// change made outside the config plane is neither overwritten in memory nor
+/// shadowed on disk by a candidate that is then rejected with 412.
 async fn persist_then_swap(
     app_state: &AppState,
     candidate: Config,
@@ -217,14 +219,6 @@ async fn persist_then_swap(
 ) -> std::result::Result<Response, config_plane::Rejection> {
     validate_config(&candidate)
         .map_err(|message| config_plane::reject(StatusCode::BAD_REQUEST, &message))?;
-
-    if let Err(error) = candidate.save().await {
-        log::error!("Failed to persist configuration, in-memory config unchanged: {error:?}");
-        return Err(config_plane::reject(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "failed to persist configuration; the running configuration is unchanged",
-        ));
-    }
 
     let mut current = app_state.config_state.config.lock().await;
     let current_etag = config_plane::config_etag(&*current).map_err(internal_error)?;
@@ -234,6 +228,14 @@ async fn persist_then_swap(
                 .map(Box::new)
                 .unwrap_or_else(|| internal_error("precondition")),
         );
+    }
+
+    if let Err(error) = candidate.save().await {
+        log::error!("Failed to persist configuration, in-memory config unchanged: {error:?}");
+        return Err(config_plane::reject(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "failed to persist configuration; the running configuration is unchanged",
+        ));
     }
     *current = candidate;
     log::info!("Configuration persisted and applied");

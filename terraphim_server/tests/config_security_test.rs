@@ -750,3 +750,59 @@ async fn writes_need_a_current_if_match() {
     );
     assert_eq!(read_config(&server).await.0["selected_role"], "Reviewer");
 }
+
+/// Concurrent writers racing on one ETag: exactly one wins, every other write
+/// is 412, and none of the rejected candidates reaches the durable store. The
+/// SQLite copy must always equal the in-memory config afterwards.
+#[tokio::test]
+async fn rejected_writes_never_reach_the_durable_store() {
+    let server = start(Launch::with_key()).await;
+    let (config, etag) = read_config(&server).await;
+
+    let writers = (0..8).map(|index| {
+        let mut candidate = config.clone();
+        candidate["global_shortcut"] = json!(format!("Ctrl+Alt+{index}"));
+        let server = &server;
+        let etag = etag.clone();
+        async move {
+            let status = if index % 2 == 0 {
+                post_config(server, &candidate, Some(&etag)).await.status()
+            } else {
+                post_selected_role(server, "Reviewer", Some(&etag))
+                    .await
+                    .status()
+            };
+            (index, status)
+        }
+    });
+    let results = futures_util::future::join_all(writers).await;
+
+    let winners: Vec<_> = results
+        .iter()
+        .filter(|(_, status)| *status == StatusCode::OK)
+        .collect();
+    assert_eq!(winners.len(), 1, "exactly one writer wins: {results:?}");
+    assert!(
+        results
+            .iter()
+            .all(|(_, status)| *status == StatusCode::OK
+                || *status == StatusCode::PRECONDITION_FAILED),
+        "losers are 412: {results:?}"
+    );
+
+    let (memory, _) = read_config(&server).await;
+    let durable = stored_config(&server);
+    assert_eq!(durable["global_shortcut"], memory["global_shortcut"]);
+    assert_eq!(durable["selected_role"], memory["selected_role"]);
+
+    // A stale write after the race is refused and leaves disk untouched.
+    let mut stale = config.clone();
+    stale["global_shortcut"] = json!("Ctrl+Alt+Stale");
+    assert_eq!(
+        post_config(&server, &stale, Some(&etag)).await.status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+    let durable_after = stored_config(&server);
+    assert_eq!(durable_after["global_shortcut"], memory["global_shortcut"]);
+    assert_ne!(durable_after["global_shortcut"], "Ctrl+Alt+Stale");
+}
