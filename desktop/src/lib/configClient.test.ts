@@ -18,6 +18,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
 	CONFIG_CHANGED_MESSAGE,
+	CONFIG_NOT_LOADED_MESSAGE,
 	ConfigClient,
 	configRequestHeaders,
 	errorMessage,
@@ -31,17 +32,16 @@ const LLM_KEY = 'sk-desktop-test-secret-1111';
 const API_KEY = 'desktop-config-key-0123456789';
 
 describe('configRequestHeaders', () => {
-	it('sends no Authorization without a key and a bearer with one', () => {
-		expect(configRequestHeaders(undefined)).toEqual({ Accept: 'application/json' });
-		expect(configRequestHeaders('  ')).not.toHaveProperty('Authorization');
-		expect(configRequestHeaders('k1')).toMatchObject({ Authorization: 'Bearer k1' });
+	it('never sends Authorization: the browser UI holds no config key', () => {
+		expect(configRequestHeaders()).toEqual({ Accept: 'application/json' });
+		expect(configRequestHeaders('"abc"')).not.toHaveProperty('Authorization');
 	});
 
 	it('marks writes as JSON and sends the ETag as If-Match', () => {
-		const headers = configRequestHeaders(undefined, '"abc"');
+		const headers = configRequestHeaders('"abc"');
 		expect(headers['Content-Type']).toBe('application/json');
 		expect(headers['If-Match']).toBe('"abc"');
-		expect(configRequestHeaders(undefined)).not.toHaveProperty('If-Match');
+		expect(configRequestHeaders()).not.toHaveProperty('If-Match');
 	});
 });
 
@@ -274,11 +274,31 @@ describe.skipIf(!runServerSuites)('ConfigClient against a loopback-mode server',
 		expect(JSON.stringify(config)).not.toContain(LLM_KEY);
 	});
 
-	it('writes without a prior read by reading first, so If-Match is never missing', async () => {
+	it('selectRole without a prior read reads first, so If-Match is never missing', async () => {
 		const writer = client();
 		const result = await writer.selectRole('Engineer');
 		expect(result.kind).toBe('saved');
 		expect(writer.currentEtag).not.toBeNull();
+	});
+
+	it('a stale whole config from a fresh client never overwrites a newer save', async () => {
+		// Writer A reads; writer B then saves a change.
+		const { config: bodyA } = await client().getConfig();
+		const writerB = client();
+		const { config: bodyB } = await writerB.getConfig();
+		bodyB.global_shortcut = 'Ctrl+Shift+B';
+		expect((await writerB.saveConfig(bodyB)).kind).toBe('saved');
+
+		// A fresh client submits A's stale body: it is not sent, the client
+		// reloads and reports a conflict carrying B's config.
+		bodyA.global_shortcut = 'Ctrl+Shift+A';
+		const fresh = client();
+		const result = await fresh.saveConfig(bodyA);
+		expect(result).toMatchObject({ kind: 'conflict', message: CONFIG_NOT_LOADED_MESSAGE });
+		if (result.kind === 'conflict') {
+			expect(result.config.global_shortcut).toBe('Ctrl+Shift+B');
+		}
+		expect((await client().getConfig()).config.global_shortcut).toBe('Ctrl+Shift+B');
 	});
 
 	it('sends "[REDACTED]" back unchanged so the server keeps the stored secret', async () => {
@@ -364,14 +384,21 @@ describe.skipIf(!runServerSuites)('ConfigClient against a server with a config k
 	}, 90_000);
 	afterAll(() => stopServer(server));
 
-	it('sends the configured key as a bearer token and works without one only in loopback mode', async () => {
+	it('sends no key, so a keyed server refuses it and nothing changes', async () => {
 		const baseUrl = (server as RunningServer).baseUrl;
-		const anonymous = new ConfigClient({ baseUrl });
-		await expect(anonymous.getConfig()).rejects.toMatchObject({ status: 401 });
-		expect(await anonymous.selectRole('Reviewer')).toMatchObject({ kind: 'error', status: 401 });
+		const ui = new ConfigClient({ baseUrl });
+		await expect(ui.getConfig()).rejects.toMatchObject({ status: 401 });
+		expect(await ui.selectRole('Reviewer')).toMatchObject({ kind: 'error', status: 401 });
+		expect(await ui.saveConfig({ selected_role: 'Reviewer' })).toMatchObject({
+			kind: 'error',
+			status: 401,
+		});
 
-		const keyed = new ConfigClient({ baseUrl, apiKey: API_KEY });
-		expect((await keyed.selectRole('Reviewer')).kind).toBe('saved');
-		expect((await keyed.getConfig()).config.selected_role).toBe('Reviewer');
+		// The key is for scripts and services; with it the role is unchanged.
+		const persisted = await fetch(`${baseUrl}/config`, {
+			headers: { Authorization: `Bearer ${API_KEY}` },
+		});
+		expect(persisted.status).toBe(200);
+		expect((await persisted.json()).config.selected_role).toBe('Engineer');
 	});
 });

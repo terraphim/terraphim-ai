@@ -30,9 +30,10 @@ the server in loopback mode (`127.0.0.1`, no key, opt-in set); use
 `bash scripts/run-dev-server.sh` or `yarn run server:dev` in `desktop/`. A key
 is required on any non-loopback bind, including containers and packaged
 services: there the opt-in is ignored and config requests without
-`TERRAPHIM_SERVER_API_KEY` get 403. The desktop UI sends
-`Authorization: Bearer` only if `VITE_TERRAPHIM_SERVER_API_KEY` is set at
-build time.
+`TERRAPHIM_SERVER_API_KEY` get 403. The desktop UI never sends a config key:
+anything built into its bundle (such as a `VITE_*` variable) is public, so it
+only talks to a loopback-mode server. Remote deployments are out of scope for
+the browser UI; scripts and services send the key themselves.
 
 **Host guard (DNS rebinding).** In loopback mode a config request whose `Host`
 is not `localhost`, a loopback IP literal (`127.0.0.1`, `[::1]`, with or
