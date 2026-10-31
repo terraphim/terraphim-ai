@@ -4,8 +4,9 @@ import { invoke } from '@tauri-apps/api/tauri';
 import { onMount } from 'svelte';
 import { get, writable } from 'svelte/store';
 
-import { configStore, is_tauri } from '$lib/stores';
-import { configClient } from './configClient';
+import { configEtag, configStore, is_tauri } from '$lib/stores';
+import { type ConfigSnapshot, configClient } from './configClient';
+import { submitConfigEdit } from './configEdit';
 // Import generated types
 import type {
 	ConfigId,
@@ -140,6 +141,10 @@ const _availableThemes = [
 	'yeti',
 ];
 
+// The confirmed config (and its ETag) the wizard draft was made from. A save
+// merges the draft into this config and is sent against this version only.
+let draftBase: ConfigSnapshot = { config: get(configStore) as any, etag: get(configEtag) };
+
 $effect(() => {
 	(async () => {
 		try {
@@ -150,8 +155,9 @@ $effect(() => {
 				schemaJson = await configClient().getSchema();
 			}
 			schema.set(schemaJson);
-			// initialize draft from existing config
+			// initialize draft from existing config, keeping the version it came from
 			const current: any = get(configStore);
+			draftBase = { config: current, etag: get(configEtag) };
 			if (current?.id) {
 				draft.update((d) => ({
 					...d,
@@ -356,7 +362,7 @@ function _handleParameterKeyChange(roleIdx: number, hsIdx: number, oldKey: strin
 
 async function __save() {
 	const data = get(draft);
-	const existing = get(configStore) as any;
+	const existing = draftBase.config as any;
 	const updated = { ...existing } as any;
 	updated.id = data.id;
 	updated.global_shortcut = data.global_shortcut;
@@ -434,21 +440,22 @@ async function __save() {
 	updated.selected_role = updated.default_role;
 
 	try {
-		if (get(is_tauri)) {
-			await invoke('update_config', { configNew: updated });
-			configStore.set(updated);
-		} else {
-			const result = await configClient().saveConfig(updated);
-			if (result.kind === 'error') {
-				throw new Error(result.message);
-			}
-			configStore.set(result.config as any);
-			if (result.kind === 'conflict') {
-				// Not saved: another writer changed the config. Show the reload.
-				__saveStatus = 'conflict';
-				__saveMessage = result.message;
-				return;
-			}
+		// The store changes only from the server's answer.
+		const outcome = await submitConfigEdit(
+			{ config: updated, etag: draftBase.etag },
+			{ tauri: get(is_tauri), client: configClient() }
+		);
+		if (outcome.kind === 'keep') {
+			throw new Error(outcome.notice || 'Saving configuration was not confirmed');
+		}
+		draftBase = outcome.snapshot;
+		configEtag.set(outcome.snapshot.etag);
+		configStore.set(outcome.snapshot.config as any);
+		if (outcome.notice) {
+			// Not saved: another writer changed the config. Show the reload.
+			__saveStatus = 'conflict';
+			__saveMessage = outcome.notice;
+			return;
 		}
 		__saveStatus = 'success';
 		setTimeout(() => {

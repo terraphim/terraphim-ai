@@ -5,13 +5,16 @@
  * `POST /config/selected_role` goes through this module so the contract lives
  * in one place:
  *
- * - The `ETag` from the last config response is kept and sent as `If-Match`
- *   on every write (the server answers 428 without it and 412 when stale).
- * - A whole-document `saveConfig` is only sent with the ETag of the snapshot
- *   its body came from, which is the last config this client read or wrote.
- *   With no such snapshot the client reads, returns a `conflict` with the
- *   fresh config and does not send the body, which may be stale. Only
- *   `selectRole`, whose body names one field, may read first and then write.
+ * - Every read and write returns a {@link ConfigSnapshot}: the config and the
+ *   `ETag` the server attached to it. Every write sends `If-Match` (the server
+ *   answers 428 without it and 412 when stale).
+ * - A whole-document `saveConfig(snapshot)` sends exactly `snapshot.etag`,
+ *   the version its body was drafted from, never a newer tag this shared
+ *   client saw since. A draft based on an older config therefore gets 412,
+ *   not a silent overwrite. A snapshot with no tag is not sent: the client
+ *   reads and returns a `conflict` with the fresh config. Only `selectRole`,
+ *   whose body names one field, writes against the latest tag it saw (and
+ *   reads first when it has none).
  * - On 412 the config is re-read once and the caller gets a `conflict`
  *   result carrying the fresh config and {@link CONFIG_CHANGED_MESSAGE}. The
  *   write is not retried: the user decides whether to apply it again.
@@ -114,7 +117,7 @@ export interface ConfigClientOptions {
 	baseUrl: string;
 }
 
-/** Stateful client: remembers the last ETag it saw. */
+/** Client for the config plane; remembers the last ETag it saw for `selectRole`. */
 export class ConfigClient {
 	private readonly baseUrl: string;
 	private etag: string | null = null;
@@ -123,12 +126,20 @@ export class ConfigClient {
 		this.baseUrl = options.baseUrl.replace(/\/+$/, '');
 	}
 
-	/** The entity tag of the last config read or written, if any. */
+	/**
+	 * The entity tag of the last config this client read or wrote, if any.
+	 * Only `selectRole` writes against it; a whole config is saved against the
+	 * tag of its own snapshot.
+	 */
 	get currentEtag(): string | null {
 		return this.etag;
 	}
 
-	/** `GET /config`, remembering its ETag. Throws {@link ConfigRequestError}. */
+	/**
+	 * `GET /config`. Keep the returned snapshot (config and ETag together) with
+	 * any draft made from it and pass it to {@link saveConfig}. Throws
+	 * {@link ConfigRequestError}.
+	 */
 	async getConfig(): Promise<ConfigSnapshot> {
 		const response = await fetch(`${this.baseUrl}/config`, {
 			headers: configRequestHeaders(),
@@ -153,15 +164,16 @@ export class ConfigClient {
 	}
 
 	/**
-	 * `POST /config` with the whole config, sent with the ETag of the last
-	 * config this client read or wrote, which is the snapshot the body must
-	 * come from. When this client has read nothing yet the body may be stale,
+	 * `POST /config` with the whole config of `snapshot`, sent with exactly
+	 * `snapshot.etag`: the version the draft was made from. A config that
+	 * changed since, through this client or any other writer, gets a
+	 * `conflict` and is not overwritten. A snapshot with no tag may be stale,
 	 * so it is not sent: the config is read and returned as a `conflict` with
 	 * {@link CONFIG_NOT_LOADED_MESSAGE}. `"[REDACTED]"` values are sent as
 	 * they are so the server keeps the stored secrets.
 	 */
-	async saveConfig(config: ServerConfig): Promise<ConfigWriteResult> {
-		if (this.etag === null) {
+	async saveConfig(snapshot: ConfigSnapshot): Promise<ConfigWriteResult> {
+		if (!snapshot.etag) {
 			try {
 				const fresh = await this.getConfig();
 				return { kind: 'conflict', message: CONFIG_NOT_LOADED_MESSAGE, ...fresh };
@@ -169,7 +181,7 @@ export class ConfigClient {
 				return writeError(error);
 			}
 		}
-		return this.write('/config', config);
+		return this.write('/config', snapshot.config, snapshot.etag);
 	}
 
 	/**
@@ -184,14 +196,18 @@ export class ConfigClient {
 				return writeError(error);
 			}
 		}
-		return this.write('/config/selected_role', { selected_role: roleName });
+		return this.write('/config/selected_role', { selected_role: roleName }, this.etag);
 	}
 
-	private async write(path: string, body: unknown): Promise<ConfigWriteResult> {
+	private async write(
+		path: string,
+		body: unknown,
+		etag: string | null
+	): Promise<ConfigWriteResult> {
 		try {
 			const response = await fetch(`${this.baseUrl}${path}`, {
 				method: 'POST',
-				headers: configRequestHeaders(this.etag),
+				headers: configRequestHeaders(etag),
 				body: JSON.stringify(body),
 			});
 			if (response.ok) {

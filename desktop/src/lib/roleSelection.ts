@@ -3,7 +3,7 @@
  *
  * The selector never changes the stores on its own: it asks the server, then
  * shows whatever the server answered. A saved write and a 412 conflict both
- * carry the server's config, which becomes the new state; any error means the
+ * carry the server's config and its ETag, which become the new state; any error means the
  * stores are reloaded from the persisted config, so the selector shows the
  * role the server really has.
  */
@@ -11,7 +11,7 @@ import type { ConfigWriteResult, ServerConfig } from './configClient';
 
 /** What the component does after a role-change request finished. */
 export type RoleChangeOutcome =
-	| { kind: 'apply'; config: ServerConfig; notice: string }
+	| { kind: 'apply'; config: ServerConfig; etag: string | null; notice: string }
 	| { kind: 'reload'; notice: string };
 
 /** Prefix of the notice shown when a role change failed. */
@@ -21,9 +21,9 @@ export const ROLE_CHANGE_FAILED = 'Changing role failed';
 export function roleChangeOutcome(result: ConfigWriteResult): RoleChangeOutcome {
 	switch (result.kind) {
 		case 'saved':
-			return { kind: 'apply', config: result.config, notice: '' };
+			return { kind: 'apply', config: result.config, etag: result.etag, notice: '' };
 		case 'conflict':
-			return { kind: 'apply', config: result.config, notice: result.message };
+			return { kind: 'apply', config: result.config, etag: result.etag, notice: result.message };
 		case 'error':
 			return { kind: 'reload', notice: `${ROLE_CHANGE_FAILED}: ${result.message}` };
 	}
@@ -41,7 +41,7 @@ export function tauriRoleChangeOutcome(response: unknown, error?: unknown): Role
 	}
 	const body = response as { status?: unknown; config?: unknown } | null | undefined;
 	if (body && body.status === 'success' && body.config && typeof body.config === 'object') {
-		return { kind: 'apply', config: body.config as ServerConfig, notice: '' };
+		return { kind: 'apply', config: body.config as ServerConfig, etag: null, notice: '' };
 	}
 	return { kind: 'reload', notice: '' };
 }

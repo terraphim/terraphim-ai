@@ -1,19 +1,19 @@
 <script lang="ts">
-import { invoke } from '@tauri-apps/api/tauri';
 import { get } from 'svelte/store';
 // import { JSONEditor } from 'svelte-jsoneditor'; // Removed - using textarea instead
-import { configStore, is_tauri } from '$lib/stores';
+import { configEtag, configStore, is_tauri } from '$lib/stores';
 import { configClient, parseConfigText } from './configClient';
+import { submitConfigEdit } from './configEdit';
 
 let _content = $state({
 	json: $configStore,
 });
+// ETag of the server snapshot the text above was drafted from.
+let draftEtag = $state<string | null>($configEtag);
 // Notice shown after a refused or conflicting write.
 let configNotice = $state('');
 
 async function _handleChange(updatedContent: any) {
-	console.log('contents changed:', updatedContent);
-	console.log('is tauri', $is_tauri);
 	let next: any;
 	try {
 		next = parseConfigText(updatedContent.json);
@@ -21,36 +21,24 @@ async function _handleChange(updatedContent: any) {
 		configNotice = `Not valid JSON: ${e instanceof Error ? e.message : String(e)}`;
 		return;
 	}
-	configStore.update((config) => {
-		config = next;
-		return config;
-	});
-	if (get(is_tauri)) {
-		console.log('Updating config on server');
-		invoke('update_config', { configNew: next })
-			.then((res) => {
-				console.log(`Message: ${res}`);
-			})
-			.catch((e) => console.error(e));
-	} else {
-		// "[REDACTED]" values are sent back unchanged so the server keeps them.
-		const result = await configClient().saveConfig(next);
-		if (result.kind === 'error') {
-			configNotice = `Saving configuration failed: ${result.message}`;
-			return;
-		}
-		configNotice = result.kind === 'conflict' ? result.message : '';
-		configStore.set(result.config as any);
-		_content = { json: result.config as any };
-		return;
+	// "[REDACTED]" values are sent back unchanged so the server keeps them.
+	// The store changes only from the server's answer; on an error it keeps
+	// the last confirmed config and the draft stays in the editor.
+	const outcome = await submitConfigEdit(
+		{ config: next, etag: draftEtag },
+		{ tauri: get(is_tauri), client: configClient() }
+	);
+	configNotice = outcome.notice;
+	if (outcome.kind === 'apply') {
+		configEtag.set(outcome.snapshot.etag);
+		configStore.set(outcome.snapshot.config as any);
 	}
-	_content = updatedContent;
-	_content;
 }
 
 $effect(() => {
-	// Initialize content with current config
+	// Draft from the current confirmed config and keep the version it came from.
 	_content = { json: $configStore };
+	draftEtag = $configEtag;
 });
 </script>
 

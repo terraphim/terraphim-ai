@@ -11,7 +11,12 @@ const serverConfig = { selected_role: 'Reviewer', roles: { Reviewer: { theme: 'l
 describe('roleChangeOutcome', () => {
 	it('applies the config the server saved and clears the notice', () => {
 		const result: ConfigWriteResult = { kind: 'saved', config: serverConfig, etag: '"t1"' };
-		expect(roleChangeOutcome(result)).toEqual({ kind: 'apply', config: serverConfig, notice: '' });
+		expect(roleChangeOutcome(result)).toEqual({
+			kind: 'apply',
+			config: serverConfig,
+			etag: '"t1"',
+			notice: '',
+		});
 	});
 
 	it('on a 412 conflict applies the reloaded server config, not the requested role', () => {
@@ -25,6 +30,7 @@ describe('roleChangeOutcome', () => {
 		expect(outcome).toEqual({
 			kind: 'apply',
 			config: serverConfig,
+			etag: '"t2"',
 			notice: CONFIG_CHANGED_MESSAGE,
 		});
 	});
@@ -45,6 +51,7 @@ describe('tauriRoleChangeOutcome', () => {
 		expect(tauriRoleChangeOutcome({ status: 'success', config: serverConfig })).toEqual({
 			kind: 'apply',
 			config: serverConfig,
+			etag: null,
 			notice: '',
 		});
 	});

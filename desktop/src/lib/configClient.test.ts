@@ -26,6 +26,7 @@ import {
 	REDACTED,
 	readConfigResponse,
 } from './configClient';
+import { CONFIG_SAVE_FAILED, submitConfigEdit } from './configEdit';
 import { roleChangeOutcome } from './roleSelection';
 
 const LLM_KEY = 'sk-desktop-test-secret-1111';
@@ -281,31 +282,34 @@ describe.skipIf(!runServerSuites)('ConfigClient against a loopback-mode server',
 		expect(writer.currentEtag).not.toBeNull();
 	});
 
-	it('a stale whole config from a fresh client never overwrites a newer save', async () => {
+	it('a stale whole config never overwrites a newer save, whichever client sends it', async () => {
 		// Writer A reads; writer B then saves a change.
-		const { config: bodyA } = await client().getConfig();
+		const snapshotA = await client().getConfig();
 		const writerB = client();
-		const { config: bodyB } = await writerB.getConfig();
-		bodyB.global_shortcut = 'Ctrl+Shift+B';
-		expect((await writerB.saveConfig(bodyB)).kind).toBe('saved');
+		const snapshotB = await writerB.getConfig();
+		snapshotB.config.global_shortcut = 'Ctrl+Shift+B';
+		expect((await writerB.saveConfig(snapshotB)).kind).toBe('saved');
 
-		// A fresh client submits A's stale body: it is not sent, the client
-		// reloads and reports a conflict carrying B's config.
-		bodyA.global_shortcut = 'Ctrl+Shift+A';
-		const fresh = client();
-		const result = await fresh.saveConfig(bodyA);
-		expect(result).toMatchObject({ kind: 'conflict', message: CONFIG_NOT_LOADED_MESSAGE });
+		// A's stale body goes out with A's own version, so a fresh client
+		// gets 412 and reports a conflict carrying B's config.
+		snapshotA.config.global_shortcut = 'Ctrl+Shift+A';
+		const result = await client().saveConfig(snapshotA);
+		expect(result).toMatchObject({ kind: 'conflict', message: CONFIG_CHANGED_MESSAGE });
 		if (result.kind === 'conflict') {
 			expect(result.config.global_shortcut).toBe('Ctrl+Shift+B');
 		}
+
+		// A body with no version is not sent at all.
+		const unversioned = await client().saveConfig({ config: snapshotA.config, etag: null });
+		expect(unversioned).toMatchObject({ kind: 'conflict', message: CONFIG_NOT_LOADED_MESSAGE });
 		expect((await client().getConfig()).config.global_shortcut).toBe('Ctrl+Shift+B');
 	});
 
 	it('sends "[REDACTED]" back unchanged so the server keeps the stored secret', async () => {
 		const writer = client();
-		const { config } = await writer.getConfig();
-		config.global_shortcut = 'Ctrl+Shift+K';
-		const saved = await writer.saveConfig(config);
+		const snapshot = await writer.getConfig();
+		snapshot.config.global_shortcut = 'Ctrl+Shift+K';
+		const saved = await writer.saveConfig(snapshot);
 		expect(saved.kind).toBe('saved');
 		if (saved.kind !== 'saved') return;
 		expect(saved.config.global_shortcut).toBe('Ctrl+Shift+K');
@@ -313,8 +317,8 @@ describe.skipIf(!runServerSuites)('ConfigClient against a loopback-mode server',
 
 		// The marker reaches the server as sent: where nothing is stored the
 		// server refuses it (400) instead of storing the literal.
-		const { config: next } = await writer.getConfig();
-		next.roles.Reviewer.llm_api_key = REDACTED;
+		const next = await writer.getConfig();
+		next.config.roles.Reviewer.llm_api_key = REDACTED;
 		const refused = await writer.saveConfig(next);
 		expect(refused).toMatchObject({ kind: 'error', status: 400 });
 		if (refused.kind === 'error') {
@@ -374,6 +378,66 @@ describe.skipIf(!runServerSuites)('ConfigClient against a loopback-mode server',
 		if (conflict.kind === 'apply') expect(conflict.config.selected_role).toBe('Engineer');
 		expect(await persisted()).toBe('Engineer');
 	});
+
+	it('an editor snapshot read before a role change through the same client gets 412', async () => {
+		// One shared client, as in the app: the editor reads A at E1.
+		const shared = client();
+		const editorDraft = await shared.getConfig();
+		expect(editorDraft.config.selected_role).toBe('Engineer');
+
+		// The role selector writes through the same client, moving it to E2.
+		const roleWrite = await shared.selectRole('Reviewer');
+		expect(roleWrite.kind).toBe('saved');
+		expect(shared.currentEtag).not.toBe(editorDraft.etag);
+
+		// The editor submits stale A with its own snapshot: it goes out with
+		// E1, not the client's E2, so the server refuses it.
+		editorDraft.config.global_shortcut = 'Ctrl+Shift+E';
+		const result = await shared.saveConfig(editorDraft);
+		expect(result).toMatchObject({ kind: 'conflict', message: CONFIG_CHANGED_MESSAGE });
+		if (result.kind === 'conflict') expect(result.config.selected_role).toBe('Reviewer');
+
+		const persisted = (await client().getConfig()).config;
+		expect(persisted.selected_role).toBe('Reviewer');
+		expect(persisted.global_shortcut).not.toBe('Ctrl+Shift+E');
+	});
+
+	it('an editor applies only what the server confirmed', async () => {
+		const target = { tauri: false, client: client() };
+		const before = await client().getConfig();
+
+		// Error: a "[REDACTED]" marker with nothing stored is refused (400).
+		// The outcome keeps the previous state and the server is unchanged.
+		const bad = structuredClone(before);
+		bad.config.global_shortcut = 'Ctrl+Shift+X';
+		bad.config.roles.Reviewer.llm_api_key = REDACTED;
+		const refused = await submitConfigEdit(bad, target);
+		expect(refused.kind).toBe('keep');
+		expect(refused.notice).toContain(CONFIG_SAVE_FAILED);
+		expect((await client().getConfig()).config.global_shortcut).toBe(
+			before.config.global_shortcut
+		);
+
+		// Saved: apply the server's config and its new version.
+		const good = structuredClone(before);
+		good.config.global_shortcut = 'Ctrl+Shift+S';
+		const saved = await submitConfigEdit(good, target);
+		expect(saved).toMatchObject({ kind: 'apply', notice: '' });
+		if (saved.kind !== 'apply') return;
+		expect(saved.snapshot.config.global_shortcut).toBe('Ctrl+Shift+S');
+		expect(saved.snapshot.etag).not.toBe(before.etag);
+
+		// Conflict: the old draft again is refused (412); apply the server's
+		// current config, not the draft.
+		const stale = structuredClone(before);
+		stale.config.global_shortcut = 'Ctrl+Shift+T';
+		const conflict = await submitConfigEdit(stale, target);
+		expect(conflict).toMatchObject({ kind: 'apply', notice: CONFIG_CHANGED_MESSAGE });
+		if (conflict.kind === 'apply') {
+			expect(conflict.snapshot.config.global_shortcut).toBe('Ctrl+Shift+S');
+			expect(conflict.snapshot.etag).toBe(saved.snapshot.etag);
+		}
+	});
 });
 
 describe.skipIf(!runServerSuites)('ConfigClient against a server with a config key', () => {
@@ -389,7 +453,8 @@ describe.skipIf(!runServerSuites)('ConfigClient against a server with a config k
 		const ui = new ConfigClient({ baseUrl });
 		await expect(ui.getConfig()).rejects.toMatchObject({ status: 401 });
 		expect(await ui.selectRole('Reviewer')).toMatchObject({ kind: 'error', status: 401 });
-		expect(await ui.saveConfig({ selected_role: 'Reviewer' })).toMatchObject({
+		const stale = { config: { selected_role: 'Reviewer' }, etag: '"stale"' };
+		expect(await ui.saveConfig(stale)).toMatchObject({
 			kind: 'error',
 			status: 401,
 		});

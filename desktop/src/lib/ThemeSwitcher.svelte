@@ -1,10 +1,10 @@
 <script lang="ts">
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/tauri';
-import { type ConfigWriteResult, configClient } from './configClient';
+import { type ConfigSnapshot, type ConfigWriteResult, configClient } from './configClient';
 import type { Role as RoleInterface } from './generated/types';
 import { type RoleChangeOutcome, roleChangeOutcome, tauriRoleChangeOutcome } from './roleSelection';
-import { configStore, is_tauri, role, roles, theme, typeahead } from './stores';
+import { configEtag, configStore, is_tauri, role, roles, theme, typeahead } from './stores';
 
 interface ConfigResponse {
 	status: string;
@@ -38,8 +38,8 @@ export async function loadConfig() {
 			console.log('Loading config from REST API');
 			// For web mode, load from API endpoint
 			try {
-				const { config } = await configClient().getConfig();
-				updateStoresFromConfig(config as ConfigResponse['config']);
+				const { config, etag } = await configClient().getConfig();
+				updateStoresFromConfig(config as ConfigResponse['config'], etag);
 			} catch (err) {
 				console.error('Error loading config from API:', err);
 			}
@@ -49,8 +49,14 @@ export async function loadConfig() {
 	}
 }
 
-function updateStoresFromConfig(config: ConfigResponse['config']) {
+/**
+ * Show a server-confirmed config. `etag` is the version the server attached
+ * to it (null in Tauri); it is stored with the config so editors draft
+ * against the right version.
+ */
+function updateStoresFromConfig(config: ConfigResponse['config'], etag: string | null = null) {
 	// Update config store (generated types vs runtime shape can differ slightly)
+	configEtag.set(etag);
 	configStore.set(config as any);
 
 	// Update roles store
@@ -91,16 +97,17 @@ function updateStoresFromConfig(config: ConfigResponse['config']) {
 	}
 }
 
-export async function saveConfig(config: any) {
+/** Save `snapshot`: an edited config and the ETag of the version it came from. */
+export async function saveConfig(snapshot: ConfigSnapshot) {
 	try {
 		if ($is_tauri) {
 			console.log('Saving config to Tauri');
-			const response = await invoke('save_config', { config });
+			const response = await invoke('save_config', { config: snapshot.config });
 			console.log('save_config response', response);
 			return response;
 		} else {
 			console.log('Saving config to REST API');
-			const result = await configClient().saveConfig(config);
+			const result = await configClient().saveConfig(snapshot);
 			applyWriteResult(result);
 			return result;
 		}
@@ -118,7 +125,7 @@ function applyWriteResult(result: ConfigWriteResult) {
 		return;
 	}
 	configNotice = result.kind === 'conflict' ? result.message : '';
-	updateStoresFromConfig(result.config as ConfigResponse['config']);
+	updateStoresFromConfig(result.config as ConfigResponse['config'], result.etag);
 }
 
 // Theme switching functionality
@@ -181,7 +188,7 @@ async function updateRole(event: Event) {
 		}
 		configNotice = outcome.notice;
 		if (outcome.kind === 'apply') {
-			updateStoresFromConfig(outcome.config as ConfigResponse['config']);
+			updateStoresFromConfig(outcome.config as ConfigResponse['config'], outcome.etag);
 		} else {
 			console.error(outcome.notice || 'Role change not confirmed; reloading config');
 			await loadConfig();
