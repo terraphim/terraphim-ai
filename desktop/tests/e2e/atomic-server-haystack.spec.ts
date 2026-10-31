@@ -47,6 +47,8 @@ class TerraphimServerManager {
 				RUST_LOG: 'info',
 				// Use memory-only storage for CI-friendly testing
 				TERRAPHIM_STORAGE_TYPE: 'memory',
+				// Loopback mode (#3543): loopback bind, no key, config plane open to loopback Hosts.
+				TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK: '1',
 			},
 		});
 

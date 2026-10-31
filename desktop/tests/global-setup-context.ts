@@ -149,11 +149,14 @@ async function startBackendServices(): Promise<TestEnvironment> {
 		const currentDir = process.cwd();
 		process.chdir(path.resolve(__dirname, '../..'));
 
-		const backendProcess = exec(`./target/release/terraphim_server --port ${BACKEND_PORT}`, {
+		const backendProcess = exec('./target/release/terraphim_server', {
 			env: {
 				...process.env,
 				RUST_LOG: 'info',
 				TERRAPHIM_TEST_MODE: 'true',
+				// Loopback mode (#3543): loopback bind, no key, config plane open to loopback Hosts.
+				TERRAPHIM_SERVER_HOSTNAME: `127.0.0.1:${BACKEND_PORT}`,
+				TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK: '1',
 			},
 		});
 

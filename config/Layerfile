@@ -16,6 +16,9 @@ RUN cargo install ripgrep
 WORKDIR /code
 COPY . .
 RUN ./scripts/yarn_and_build.sh
+# Non-loopback bind: the /config endpoints need TERRAPHIM_SERVER_API_KEY
+# (bearer key) and refuse requests with 403 without it; loopback mode never
+# applies here (#3543).
 ENV TERRAPHIM_SERVER_HOSTNAME=0.0.0.0:8000
 RUN cargo build --release
 RUN git clone --depth 1 https://github.com/terraphim/INCOSE-Systems-Engineering-Handbook.git /tmp/system_operator/

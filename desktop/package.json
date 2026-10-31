@@ -9,6 +9,7 @@
 	},
 	"scripts": {
 		"dev": "vite",
+		"server:dev": "bash ../scripts/run-dev-server.sh",
 		"build": "vite build",
 		"build:ci": "NODE_OPTIONS='--max-old-space-size=8192' npm run build",
 		"build:minimal": "vite build --mode minimal",

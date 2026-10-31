@@ -187,13 +187,16 @@ export default defineConfig({
 
 		// Backend server (optional - may be started in global setup)
 		{
-			command: `cargo run --bin terraphim_server -- --port ${BACKEND_PORT}`,
+			command: 'cargo run --bin terraphim_server',
 			port: parseInt(BACKEND_PORT),
 			cwd: path.resolve(__dirname, '../..'),
 			timeout: 180_000,
 			env: {
 				RUST_LOG: DEBUG ? 'debug' : 'warn',
 				TERRAPHIM_TEST_MODE: 'true',
+				// Loopback mode (#3543): loopback bind, no key, config plane open to loopback Hosts.
+				TERRAPHIM_SERVER_HOSTNAME: `127.0.0.1:${BACKEND_PORT}`,
+				TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK: '1',
 			},
 			reuseExistingServer: !CI,
 		},

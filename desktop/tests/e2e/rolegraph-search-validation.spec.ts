@@ -132,6 +132,8 @@ class TerraphimServerManager {
 					SLED_DATADIR: uniqueDbPath,
 					// Force test mode
 					TEST_MODE: 'true',
+					// Loopback mode (#3543): loopback bind, no key, config plane open to loopback Hosts.
+					TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK: '1',
 				},
 			});
 

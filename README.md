@@ -151,9 +151,12 @@ pip install terraphim-automata
 
 3. **Start the backend server**:
    ```bash
-   cargo run
+   bash scripts/run-dev-server.sh
    ```
-   This starts an API endpoint for indexing and querying documents.
+   This starts an API endpoint for indexing and querying documents on
+   `127.0.0.1:8000` in loopback mode (no config key; config requests only from
+   loopback hosts). Any non-loopback bind needs `TERRAPHIM_SERVER_API_KEY`; see
+   `terraphim_server/README.md`.
 
 4. **Run the frontend** (choose one):
 

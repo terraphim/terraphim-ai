@@ -25,6 +25,12 @@ class TerraphimServerManager {
 		this.process = spawn(serverPath, [], {
 			stdio: ['ignore', 'pipe', 'pipe'],
 			cwd: path.join(__dirname, '../../..'),
+			// Loopback mode (#3543): loopback bind, no key, config plane open to loopback Hosts.
+			env: {
+				...process.env,
+				TERRAPHIM_SERVER_HOSTNAME: `127.0.0.1:${this.port}`,
+				TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK: '1',
+			},
 		});
 
 		return new Promise((resolve, reject) => {

@@ -44,8 +44,8 @@ Thank you for your interest in contributing to Terraphim AI! This guide will hel
 
 3. **Start development servers**:
    ```bash
-   # Terminal 1: Backend server
-   cargo run
+   # Terminal 1: Backend server (loopback mode, no config key)
+   bash scripts/run-dev-server.sh
 
    # Terminal 2: Frontend (web)
    cd desktop
@@ -121,7 +121,7 @@ git clone https://github.com/terraphim/INCOSE-Systems-Engineering-Handbook.git /
 
 #### Run the backend
 ```bash
-cargo run
+bash scripts/run-dev-server.sh
 ```
 
 #### Run the frontend in development mode

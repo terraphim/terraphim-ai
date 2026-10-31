@@ -44,7 +44,8 @@ rm -rf ~/.cache/terraphim 2>/dev/null || true
 
 # Start the server and update config via REST API
 echo "🌟 Starting server..."
-cargo run --release &
+# Loopback mode (#3543): loopback bind, no key, config plane limited to loopback Hosts.
+TERRAPHIM_SERVER_HOSTNAME="127.0.0.1:8000" TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK=1 cargo run --release &
 SERVER_PID=$!
 
 # Wait for server to be ready
