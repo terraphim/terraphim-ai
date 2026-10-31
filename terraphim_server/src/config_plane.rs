@@ -23,7 +23,8 @@
 //! * **Redaction.** Every JSON field whose name contains one of
 //!   [`SECRET_KEY_MARKERS`] (`api_key`, `secret`, `token`, `password`,
 //!   `passwd`, `credential`, `private_key`, `access_key`, `client_key`,
-//!   `authorization`) is replaced by `"[REDACTED]"` in responses. On write, a
+//!   `authorization`, `passphrase`, `signing_key`, `encryption_key`,
+//!   `webhook_key`, `cookie`) is replaced by `"[REDACTED]"` in responses. On write, a
 //!   `"[REDACTED]"` value keeps the stored secret; a marker with nothing stored
 //!   behind it is rejected.
 //! * **Optimistic concurrency.** `GET /config` carries an opaque `ETag`
@@ -100,6 +101,11 @@ pub const SECRET_KEY_MARKERS: &[&str] = &[
     "access_key",
     "client_key",
     "authorization",
+    "passphrase",
+    "signing_key",
+    "encryption_key",
+    "webhook_key",
+    "cookie",
 ];
 
 /// Serialises config writers so the `If-Match` check, persistence and swap
@@ -917,6 +923,11 @@ mod tests {
             "access",
             "private",
             "client",
+            "session",
+            "session_id",
+            "signing",
+            "encryption",
+            "webhook_url",
         ] {
             assert!(!is_secret_key(key), "{key}");
         }
@@ -968,6 +979,75 @@ mod tests {
         let role = &redacted["roles"]["Engineer"];
         assert_eq!(role["extra"]["nested"]["author"], "Alex");
         assert_eq!(role["haystacks"][0]["extra_parameters"]["author"], "Alex");
+
+        let mut incoming = redacted;
+        resolve_redacted(&mut incoming, &stored).unwrap();
+        assert_eq!(incoming, stored);
+    }
+
+    #[test]
+    fn key_material_markers_match_every_key_style() {
+        for key in [
+            "ssh_passphrase",
+            "gpg-passphrase",
+            "PASSPHRASE",
+            "keyPassphrase",
+            "signing_key",
+            "signingKey",
+            "release-signing-key",
+            "encryption_key",
+            "encryptionKey",
+            "DATA_ENCRYPTION_KEY",
+            "webhook_key",
+            "webhookKey",
+            "github-webhook-key",
+            "cookie",
+            "session_cookie",
+            "authCookie",
+            "COOKIE_JAR",
+        ] {
+            assert!(is_secret_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn key_material_markers_redact_and_restore_in_nested_extra_maps() {
+        let stored = json!({
+            "roles": {
+                "Engineer": {
+                    "name": "Engineer",
+                    "extra": {
+                        "ssh_passphrase": "pp-snake",
+                        "signingKey": "sk-camel",
+                        "nested": {"encryption-key": "ek-kebab", "session": "keep-me"}
+                    },
+                    "haystacks": [{
+                        "location": "https://a",
+                        "service": "Quickwit",
+                        "extra_parameters": {
+                            "WEBHOOK_KEY": "wk-upper",
+                            "sessionCookie": "ck-camel",
+                            "auth": {"ssh_passphrase": "pp-deep", "signingKey": "sk-deep"},
+                            "session_id": "keep-me-too"
+                        }
+                    }]
+                }
+            }
+        });
+        let mut redacted = stored.clone();
+        redact_in_place(&mut redacted);
+        let rendered = redacted.to_string();
+        for secret in [
+            "pp-snake", "sk-camel", "ek-kebab", "wk-upper", "ck-camel", "pp-deep", "sk-deep",
+        ] {
+            assert!(!rendered.contains(secret), "{secret} leaked: {rendered}");
+        }
+        let role = &redacted["roles"]["Engineer"];
+        assert_eq!(role["extra"]["nested"]["session"], "keep-me");
+        assert_eq!(
+            role["haystacks"][0]["extra_parameters"]["session_id"],
+            "keep-me-too"
+        );
 
         let mut incoming = redacted;
         resolve_redacted(&mut incoming, &stored).unwrap();

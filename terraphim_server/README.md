@@ -48,7 +48,8 @@ which can only send `text/plain`, `application/x-www-form-urlencoded` or
 
 Responses replace every field whose name contains `api_key`, `secret`,
 `token`, `password`, `passwd`, `credential`, `private_key`, `access_key`,
-`client_key` or `authorization` (at any depth, including role `extra` and
+`client_key`, `authorization`, `passphrase`, `signing_key`, `encryption_key`,
+`webhook_key` or `cookie` (at any depth, including role `extra` and
 haystack `extra_parameters` maps) with `"[REDACTED]"`. The key is matched as a
 substring after splitting camelCase, mapping `-` and other separators to `_`
 and lowercasing, so `apiKey`, `API-KEY` and `db_password` all match while
