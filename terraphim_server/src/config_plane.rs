@@ -20,8 +20,10 @@
 //! * **CORS.** An origin allow-list from `TERRAPHIM_SERVER_CORS_ORIGINS`
 //!   (comma separated), defaulting to the Tauri desktop origins only. Wildcard
 //!   origins are never accepted and credentials are never allowed.
-//! * **Redaction.** Every JSON field whose name contains `api_key`, `secret`
-//!   or `token` is replaced by `"[REDACTED]"` in responses. On write, a
+//! * **Redaction.** Every JSON field whose name contains one of
+//!   [`SECRET_KEY_MARKERS`] (`api_key`, `secret`, `token`, `password`,
+//!   `passwd`, `credential`, `private_key`, `access_key`, `client_key`,
+//!   `authorization`) is replaced by `"[REDACTED]"` in responses. On write, a
 //!   `"[REDACTED]"` value keeps the stored secret; a marker with nothing stored
 //!   behind it is rejected.
 //! * **Optimistic concurrency.** `GET /config` carries an `ETag` (SHA-256 of
@@ -71,9 +73,30 @@ pub const DEFAULT_CORS_ORIGINS: &[&str] = &[
 /// Literal that replaces secret values in config responses.
 pub const REDACTED: &str = "[REDACTED]";
 
-/// Substrings that mark a JSON key as carrying a secret (case-insensitive,
-/// camelCase is split first so `apiKey` matches `api_key`).
-pub const SECRET_KEY_MARKERS: &[&str] = &["api_key", "secret", "token"];
+/// Substrings that mark a JSON key as carrying a secret.
+///
+/// Matching rule (see [`is_secret_key`]): the key is normalised by splitting
+/// camelCase at a lower-to-upper boundary, mapping every character that is
+/// not an ASCII letter or digit to `_` and lowercasing; it is a secret when
+/// the result contains any marker as a substring. So `apiKey`, `API-KEY` and
+/// `llm_api_key` all match `api_key`, and `credential` also covers
+/// `credentials` and `aws_credentials_file`. Substring matching errs towards
+/// redacting: a benign key that happens to contain a marker is redacted and
+/// restored on write, which costs nothing, while a missed secret leaks. Keys
+/// that only share a prefix with a marker, such as `author` against
+/// `authorization`, do not match.
+pub const SECRET_KEY_MARKERS: &[&str] = &[
+    "api_key",
+    "secret",
+    "token",
+    "password",
+    "passwd",
+    "credential",
+    "private_key",
+    "access_key",
+    "client_key",
+    "authorization",
+];
 
 /// Serialises config writers so the `If-Match` check, persistence and swap
 /// of one write cannot interleave with another.
@@ -423,22 +446,31 @@ pub fn error_response(status: StatusCode, message: &str) -> Response {
         .into_response()
 }
 
-/// Whether a JSON key name carries a secret value.
+/// Whether a JSON key name carries a secret value. This one classifier drives
+/// both [`redact_in_place`] and [`resolve_redacted`], so every field that is
+/// redacted on read is restored on write. See [`SECRET_KEY_MARKERS`] for the
+/// matching rule.
 pub fn is_secret_key(key: &str) -> bool {
-    let normalised = split_camel_case(key).to_ascii_lowercase();
+    let normalised = normalise_key(key);
     SECRET_KEY_MARKERS
         .iter()
         .any(|marker| normalised.contains(marker))
 }
 
-fn split_camel_case(key: &str) -> String {
+/// Split camelCase, map separators (`-`, `.`, space and the like) to `_`
+/// and lowercase.
+fn normalise_key(key: &str) -> String {
     let mut out = String::with_capacity(key.len() + 4);
     let mut previous_lower = false;
     for character in key.chars() {
         if character.is_ascii_uppercase() && previous_lower {
             out.push('_');
         }
-        out.push(character);
+        if character.is_ascii_alphanumeric() {
+            out.push(character.to_ascii_lowercase());
+        } else {
+            out.push('_');
+        }
         previous_lower = character.is_ascii_lowercase() || character.is_ascii_digit();
     }
     out
@@ -806,6 +838,107 @@ mod tests {
         for key in ["name", "location", "llm_model", "key_rotation"] {
             assert!(!is_secret_key(key), "{key}");
         }
+    }
+
+    #[test]
+    fn new_secret_markers_match_every_key_style() {
+        for key in [
+            // snake_case
+            "db_password",
+            "smtp_passwd",
+            "aws_credentials",
+            "ssh_private_key",
+            "s3_access_key",
+            "mtls_client_key",
+            "proxy_authorization",
+            // kebab-case
+            "db-password",
+            "api-key",
+            "private-key",
+            "access-key-id",
+            "client-key",
+            // UPPER
+            "PASSWORD",
+            "AWS_ACCESS_KEY_ID",
+            "PRIVATE_KEY",
+            "AUTHORIZATION",
+            "CREDENTIALS",
+            // camelCase
+            "dbPassword",
+            "privateKey",
+            "accessKey",
+            "clientKey",
+            "credential",
+            "Authorization",
+        ] {
+            assert!(is_secret_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn benign_keys_sharing_a_prefix_are_not_secrets() {
+        for key in [
+            "author",
+            "Author",
+            "author_name",
+            "access",
+            "private",
+            "client",
+        ] {
+            assert!(!is_secret_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn new_markers_redact_and_restore_in_nested_extra_maps() {
+        let stored = json!({
+            "roles": {
+                "Engineer": {
+                    "name": "Engineer",
+                    "extra": {
+                        "db_password": "pw-snake",
+                        "smtp-passwd": "pw-kebab",
+                        "AWS_CREDENTIALS": "cred-upper",
+                        "privateKey": "pk-camel",
+                        "nested": {"proxy-authorization": "Basic abc", "author": "Alex"}
+                    },
+                    "haystacks": [{
+                        "location": "https://a",
+                        "service": "Quickwit",
+                        "extra_parameters": {
+                            "access_key": "ak-snake",
+                            "client-key": "ck-kebab",
+                            "PASSWORD": "pw-upper",
+                            "clientKey": "ck-camel",
+                            "author": "Alex"
+                        }
+                    }]
+                }
+            }
+        });
+        let mut redacted = stored.clone();
+        redact_in_place(&mut redacted);
+        let rendered = redacted.to_string();
+        for secret in [
+            "pw-snake",
+            "pw-kebab",
+            "cred-upper",
+            "pk-camel",
+            "Basic abc",
+            "ak-snake",
+            "ck-kebab",
+            "pw-upper",
+            "ck-camel",
+        ] {
+            assert!(!rendered.contains(secret), "{secret} leaked: {rendered}");
+        }
+        let role = &redacted["roles"]["Engineer"];
+        assert_eq!(role["extra"]["nested"]["author"], "Alex");
+        assert_eq!(role["haystacks"][0]["extra_parameters"]["author"], "Alex");
+
+        let mut incoming = redacted;
+        resolve_redacted(&mut incoming, &stored).unwrap();
+        assert_eq!(incoming, stored);
     }
 
     fn stored_config() -> Value {

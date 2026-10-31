@@ -46,8 +46,13 @@ the Host is not checked.
 which can only send `text/plain`, `application/x-www-form-urlencoded` or
 `multipart/form-data`, cannot reach them.
 
-Responses replace every field whose name contains `api_key`, `secret` or
-`token` (at any depth, including role `extra` maps) with `"[REDACTED]"`. Sending
+Responses replace every field whose name contains `api_key`, `secret`,
+`token`, `password`, `passwd`, `credential`, `private_key`, `access_key`,
+`client_key` or `authorization` (at any depth, including role `extra` and
+haystack `extra_parameters` maps) with `"[REDACTED]"`. The key is matched as a
+substring after splitting camelCase, mapping `-` and other separators to `_`
+and lowercasing, so `apiKey`, `API-KEY` and `db_password` all match while
+`author` does not. Sending
 `"[REDACTED]"` back keeps the stored value; sending it where nothing is stored
 is a 400.
 
