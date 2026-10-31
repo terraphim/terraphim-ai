@@ -507,17 +507,28 @@ pub fn redact_in_place(value: &mut Value) {
 /// A `[REDACTED]` marker in an incoming body had no stored secret to keep.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnresolvedRedaction {
-    /// JSON path of the offending field.
+    /// JSON path of the offending field, or of the array element.
     pub path: String,
+    /// The element shares its identity with stored elements but cannot be
+    /// mapped to exactly one of them.
+    pub ambiguous: bool,
 }
 
 impl std::fmt::Display for UnresolvedRedaction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "`{}` is {REDACTED} but no secret is stored there; send the real value",
-            self.path
-        )
+        if self.ambiguous {
+            write!(
+                f,
+                "`{}` carries {REDACTED} but does not match exactly one stored element; send the real values",
+                self.path
+            )
+        } else {
+            write!(
+                f,
+                "`{}` is {REDACTED} but no secret is stored there; send the real value",
+                self.path
+            )
+        }
     }
 }
 
@@ -527,9 +538,12 @@ impl std::error::Error for UnresolvedRedaction {}
 /// the same place in `stored`.
 ///
 /// Objects match by key (roles are keyed by name). Array elements match by
-/// identity (`location` plus `service`, then `name`, then `id`); elements with
-/// none of those fall back to the same index. A marker with no stored
-/// non-null counterpart is an error, so the literal can never become a secret.
+/// identity (`location` plus `service`, then `name`, then `id`) and occurrence,
+/// see [`match_elements`]; elements with none of those keys fall back to the
+/// same index. A marker with no stored non-null counterpart is an error, as is
+/// a marked element that shares an identity with stored elements but maps to
+/// none of them, so the literal can never become a secret and one element can
+/// never receive another's.
 pub fn resolve_redacted(incoming: &mut Value, stored: &Value) -> Result<(), UnresolvedRedaction> {
     resolve_at(incoming, Some(stored), "$")
 }
@@ -551,7 +565,12 @@ fn resolve_at(
                         {
                             *field = previous.clone();
                         }
-                        _ => return Err(UnresolvedRedaction { path: field_path }),
+                        _ => {
+                            return Err(UnresolvedRedaction {
+                                path: field_path,
+                                ambiguous: false,
+                            });
+                        }
                     }
                 } else {
                     resolve_at(field, stored_field, &field_path)?;
@@ -560,10 +579,26 @@ fn resolve_at(
             Ok(())
         }
         Value::Array(items) => {
-            let stored_items = stored.and_then(Value::as_array);
+            let stored_items = stored
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let matches = match_elements(items, stored_items);
             for (index, item) in items.iter_mut().enumerate() {
-                let counterpart = stored_items.and_then(|list| matching_element(item, index, list));
-                resolve_at(item, counterpart, &format!("{path}[{index}]"))?;
+                let item_path = format!("{path}[{index}]");
+                let counterpart = matches[index].map(|position| &stored_items[position]);
+                if counterpart.is_none()
+                    && has_marker(item)
+                    && stored_items
+                        .iter()
+                        .any(|stored| same_identity(item, stored))
+                {
+                    return Err(UnresolvedRedaction {
+                        path: item_path,
+                        ambiguous: true,
+                    });
+                }
+                resolve_at(item, counterpart, &item_path)?;
             }
             Ok(())
         }
@@ -573,15 +608,102 @@ fn resolve_at(
 
 const IDENTITY_KEYS: &[&[&str]] = &[&["location", "service"], &["name"], &["id"]];
 
-fn matching_element<'a>(item: &Value, index: usize, stored: &'a [Value]) -> Option<&'a Value> {
-    for keys in IDENTITY_KEYS {
-        if item.get(keys[0]).is_some() {
-            return stored
-                .iter()
-                .find(|candidate| keys.iter().all(|key| candidate.get(key) == item.get(key)));
+/// The identity keys of an array element, or `None` when it has none and
+/// matches by position only.
+fn identity_keys(item: &Value) -> Option<&'static [&'static str]> {
+    IDENTITY_KEYS
+        .iter()
+        .find(|keys| item.get(keys[0]).is_some())
+        .copied()
+}
+
+fn same_identity(item: &Value, candidate: &Value) -> bool {
+    identity_keys(item)
+        .is_some_and(|keys| keys.iter().all(|key| candidate.get(key) == item.get(key)))
+}
+
+/// Whether `value` holds a `[REDACTED]` secret anywhere below it.
+fn has_marker(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.iter().any(|(key, field)| {
+            (is_secret_key(key) && field.as_str() == Some(REDACTED)) || has_marker(field)
+        }),
+        Value::Array(items) => items.iter().any(has_marker),
+        _ => false,
+    }
+}
+
+fn redacted_copy(value: &Value) -> Value {
+    let mut copy = value.clone();
+    redact_in_place(&mut copy);
+    copy
+}
+
+/// Map each incoming array element to at most one stored element, each stored
+/// element used at most once.
+///
+/// Identities are not unique (two haystacks may share `location` and
+/// `service`), so the match is by occurrence, in four passes:
+/// 1. same position, same identity and same non-secret content;
+/// 2. the only unused stored element with the same identity and content;
+/// 3. same position, for elements without identity keys only;
+/// 4. the only unused stored element left with the same identity (an edited
+///    element whose identity is no longer shared by any unused element).
+///
+/// Position alone never maps an element that has identity keys: an inserted
+/// or removed element shifts duplicates, so an edited duplicate is matched
+/// only when exactly one candidate is left. An element that none of these
+/// maps stays unmatched, so its markers cannot borrow another's secret.
+fn match_elements(items: &[Value], stored: &[Value]) -> Vec<Option<usize>> {
+    let incoming_content: Vec<Value> = items.iter().map(redacted_copy).collect();
+    let stored_content: Vec<Value> = stored.iter().map(redacted_copy).collect();
+    let mut consumed = vec![false; stored.len()];
+    let mut matches = vec![None; items.len()];
+
+    let positional = |index: usize, consumed: &[bool], same_content: bool| {
+        let item = &items[index];
+        if index >= stored.len() || consumed[index] {
+            return false;
+        }
+        match identity_keys(item) {
+            None => !same_content || incoming_content[index] == stored_content[index],
+            Some(_) => {
+                same_content
+                    && same_identity(item, &stored[index])
+                    && incoming_content[index] == stored_content[index]
+            }
+        }
+    };
+    let only_unused = |index: usize, consumed: &[bool], same_content: bool| {
+        let item = &items[index];
+        identity_keys(item)?;
+        let mut candidates = (0..stored.len()).filter(|&position| {
+            !consumed[position]
+                && same_identity(item, &stored[position])
+                && (!same_content || incoming_content[index] == stored_content[position])
+        });
+        let first = candidates.next()?;
+        candidates.next().is_none().then_some(first)
+    };
+
+    for same_content in [true, false] {
+        for index in 0..items.len() {
+            if matches[index].is_none() && positional(index, &consumed, same_content) {
+                matches[index] = Some(index);
+                consumed[index] = true;
+            }
+        }
+        for index in 0..items.len() {
+            if matches[index].is_some() {
+                continue;
+            }
+            if let Some(position) = only_unused(index, &consumed, same_content) {
+                matches[index] = Some(position);
+                consumed[position] = true;
+            }
         }
     }
-    stored.get(index)
+    matches
 }
 
 /// Strong entity tag for a config: quoted hex HMAC-SHA256 of its canonical
@@ -1116,6 +1238,101 @@ mod tests {
             incoming["roles"]["Engineer"]["haystacks"][0]["atomic_server_secret"],
             "atomic-b"
         );
+    }
+
+    /// Two haystacks with the same `location` and `service`: identity alone
+    /// does not tell them apart.
+    fn duplicate_haystacks() -> Value {
+        json!({
+            "haystacks": [
+                {"location": "https://a", "service": "Atomic", "read_only": true, "atomic_server_secret": "secret-one"},
+                {"location": "https://a", "service": "Atomic", "read_only": false, "atomic_server_secret": "secret-two"}
+            ]
+        })
+    }
+
+    fn haystack_secrets(value: &Value) -> Vec<&str> {
+        value["haystacks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|haystack| haystack["atomic_server_secret"].as_str().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn duplicate_identities_keep_their_own_secrets() {
+        let stored = duplicate_haystacks();
+        let mut incoming = redacted_copy(&stored);
+        resolve_redacted(&mut incoming, &stored).unwrap();
+        assert_eq!(incoming, stored);
+
+        // Same identity and same non-secret content: only position tells
+        // them apart, and each keeps its own secret.
+        let mut twins = duplicate_haystacks();
+        twins["haystacks"][1]["read_only"] = json!(true);
+        let mut incoming = redacted_copy(&twins);
+        resolve_redacted(&mut incoming, &twins).unwrap();
+        assert_eq!(haystack_secrets(&incoming), ["secret-one", "secret-two"]);
+    }
+
+    #[test]
+    fn swapped_duplicates_resolve_by_content_never_cross_assigned() {
+        let stored = duplicate_haystacks();
+        let mut incoming = redacted_copy(&stored);
+        incoming["haystacks"].as_array_mut().unwrap().swap(0, 1);
+        resolve_redacted(&mut incoming, &stored).unwrap();
+        assert_eq!(incoming["haystacks"][0]["read_only"], false);
+        assert_eq!(haystack_secrets(&incoming), ["secret-two", "secret-one"]);
+    }
+
+    #[test]
+    fn duplicate_edited_in_place_keeps_its_own_secret() {
+        let stored = duplicate_haystacks();
+        let mut incoming = redacted_copy(&stored);
+        incoming["haystacks"][1]["read_only"] = json!(true);
+        incoming["haystacks"][1]["extra_parameters"] = json!({"k": "v"});
+        resolve_redacted(&mut incoming, &stored).unwrap();
+        assert_eq!(haystack_secrets(&incoming), ["secret-one", "secret-two"]);
+    }
+
+    #[test]
+    fn extra_marked_duplicate_without_stored_counterpart_is_rejected() {
+        let stored = duplicate_haystacks();
+        let mut incoming = redacted_copy(&stored);
+        let copy = incoming["haystacks"][0].clone();
+        incoming["haystacks"].as_array_mut().unwrap().push(copy);
+        let error = resolve_redacted(&mut incoming, &stored).unwrap_err();
+        assert_eq!(error.path, "$.haystacks[2]");
+        assert!(error.ambiguous);
+        assert!(error.to_string().contains("$.haystacks[2]"));
+
+        // Without the marker the extra duplicate is a new element.
+        let mut incoming = redacted_copy(&stored);
+        incoming["haystacks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"location": "https://a", "service": "Atomic", "atomic_server_secret": "secret-three"}));
+        resolve_redacted(&mut incoming, &stored).unwrap();
+        assert_eq!(
+            haystack_secrets(&incoming),
+            ["secret-one", "secret-two", "secret-three"]
+        );
+    }
+
+    #[test]
+    fn ambiguous_reorder_of_edited_duplicates_is_rejected() {
+        let stored = duplicate_haystacks();
+        // A new element first pushes both duplicates off their positions,
+        // and both are edited, so no pass can tell which secret is whose.
+        let mut incoming = redacted_copy(&stored);
+        let haystacks = incoming["haystacks"].as_array_mut().unwrap();
+        haystacks.insert(0, json!({"location": "https://new", "service": "Ripgrep"}));
+        haystacks[1]["extra_parameters"] = json!({"edited": "1"});
+        haystacks[2]["extra_parameters"] = json!({"edited": "2"});
+        let error = resolve_redacted(&mut incoming, &stored).unwrap_err();
+        assert_eq!(error.path, "$.haystacks[1]");
+        assert!(error.ambiguous);
     }
 
     #[test]

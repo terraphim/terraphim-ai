@@ -866,3 +866,124 @@ async fn rejected_writes_never_reach_the_durable_store() {
     assert_eq!(durable_after["global_shortcut"], memory["global_shortcut"]);
     assert_ne!(durable_after["global_shortcut"], "Ctrl+Alt+Stale");
 }
+
+const DUPLICATE_SECRET_ONE: &str = "atomic-duplicate-secret-4444";
+const DUPLICATE_SECRET_TWO: &str = "atomic-duplicate-secret-5555";
+
+/// Give the Engineer two Atomic haystacks with the same `location` and
+/// `service` but distinct secrets (and a distinct `read_only`), written with
+/// the real values. Returns the redacted config and ETag read back.
+async fn with_duplicate_haystacks(server: &Server) -> (Value, String) {
+    let (mut config, etag) = read_config(server).await;
+    let haystacks = config["roles"]["Engineer"]["haystacks"]
+        .as_array_mut()
+        .unwrap();
+    haystacks[1]["atomic_server_secret"] = json!(DUPLICATE_SECRET_ONE);
+    let mut twin = haystacks[1].clone();
+    twin["read_only"] = json!(false);
+    twin["atomic_server_secret"] = json!(DUPLICATE_SECRET_TWO);
+    haystacks.push(twin);
+    let response = post_config(server, &config, Some(&etag)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(durable_atomic_secrets(server), duplicates_as_written());
+    read_config(server).await
+}
+
+fn duplicates_as_written() -> Vec<Value> {
+    vec![
+        json!([true, DUPLICATE_SECRET_ONE]),
+        json!([false, DUPLICATE_SECRET_TWO]),
+    ]
+}
+
+/// `[read_only, atomic_server_secret]` of every Atomic haystack of the
+/// Engineer, in order, as persisted in SQLite.
+fn durable_atomic_secrets(server: &Server) -> Vec<Value> {
+    stored_config(server)["roles"]["Engineer"]["haystacks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|haystack| haystack["service"] == "Atomic")
+        .map(|haystack| json!([haystack["read_only"], haystack["atomic_server_secret"]]))
+        .collect()
+}
+
+/// Two haystacks that share `location` and `service` each keep their own
+/// secret on an unchanged redacted round trip, as persisted in SQLite.
+#[tokio::test]
+async fn duplicate_haystacks_keep_their_own_secrets_on_a_redacted_round_trip() {
+    let server = start(Launch::with_key()).await;
+    let (mut config, etag) = with_duplicate_haystacks(&server).await;
+    let haystacks = &config["roles"]["Engineer"]["haystacks"];
+    assert_eq!(haystacks[1]["atomic_server_secret"], REDACTED);
+    assert_eq!(haystacks[2]["atomic_server_secret"], REDACTED);
+
+    config["global_shortcut"] = json!("Ctrl+Alt+D");
+    let response = post_config(&server, &config, Some(&etag)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(stored_config(&server)["global_shortcut"], "Ctrl+Alt+D");
+    assert_eq!(durable_atomic_secrets(&server), duplicates_as_written());
+
+    // A second, entirely unchanged round trip keeps them too.
+    let (config, etag) = read_config(&server).await;
+    assert_eq!(
+        post_config(&server, &config, Some(&etag)).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(durable_atomic_secrets(&server), duplicates_as_written());
+}
+
+/// The same two haystacks swapped in order follow their own content, so
+/// neither receives the other's secret.
+#[tokio::test]
+async fn swapped_duplicate_haystacks_are_never_cross_assigned() {
+    let server = start(Launch::with_key()).await;
+    let (mut config, etag) = with_duplicate_haystacks(&server).await;
+    config["roles"]["Engineer"]["haystacks"]
+        .as_array_mut()
+        .unwrap()
+        .swap(1, 2);
+
+    let response = post_config(&server, &config, Some(&etag)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        durable_atomic_secrets(&server),
+        [
+            json!([false, DUPLICATE_SECRET_TWO]),
+            json!([true, DUPLICATE_SECRET_ONE]),
+        ]
+    );
+}
+
+/// An extra duplicate carrying the marker has no stored counterpart: 400
+/// naming its path, and neither memory nor SQLite changes.
+#[tokio::test]
+async fn extra_redacted_duplicate_haystack_is_rejected_and_nothing_changes() {
+    let server = start(Launch::with_key()).await;
+    let (mut config, etag) = with_duplicate_haystacks(&server).await;
+    let durable_before = stored_config(&server);
+    let haystacks = config["roles"]["Engineer"]["haystacks"]
+        .as_array_mut()
+        .unwrap();
+    let extra = haystacks[1].clone();
+    haystacks.push(extra);
+    config["global_shortcut"] = json!("Ctrl+Alt+E");
+
+    let response = post_config(&server, &config, Some(&etag)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await.unwrap();
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("$.roles.Engineer.haystacks[3]"),
+        "{body}"
+    );
+    assert_eq!(stored_config(&server), durable_before);
+    assert_eq!(durable_atomic_secrets(&server), duplicates_as_written());
+    assert_eq!(
+        read_config(&server).await.1,
+        etag,
+        "memory unchanged after 400"
+    );
+}
