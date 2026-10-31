@@ -7,36 +7,46 @@ import { Button, Field, Input, Select, Switch } from 'svelma';
 // import { JSONEditor } from 'svelte-jsoneditor'; // Removed - using textarea instead
 import { Route } from 'tinro';
 import { configStore, is_tauri } from '$lib/stores';
-import { CONFIG } from '../../config';
+import { configClient, parseConfigText } from '../configClient';
 import FetchRole from './FetchRole.svelte';
 
 let _content = $state({
 	json: $configStore,
 });
-function _handleChange(updatedContent) {
+// Notice shown after a refused or conflicting write.
+let configNotice = $state('');
+async function _handleChange(updatedContent) {
 	console.log('contents changed:', updatedContent);
 	console.log('is tauri', $is_tauri);
+	let next: Record<string, any>;
+	try {
+		next = parseConfigText(updatedContent.json);
+	} catch (e) {
+		configNotice = `Not valid JSON: ${e instanceof Error ? e.message : String(e)}`;
+		return;
+	}
 	configStore.update((config) => {
-		config = updatedContent.json;
+		config = next;
 		return config;
 	});
-	if (is_tauri) {
+	if ($is_tauri) {
 		console.log('Updating config on server');
-		invoke('update_config', { configNew: updatedContent.json })
+		invoke('update_config', { configNew: next })
 			.then((res) => {
 				console.log(`Message: ${res}`);
 			})
 			.catch((e) => console.error(e));
 	} else {
-		// post to server using /api/config
-		const configURL = `${CONFIG.ServerURL}/config/`;
-		fetch(configURL, {
-			method: 'POST',
-			headers: {
-				'Content-Type': 'application/json',
-			},
-			body: JSON.stringify(updatedContent.json),
-		});
+		// "[REDACTED]" values are sent back unchanged so the server keeps them.
+		const result = await configClient().saveConfig(next);
+		if (result.kind === 'error') {
+			configNotice = `Saving configuration failed: ${result.message}`;
+			return;
+		}
+		configNotice = result.kind === 'conflict' ? result.message : '';
+		configStore.set(result.config);
+		_content = { json: result.config };
+		return;
 	}
 	_content = updatedContent;
 	_content;
@@ -171,6 +181,9 @@ $effect(() => {
         or Ctrl-R to see changes</i
       >
     </p>
+    {#if configNotice}
+      <p class="help is-warning" data-testid="config-notice">{configNotice}</p>
+    {/if}
     <div class="editor">
       <textarea class="textarea" rows="20" bind:value={_content.json} on:change={() => _handleChange(_content)} style="font-family: monospace;"></textarea>
     </div>

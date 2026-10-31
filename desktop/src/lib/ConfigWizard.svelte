@@ -5,6 +5,7 @@ import { onMount } from 'svelte';
 import { get, writable } from 'svelte/store';
 
 import { configStore, is_tauri } from '$lib/stores';
+import { configClient } from './configClient';
 // Import generated types
 import type {
 	ConfigId,
@@ -146,8 +147,7 @@ $effect(() => {
 			if (get(is_tauri)) {
 				schemaJson = await invoke('get_config_schema');
 			} else {
-				const res = await fetch('/config/schema');
-				schemaJson = await res.json();
+				schemaJson = await configClient().getSchema();
 			}
 			schema.set(schemaJson);
 			// initialize draft from existing config
@@ -258,7 +258,8 @@ async function _fetchLlmModels(roleIdx: number) {
 
 let currentStep = 1;
 const totalSteps = 3;
-let __saveStatus = ''; // 'success' or 'error'
+let __saveStatus = $state(''); // 'success', 'conflict' or 'error'
+let __saveMessage = $state('');
 function __next() {
 	if (currentStep < totalSteps) currentStep += 1;
 }
@@ -368,6 +369,10 @@ async function __save() {
 		// clean key by removing potential wrapping quotes
 		const cleanKey = key.replace(/^"|"$/g, '');
 		rolesMap[cleanKey] = {
+			// Start from the stored role so fields the form does not show, in
+			// particular secrets the server returns as "[REDACTED]", are sent
+			// back unchanged and the server keeps them (#3543).
+			...(existing.roles?.[key] ?? {}),
 			// Preserve `extra` from existing config, or default for new roles.
 			extra: existing.roles?.[key]?.extra ?? {},
 
@@ -416,6 +421,9 @@ async function __save() {
 		if (typeof r.llm_auto_summarize === 'boolean')
 			extraUpdates.llm_auto_summarize = r.llm_auto_summarize;
 		rolesMap[cleanKey].extra = { ...(rolesMap[cleanKey].extra || {}), ...extraUpdates };
+		if (!r.openrouter_enabled && 'openrouter_enabled' in rolesMap[cleanKey]) {
+			rolesMap[cleanKey].openrouter_enabled = false;
+		}
 	});
 	updated.roles = rolesMap;
 
@@ -428,17 +436,20 @@ async function __save() {
 	try {
 		if (get(is_tauri)) {
 			await invoke('update_config', { configNew: updated });
+			configStore.set(updated);
 		} else {
-			const response = await fetch('/config', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(updated),
-			});
-			if (!response.ok) {
-				throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+			const result = await configClient().saveConfig(updated);
+			if (result.kind === 'error') {
+				throw new Error(result.message);
+			}
+			configStore.set(result.config as any);
+			if (result.kind === 'conflict') {
+				// Not saved: another writer changed the config. Show the reload.
+				__saveStatus = 'conflict';
+				__saveMessage = result.message;
+				return;
 			}
 		}
-		configStore.set(updated);
 		__saveStatus = 'success';
 		setTimeout(() => {
 			__saveStatus = '';
@@ -446,6 +457,7 @@ async function __save() {
 	} catch (e) {
 		console.error(e);
 		__saveStatus = 'error';
+		__saveMessage = e instanceof Error ? e.message : String(e);
 		setTimeout(() => {
 			__saveStatus = '';
 		}, 3000); // Clear status after 3 seconds
@@ -476,6 +488,14 @@ function _closeWizard() {
     <div class="notification is-danger" data-testid="wizard-error">
       <button class="delete" on:click={() => __saveStatus = ''}></button>
       Failed to _save configuration. Please try again.
+      {#if __saveMessage}<br />{__saveMessage}{/if}
+    </div>
+  {/if}
+
+  {#if __saveStatus === 'conflict'}
+    <div class="notification is-warning" data-testid="wizard-conflict">
+      <button class="delete" aria-label="Dismiss" on:click={() => __saveStatus = ''}></button>
+      {__saveMessage}
     </div>
   {/if}
   {#if currentStep === 1}

@@ -19,10 +19,32 @@ the config plane and are guarded separately from the search API (issue #3543).
 | Variable | Effect |
 |----------|--------|
 | `TERRAPHIM_SERVER_API_KEY` | Bearer key required on every config request (`Authorization: Bearer <key>`). Wrong or missing key: 401. |
-| `TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK=1` | Developer opt-in: with no key set and a loopback bind only, config requests need no key. Logged at warn on start. Ignored (403) on any other bind. |
-| `TERRAPHIM_SERVER_CORS_ORIGINS` | Comma-separated CORS allow-list. Default: `tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`. Wildcards are dropped; credentials are never allowed. |
+| `TERRAPHIM_SERVER_ALLOW_UNAUTHENTICATED_LOOPBACK=1` | Loopback mode: with no key set and a loopback bind only, config requests need no key. Logged at warn on start. Ignored (403) on any other bind. |
+| `TERRAPHIM_SERVER_ALLOWED_HOSTS` | Comma-separated host names (port ignored) admitted by the loopback-mode Host guard besides `localhost` and loopback IP literals. |
+| `TERRAPHIM_SERVER_CORS_ORIGINS` | Comma-separated CORS allow-list; replaces the default. Default: `tauri://localhost`, `http://tauri.localhost`, `https://tauri.localhost`, `http://localhost:5173`, `http://127.0.0.1:5173` (the desktop Vite dev server). Wildcards are dropped; credentials are never allowed. |
 
 With no key and no opt-in, every config request is refused with 403.
+
+**First-party clients.** The desktop app and every development start path run
+the server in loopback mode (`127.0.0.1`, no key, opt-in set); use
+`bash scripts/run-dev-server.sh` or `yarn run server:dev` in `desktop/`. A key
+is required on any non-loopback bind, including containers and packaged
+services: there the opt-in is ignored and config requests without
+`TERRAPHIM_SERVER_API_KEY` get 403. The desktop UI sends
+`Authorization: Bearer` only if `VITE_TERRAPHIM_SERVER_API_KEY` is set at
+build time.
+
+**Host guard (DNS rebinding).** In loopback mode a config request whose `Host`
+is not `localhost`, a loopback IP literal (`127.0.0.1`, `[::1]`, with or
+without port) or a name in `TERRAPHIM_SERVER_ALLOWED_HOSTS` is refused with
+403. Without this, a page on an attacker domain that resolves to 127.0.0.1
+would be same-origin with the server. With a key set, the key is the guard and
+the Host is not checked.
+
+**Content type.** `POST /config` and `POST /config/selected_role` accept only
+`Content-Type: application/json` (415 otherwise), so a cross-site HTML form,
+which can only send `text/plain`, `application/x-www-form-urlencoded` or
+`multipart/form-data`, cannot reach them.
 
 Responses replace every field whose name contains `api_key`, `secret` or
 `token` (at any depth, including role `extra` maps) with `"[REDACTED]"`. Sending
@@ -31,7 +53,8 @@ is a 400.
 
 `GET /config` returns an `ETag`. `POST /config` and `POST /config/selected_role`
 require `If-Match` with that value: missing is 428, stale is 412 (`*` and weak
-tags are not accepted). A write is validated (`selected_role` and
+tags are not accepted). On 412 the desktop UI re-reads the config once and
+shows "configuration changed elsewhere, reloaded"; it does not retry the write. A write is validated (`selected_role` and
 `default_role` must be configured roles, else 400), persisted (500 on failure,
 running config unchanged) and only then applied.
 

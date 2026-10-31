@@ -1,7 +1,7 @@
 <script lang="ts">
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/tauri';
-import { CONFIG } from '../config';
+import { type ConfigWriteResult, configClient } from './configClient';
 import type { Role as RoleInterface } from './generated/types';
 import { configStore, is_tauri, role, roles, theme, typeahead } from './stores';
 
@@ -15,7 +15,9 @@ interface ConfigResponse {
 	};
 }
 
-let configURL = '';
+// Notice shown when a config write met a newer config (412) and reloaded.
+let configNotice = $state('');
+
 export async function loadConfig() {
 	try {
 		is_tauri.set(window.__TAURI__ !== undefined);
@@ -35,13 +37,8 @@ export async function loadConfig() {
 			console.log('Loading config from REST API');
 			// For web mode, load from API endpoint
 			try {
-				const response = await fetch(`${CONFIG.ServerURL}/config`);
-				if (response.ok) {
-					const data = await response.json();
-					if (data.status === 'success') {
-						updateStoresFromConfig(data.config);
-					}
-				}
+				const { config } = await configClient().getConfig();
+				updateStoresFromConfig(config as ConfigResponse['config']);
 			} catch (err) {
 				console.error('Error loading config from API:', err);
 			}
@@ -102,21 +99,25 @@ export async function saveConfig(config: any) {
 			return response;
 		} else {
 			console.log('Saving config to REST API');
-			const response = await fetch(`${CONFIG.ServerURL}/config`, {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-				},
-				body: JSON.stringify(config),
-			});
-			const data = await response.json();
-			console.log('save config API response', data);
-			return data;
+			const result = await configClient().saveConfig(config);
+			applyWriteResult(result);
+			return result;
 		}
 	} catch (err) {
 		console.error('Error saving config:', err);
 		throw err;
 	}
+}
+
+/** Reflect a config write in the stores and the notice line. */
+function applyWriteResult(result: ConfigWriteResult) {
+	if (result.kind === 'error') {
+		configNotice = `Saving configuration failed: ${result.message}`;
+		console.error('Config write failed:', result.status, result.message);
+		return;
+	}
+	configNotice = result.kind === 'conflict' ? result.message : '';
+	updateStoresFromConfig(result.config as ConfigResponse['config']);
 }
 
 // Theme switching functionality
@@ -200,12 +201,8 @@ function updateRole(event: Event) {
 			console.error('Error selecting role:', e)
 		);
 	} else {
-		// For web mode, update config on server
-		fetch(`${CONFIG.ServerURL}/config/`, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify($configStore),
-		}).catch((error) => console.error('Error updating config on server:', error));
+		// For web mode, update the selected role on the server
+		configClient().selectRole(newRoleName).then(applyWriteResult);
 	}
 }
 </script>
@@ -221,4 +218,7 @@ function updateRole(event: Event) {
 			</select>
 		</div>
 	</div>
+	{#if configNotice}
+		<p class="help is-warning" data-testid="config-notice">{configNotice}</p>
+	{/if}
 </div>
