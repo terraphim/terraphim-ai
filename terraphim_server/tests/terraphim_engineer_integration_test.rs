@@ -6,7 +6,9 @@ use serial_test::serial;
 use tokio::time::sleep;
 
 use terraphim_config::{Config, ConfigState};
-use terraphim_server::{ConfigResponse, SearchResponse, axum_server};
+use terraphim_server::{ConfigResponse, SearchResponse, ServerSecurity, axum_server_with_security};
+/// Config-plane bearer key the test server is started with (#3543).
+const CONFIG_API_KEY: &str = "integration-test-config-key";
 
 /// Find an available port for testing
 fn find_available_port() -> Result<u16, std::io::Error> {
@@ -165,7 +167,13 @@ async fn test_terraphim_engineer_local_kg_integration() {
 
     log::info!("Starting test server on port {}", port);
     let server_handle = tokio::spawn(async move {
-        if let Err(e) = axum_server(server_addr, config_state).await {
+        if let Err(e) = axum_server_with_security(
+            server_addr,
+            config_state,
+            ServerSecurity::with_api_key(CONFIG_API_KEY),
+        )
+        .await
+        {
             log::error!("Server error: {:?}", e);
         }
     });
@@ -196,6 +204,7 @@ async fn test_terraphim_engineer_local_kg_integration() {
     log::info!("🔍 Testing configuration endpoint...");
     let config_response = client
         .get(format!("{}/config", base_url))
+        .bearer_auth(CONFIG_API_KEY)
         .send()
         .await
         .expect("Config request failed");

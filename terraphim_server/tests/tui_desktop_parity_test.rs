@@ -11,7 +11,7 @@ use terraphim_agent::client::ApiClient;
 use terraphim_config::{
     ConfigBuilder, ConfigState, Haystack, KnowledgeGraph, KnowledgeGraphLocal, Role, ServiceType,
 };
-use terraphim_server::axum_server;
+use terraphim_server::{ConfigAuth, ServerSecurity, axum_server_with_security};
 use terraphim_types::{
     KnowledgeGraphInputType, Layer, NormalizedTermValue, RelevanceFunction, RoleName, SearchQuery,
 };
@@ -84,7 +84,14 @@ async fn start_server() -> SocketAddr {
         .expect("Failed to create config state");
 
     tokio::spawn(async move {
-        axum_server(server_addr, config_state)
+        // The published TUI client (terraphim_agent) sends no config-plane
+        // key yet, so this server runs in the documented loopback developer
+        // mode (#3543): no key, loopback bind, explicit opt-in.
+        let security = ServerSecurity {
+            config_auth: ConfigAuth::resolve(None, true, Some(server_addr)),
+            cors_origins: terraphim_server::config_plane::default_cors_origins(),
+        };
+        axum_server_with_security(server_addr, config_state, security)
             .await
             .expect("Server failed to start");
     });
@@ -258,19 +265,34 @@ async fn test_tui_vs_direct_api_role_switching_parity() {
 
     let test_role = &roles[0];
 
-    // TUI client role update
+    // Role writes now require `If-Match` (#3543). The published TUI client
+    // (terraphim_agent 1.21.13) does not send it yet, so its write is refused
+    // with 428 until the client follow-up lands; this assertion flips then.
     let tui_result = tui_client.update_selected_role(test_role).await;
-    assert!(tui_result.is_ok(), "TUI role update should succeed");
-    let tui_response = tui_result.unwrap();
+    let tui_error = tui_result.expect_err("TUI role update without If-Match must be refused");
+    assert!(
+        tui_error.to_string().contains("428"),
+        "expected 428 Precondition Required, got: {tui_error}"
+    );
 
-    // Direct HTTP API role update
+    // Direct HTTP API role update with the ETag read from GET /config.
     let http_client = Client::new();
+    let etag = http_client
+        .get(format!("{}/config", test_url))
+        .send()
+        .await
+        .expect("GET /config")
+        .headers()["etag"]
+        .to_str()
+        .unwrap()
+        .to_string();
     let payload = serde_json::json!({
         "selected_role": test_role
     });
 
     let http_result = http_client
         .post(format!("{}/config/selected_role", test_url))
+        .header("If-Match", etag)
         .json(&payload)
         .send()
         .await;
@@ -283,16 +305,17 @@ async fn test_tui_vs_direct_api_role_switching_parity() {
     );
 
     let http_body: Value = http_response.json().await.unwrap();
-
-    // Validate responses match
-    assert_eq!(tui_response.status, http_body["status"].as_str().unwrap());
+    assert_eq!(http_body["status"].as_str().unwrap(), "success");
     assert_eq!(
-        tui_response.config.selected_role.to_string(),
-        http_body["config"]["selected_role"].as_str().unwrap()
+        http_body["config"]["selected_role"].as_str().unwrap(),
+        *test_role
     );
-    assert_eq!(tui_response.config.selected_role.to_string(), *test_role);
 
-    println!("TUI and HTTP API role switching results are identical");
+    // The TUI client reads back the role the direct API selected.
+    let tui_config = tui_client.get_config().await.expect("TUI get_config");
+    assert_eq!(tui_config.config.selected_role.to_string(), *test_role);
+
+    println!("TUI reads back the role selected through the direct API");
 }
 
 /// Test rolegraph retrieval parity

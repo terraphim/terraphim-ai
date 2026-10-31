@@ -6,6 +6,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Config endpoints require `TERRAPHIM_SERVER_API_KEY` (or the loopback-only
+  developer opt-in), CORS uses an allow-list, `GET /config` redacts secrets,
+  and writes need `If-Match` and persist before they apply (#3543).
+
 ## [0.1.0](https://github.com/terraphim/terraphim-ai/releases/tag/terraphim_server-v0.1.0) - 2024-04-29
 
 ### Fixed
