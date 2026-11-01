@@ -16,31 +16,85 @@ We have been building [terraphim-agent](https://github.com/terraphim/terraphim-a
 
 **Record multi-step procedures:**
 
+`record` prints a new UUID, so grab it into a variable and use it for the steps.
+
+The record and replay blocks below open with a subshell and contain no
+comments at all. A stock interactive zsh treats a `#` line as a command name
+and fails with `command not found: #`, so a block that contains comments
+cannot be pasted safely. Keeping the blocks comment-free is what makes them
+paste cleanly in bash and in a stock interactive zsh.
+
 ```bash
-terraphim-agent procedure record "Deploy staging" \
-  --description "Full staging deployment workflow"
+(
+  set -e
 
-terraphim-agent procedure add-step deploy-staging-01 \
-  "cargo test --workspace" \
-  --precondition "all code committed"
+  PROCEDURE_ID=$(terraphim-agent learn procedure record "Deploy staging" \
+    --description "Full staging deployment workflow" \
+    | sed -n 's/^Created procedure: //p')
 
-terraphim-agent procedure add-step deploy-staging-01 \
-  "cargo build --release"
+  [ -n "$PROCEDURE_ID" ] || { echo "could not read the new procedure id" >&2; exit 1; }
+
+  terraphim-agent learn procedure add-step "$PROCEDURE_ID" \
+    "cargo test --workspace" \
+    --precondition "all code committed"
+
+  terraphim-agent learn procedure add-step "$PROCEDURE_ID" \
+    "cargo build --release"
+)
 ```
+
+The first block captures the id that `record` prints as
+`Created procedure: <uuid>`, and fails loudly if that id does not come
+through.
 
 **Replay with destructive command guards:**
 
+The replay is a separate block from the record above, so it cannot see
+`$PROCEDURE_ID`. Recover the id by exact title first, listing with
+`--recent 1000` because the default listing shows only the 10 most recent
+procedures. The block runs in a subshell, so a failed guard reports the
+problem without closing your shell. It previews the steps first with
+`--dry-run`, which prints them without executing them, and only then runs the
+replay for real.
+
 ```bash
-terraphim-agent procedure replay deploy-staging-01 --dry-run
-terraphim-agent procedure replay deploy-staging-01
+(
+  set -e
+
+  PROCEDURE_ID=$(terraphim-agent learn procedure list --recent 1000 \
+    | sed -n 's/.*\[\([0-9a-f-]\{36\}\)\] Deploy staging --.*/\1/p' \
+    | head -1)
+  [ -n "$PROCEDURE_ID" ] || { echo "could not find procedure 'Deploy staging'" >&2; exit 1; }
+
+  terraphim-agent learn procedure replay "$PROCEDURE_ID" --dry-run
+  terraphim-agent learn procedure replay "$PROCEDURE_ID"
+)
 ```
 
-The replay engine skips privileged steps and blocks destructive commands (`rm -rf`, `git reset --hard`, etc.) via a guard pattern system. On any step failure, replay stops immediately.
+The replay engine blocks destructive commands via a guard pattern system -- for
+example `rm -rf`, `git reset --hard`, `git push --force`, and `mkfs`. The
+list of blocked patterns is not exhaustive; these are the examples that were
+verified against the shipped CLI.
+
+Temporary directories are exempted, but not by a per-path judgement: the
+exemption is a raw-text match. If an allowlisted string such as `rm -rf /tmp/`,
+`rm -rf /var/tmp/`, or one of the corresponding `rm -fr` forms appears
+anywhere in a step's command text, that whole step is exempt and every later
+check is short-circuited. The match is purely lexical: it looks at the
+characters you typed and never resolves the path on disk.
+
+That lexical rule has consequences worth knowing. `rm -rf /tmp/../etc/x`
+counts as a temporary path, because the text contains `rm -rf /tmp/`. A
+trailing destructive command in the same step is never examined, so
+`rm -rf /tmp/ && git reset --hard` slips through as a whole. And because the
+test is on raw text, a mere mention is enough: an `echo` or a comment
+containing `rm -rf /tmp/` exempts the entire step. On any step failure,
+replay stops immediately.
 
 **Self-healing health monitor:**
 
 ```bash
-terraphim-agent procedure health
+terraphim-agent learn procedure health
 ```
 
 Every execution records success/failure against confidence metrics. Procedures with scores below 0.3 over 5+ executions are auto-disabled. No manual intervention needed.
@@ -48,8 +102,11 @@ Every execution records success/failure against confidence metrics. Procedures w
 **Auto-capture from AI coding sessions:**
 
 ```bash
-terraphim-agent procedure from-session ses_abc123 --title "Setup workflow"
+terraphim-agent learn procedure from-session ses_abc123 --title "Setup workflow"
 ```
+
+`ses_abc123` is a **placeholder** -- get a real id with `terraphim-agent
+sessions list`. The command exits non-zero if the session id does not exist.
 
 Extracts successful Bash commands from Claude Code / Cursor / Aider session logs and builds replayable procedures automatically.
 
@@ -88,7 +145,7 @@ We built a system called the Operational Skill Store for [terraphim-agent](https
 Instead of just logging failed commands (which is where we started), the system now:
 
 1. **Records successful workflows** as structured procedures with ordered steps, preconditions, and postconditions
-2. **Replays procedures** step-by-step with destructive command guards (blocks `rm -rf`, `git reset --hard`, etc.)
+2. **Replays procedures** step-by-step with destructive command guards. For example, `rm -rf`, `git reset --hard`, `git push --force`, and `mkfs` are blocked; the list of blocked patterns is not exhaustive. `rm -rf` is exempt when an allowlisted raw string such as `rm -rf /tmp/` or `rm -rf /var/tmp/` (and the corresponding `rm -fr` forms) appears anywhere in a step's command text, which exempts that whole step and short-circuits every later check. It is a lexical raw-text match, not a path resolution and not a per-path judgement: `rm -rf /tmp/../etc/x` counts as a temporary path, a trailing destructive command in the same step is never examined, and even a mention of the string in an `echo` or a comment exempts the whole step
 3. **Tracks confidence** -- every execution records success/failure, computes a score
 4. **Self-heals** -- procedures with critically low success rates (< 30% over 5+ runs) are auto-disabled
 5. **Auto-captures from sessions** -- extracts procedures from Claude Code / Cursor / Aider session logs
@@ -105,28 +162,60 @@ Learnings are ranked by importance: severity * repetition * recency * user-corre
 
 ### CLI examples
 
+The block below runs inside a subshell, so a failed guard reports the problem
+without closing your shell. It contains no comments, because a stock
+interactive zsh treats a `#` line as a command name and fails with
+`command not found: #`; bash ignores comments entirely. A comment-free block
+is the one form that pastes cleanly in bash and in a stock interactive zsh.
+
+The block records a procedure and adds two steps, then previews them with
+`replay --dry-run` using the id it just captured, checks the health of all
+procedures, captures a procedure from a past session (`ses_abc123` is a
+placeholder -- get a real id with `terraphim-agent sessions list`), queries
+past failures, and adds a correction (`"<id>"` is a placeholder -- use a
+learning id from `terraphim-agent learn list`).
+
 ```bash
-# Record a procedure
-terraphim-agent procedure record "Deploy to staging"
-terraphim-agent procedure add-step deploy-01 "cargo test --workspace"
-terraphim-agent procedure add-step deploy-01 "cargo build --release"
+(
+  set -e
 
-# Replay it
-terraphim-agent procedure replay deploy-01 --dry-run
-terraphim-agent procedure replay deploy-01
+  PROCEDURE_ID=$(terraphim-agent learn procedure record "Deploy to staging" \
+    | sed -n 's/^Created procedure: //p')
+  [ -n "$PROCEDURE_ID" ] || { echo "could not read the new procedure id" >&2; exit 1; }
 
-# Check health of all procedures
-terraphim-agent procedure health
+  terraphim-agent learn procedure add-step "$PROCEDURE_ID" "cargo test --workspace"
+  terraphim-agent learn procedure add-step "$PROCEDURE_ID" "cargo build --release"
 
-# Auto-capture from a past session
-terraphim-agent procedure from-session ses_abc123
+  terraphim-agent learn procedure replay "$PROCEDURE_ID" --dry-run
 
-# Query past failures
-terraphim-agent learn query "npm"
+  terraphim-agent learn procedure health
 
-# Add a correction
-terraphim-agent learn correct <id> "use bun instead of npm"
+  terraphim-agent learn procedure from-session ses_abc123 || true
+
+  terraphim-agent learn query "npm"
+
+  terraphim-agent learn correct --correction "use bun instead of npm" "<id>" || true
+)
 ```
+
+If you lost the id (new shell, later session), look it up by title. This
+standalone lookup does not need to abort on failure, so it uses `if/else`
+rather than a subshell -- it also cannot exit your shell:
+
+```bash
+PROCEDURE_ID=$(
+  terraphim-agent learn procedure list --recent 1000 \
+    | sed -n 's/.*\[\([0-9a-f-]\{36\}\)\] Deploy to staging --.*/\1/p' \
+    | head -1
+)
+if [ -z "$PROCEDURE_ID" ]; then
+  echo "procedure not found" >&2
+else
+  echo "found: $PROCEDURE_ID"
+fi
+```
+Note the `--recent 1000`: `learn procedure list` defaults to the 10 most recent
+procedures, so a procedure older than that would not be found.
 
 ### Why this matters for local LLM workflows
 
@@ -137,5 +226,7 @@ The knowledge graph matching (Aho-Corasick automata over a thesaurus built from 
 This is the kind of agent memory that should be standard. Your local AI assistant should get smarter over time, not start from zero every morning.
 
 Source: [github.com/terraphim/terraphim-ai](https://github.com/terraphim/terraphim-ai)
+
+*The examples in this post were validated against terraphim-agent v1.21.22.*
 
 Would love to hear from anyone building similar memory systems for local LLM workflows.
