@@ -91,8 +91,7 @@ REPL mode provides access to all slash commands below:
 
 **Session Search** (requires `repl-sessions` feature):
 - `/sessions sources` - Detect available session sources
-- `/sessions import [source] [--limit N]` - Import sessions
-- `/sessions list [source] [--limit N]` - List imported sessions
+- `/sessions list [--source ID] [--limit N]` - List sessions (imports automatically if the cache is empty)
 - `/sessions search "query"` - Full-text search across sessions
 - `/sessions stats` - Show session statistics
 - `/sessions show <id>` - Show session details
@@ -202,7 +201,7 @@ terraphim-agent
 
 # In REPL:
 /sessions sources              # See available sources
-/sessions import --limit 100   # Import sessions
+/sessions list --limit 100    # List sessions (imports automatically if the cache is empty)
 /sessions search "rust async"  # Search for topics
 /sessions concepts "error"     # Concept-based search
 /sessions timeline --group week # View timeline

@@ -66,7 +66,7 @@ Neither approach is universally superior. The right choice depends on operationa
 | Feature | Terraphim | OpenClaw |
 |---------|-----------|----------|
 | **Session search** | `terraphim-agent sessions search` via Tantivy FTS | `memory_search` tool via vector + BM25 hybrid |
-| **Session indexing** | Manual batch import (`sessions import`) | Delta-based auto-indexing (100 KB / 50 messages threshold) |
+| **Session indexing** | Automatic on demand (imports when cache is empty) | Delta-based auto-indexing (100 KB / 50 messages threshold) |
 | **Session sources** | Claude Code, Cursor, Aider, OpenCode, Codex | OpenClaw sessions only |
 | **Pre-compaction flush** | Not implemented | Automatic "silent agentic turn" before context compaction |
 | **Memory tiering** | KG concepts (permanent) + session logs (searchable) + learnings (queryable) | `MEMORY.md` (curated) + `memory/YYYY-MM-DD.md` (daily) + session JSONL |
@@ -94,7 +94,7 @@ Neither approach is universally superior. The right choice depends on operationa
 
 2. **Pre-compaction memory flush** -- Before context window compaction, OpenClaw triggers a silent turn prompting the model to persist durable memories. Terraphim has no equivalent; ADF agents lose unsaved context on session end.
 
-3. **Delta-based auto-indexing** -- Session transcripts are automatically indexed when 100 KB or 50 messages accumulate. Terraphim's `sessions import` is manual.
+3. **Delta-based auto-indexing** -- Session transcripts are automatically indexed when 100 KB or 50 messages accumulate. Terraphim imports sessions automatically when the cache is empty, but only when a session command (`sessions list`, `sessions search`, `sessions stats`) is run.
 
 4. **Chunked indexing** -- ~400 token chunks with 80-token overlap improve precision for long documents. Terraphim indexes whole documents.
 
@@ -111,7 +111,7 @@ Neither approach is universally superior. The right choice depends on operationa
 | Feature | Effort | Value | Notes |
 |---------|--------|-------|-------|
 | Pre-compaction flush | Low | High | Add a "persist insights" hook before agent session end in ADF |
-| Delta-based session indexing | Medium | Medium | Automate `terraphim-agent sessions import` with file watcher |
+| Delta-based session indexing | Medium | Medium | Index sessions continuously via file watcher instead of only on demand when the cache is empty |
 | Chunked indexing | Medium | Low | Graph-based ranking already handles relevance; chunking is a minor optimisation |
 | Dense vector layer (optional) | High | Medium | See [Cleora integration roadmap](./scorers/graph-embedding-analysis.md) for the planned hybrid approach |
 
