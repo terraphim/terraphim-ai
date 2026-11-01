@@ -77,13 +77,13 @@ Add corrections to teach the system what to do instead:
 
 ```bash
 # Record that 'npm install' should be 'bun install'
-terraphim-agent learn correction \
+terraphim-agent learn correction add \
   --original "npm install" \
   --corrected "bun install" \
   --correction-type "tool-preference"
 
 # Record that a specific command has a known fix
-terraphim-agent learn correction \
+terraphim-agent learn correction add \
   --original "cargo test --all" \
   --corrected "cargo test --workspace" \
   --correction-type "tool-preference"
