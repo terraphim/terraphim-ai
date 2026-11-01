@@ -164,7 +164,7 @@ The `terraphim-agent sessions search` command provides cross-source session retr
 - **Sources**: Claude Code, Cursor, Aider, OpenCode, Codex
 - **Indexing**: Tantivy full-text search engine
 - **Enrichment**: Optional Aho-Corasick concept matching from knowledge graph
-- **Import**: `terraphim-agent sessions import` (manual, batch)
+- **Import**: Automatic -- `sessions list`, `sessions search`, and `sessions stats` import sessions on demand when the cache is empty
 - **Search**: `terraphim-agent sessions search "query"` (keyword-based via Tantivy)
 
 ## Performance Characteristics

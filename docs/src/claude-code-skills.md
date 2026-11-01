@@ -80,7 +80,7 @@ Search and analyze AI coding assistant session history. This skill teaches Claud
 | Command | Description |
 |---------|-------------|
 | `/sessions sources` | Detect available session sources |
-| `/sessions import` | Import sessions from all sources |
+| `/sessions list` | List sessions (imports automatically if the cache is empty) |
 | `/sessions search <query>` | Full-text search |
 | `/sessions concepts <term>` | Knowledge graph concept search |
 | `/sessions related <id>` | Find related sessions |
@@ -95,7 +95,7 @@ Search and analyze AI coding assistant session history. This skill teaches Claud
 
 # In REPL:
 /sessions sources          # Detect available sources
-/sessions import           # Import from Claude Code
+/sessions list --limit 100 # List sessions (imports automatically if the cache is empty)
 /sessions search "rust"    # Find sessions about Rust
 /sessions concepts "error handling"  # Concept-based search
 ```
