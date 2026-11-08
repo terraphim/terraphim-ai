@@ -988,7 +988,11 @@ async fn verify_action_integrity(
         .map_err(|_| integrity_error("cannot resolve pinned action object"))?;
     let hash = action_git(
         &repository,
-        &["hash-object", file.to_string_lossy().as_ref()],
+        &[
+            "hash-object",
+            "--no-filters",
+            file.to_string_lossy().as_ref(),
+        ],
     )
     .await
     .map_err(|_| integrity_error("cannot hash action entrypoint"))?;
@@ -2651,6 +2655,103 @@ mod tests {
                 .to_string()
                 .contains("post action worktree hash differs from pinned object")
         );
+    }
+
+    #[tokio::test]
+    async fn action_integrity_hashes_raw_worktree_bytes_without_clean_filters() {
+        let temporary = TestDirectory::new();
+        let repository = temporary.path().join("filtered-action");
+        let entrypoint = "dist/setup/index.js";
+        std::fs::create_dir_all(repository.join("dist/setup")).unwrap();
+        let run_git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repository)
+                .args(args)
+                .env("GIT_AUTHOR_NAME", "Integrity Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Integrity Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+
+        run_git(&["init", "-q"]);
+        let raw_entrypoint = b"const integrity_marker = 'pinned';\n";
+        std::fs::write(repository.join(entrypoint), raw_entrypoint).unwrap();
+        run_git(&["add", entrypoint]);
+        run_git(&[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "entrypoint before attributes",
+        ]);
+
+        run_git(&[
+            "config",
+            "filter.integrity-test.clean",
+            "sed s/pinned/filtered/g",
+        ]);
+        std::fs::write(
+            repository.join(".gitattributes"),
+            format!("{entrypoint} filter=integrity-test\n"),
+        )
+        .unwrap();
+        run_git(&["add", ".gitattributes"]);
+        run_git(&[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "enable clean filter",
+        ]);
+
+        let revision = run_git(&["rev-parse", "HEAD"]);
+        let object = run_git(&["rev-parse", &format!("{revision}:{entrypoint}")]);
+        let absolute_entrypoint = repository.join(entrypoint);
+        let filtered_hash = run_git(&[
+            "hash-object",
+            absolute_entrypoint.to_string_lossy().as_ref(),
+        ]);
+        let raw_hash = run_git(&[
+            "hash-object",
+            "--no-filters",
+            absolute_entrypoint.to_string_lossy().as_ref(),
+        ]);
+        let pinned_bytes = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repository)
+            .args(["cat-file", "blob", &object])
+            .output()
+            .unwrap();
+
+        assert_ne!(filtered_hash, object, "fixture must exercise clean filters");
+        assert_eq!(raw_hash, object, "raw worktree object must remain pinned");
+        assert!(pinned_bytes.status.success());
+        assert_eq!(pinned_bytes.stdout, raw_entrypoint);
+        assert_eq!(std::fs::read(&absolute_entrypoint).unwrap(), raw_entrypoint);
+
+        let fixture = PinnedActionFixture {
+            repository,
+            revision,
+            main_path: entrypoint.to_string(),
+            main_object: object,
+            post_path: None,
+            post_object: None,
+        };
+        let mut environment = pinned_action_environment(&fixture);
+        verify_action_integrity(&mut environment, false)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
