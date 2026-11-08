@@ -287,7 +287,7 @@ async fn main() -> anyhow::Result<()> {
         action_node_program: env_or("RUNNER_ACTION_NODE", "/usr/bin/node"),
         action_node_major: env_or("RUNNER_ACTION_NODE_MAJOR", "24")
             .parse()
-            .map_err(|_| "RUNNER_ACTION_NODE_MAJOR must be an integer")?,
+            .map_err(|_| anyhow::anyhow!("RUNNER_ACTION_NODE_MAJOR must be an integer"))?,
         vm_mode,
         fcctl_url,
         fcctl_vm_type,
