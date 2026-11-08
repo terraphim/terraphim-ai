@@ -105,6 +105,19 @@ pub struct RunnerConfig {
     /// Directory containing `command_policy.md` for the taxonomy-driven
     /// command allowlist. If `None`, the embedded default policy is used.
     pub taxonomy_dir: Option<PathBuf>,
+    /// Exact action references permitted to run. Remote references must also
+    /// use a full commit SHA; an empty list disables non-checkout actions.
+    pub trusted_actions: Vec<String>,
+    /// Base URL from which pinned public action repositories are fetched.
+    pub action_base_url: String,
+    /// Isolated cache root for action repositories.
+    pub action_cache_dir: PathBuf,
+    /// Absolute runner-owned persistent tool cache preseeded for setup actions.
+    pub tool_cache_dir: PathBuf,
+    /// Node.js executable reserved for trusted JavaScript actions.
+    pub action_node_program: String,
+    /// Major version provided by `action_node_program` (startup contract).
+    pub action_node_major: u16,
     /// VM execution mode: `Host` (default, fail-open) or `Firecracker`.
     pub vm_mode: VmMode,
     /// fcctl-web base URL when `vm_mode == Firecracker`.
@@ -140,6 +153,12 @@ impl Default for RunnerConfig {
             heartbeat_failure_attempts: DEFAULT_HEARTBEAT_FAILURE_ATTEMPTS,
             poll_timeout: Duration::from_secs(60),
             taxonomy_dir: None,
+            trusted_actions: Vec::new(),
+            action_base_url: "https://github.com".to_string(),
+            action_cache_dir: PathBuf::from("/var/lib/terraphim-runner/actions"),
+            tool_cache_dir: PathBuf::from("/var/lib/terraphim-runner/tool-cache"),
+            action_node_program: "/usr/bin/node".to_string(),
+            action_node_major: 24,
             vm_mode: VmMode::Host,
             fcctl_url: "http://127.0.0.1:8080".to_string(),
             fcctl_vm_type: "rust-ci".to_string(),

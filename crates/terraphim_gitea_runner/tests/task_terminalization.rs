@@ -212,6 +212,7 @@ async fn harness(
         active_repos: vec!["proof".into()],
         poll_interval: Duration::from_millis(10),
         instance_url: url.clone(),
+        tool_cache_dir: tmp.path().join("tool-cache"),
         ..RunnerConfig::default()
     };
     let poller = Poller::new(
@@ -398,6 +399,7 @@ async fn status_reporting_failure_still_terminalizes() {
         poll_interval: Duration::from_millis(10),
         instance_url: url.clone(),
         status_token: Some("status-token".into()),
+        tool_cache_dir: tmp.path().join("tool-cache"),
         ..RunnerConfig::default()
     };
     let poller = Poller::new(

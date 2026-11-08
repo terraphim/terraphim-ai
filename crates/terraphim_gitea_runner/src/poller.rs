@@ -2,6 +2,7 @@
 //! org `tasks_version`.
 
 use crate::Result;
+use crate::actions::ActionResolverConfig;
 use crate::client::GiteaRunnerClient;
 use crate::config::RunnerConfig;
 use crate::policy::PolicyPlanner;
@@ -99,6 +100,15 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner + 'static> Poller<C, P> {
             worker = worker.with_status_fallback(writer.clone());
         }
         worker
+            .with_action_resolver(ActionResolverConfig {
+                trusted_actions: self.config.trusted_actions.iter().cloned().collect(),
+                remote_base_url: self.config.action_base_url.clone(),
+                cache_dir: self.config.action_cache_dir.clone(),
+                node_program: self.config.action_node_program.clone(),
+                node_major: self.config.action_node_major,
+                git_timeout: self.config.git_operation_timeout,
+            })
+            .with_tool_cache_dir(self.config.tool_cache_dir.clone())
             .with_heartbeat_interval(self.config.heartbeat_interval)
             .with_heartbeat_failure_attempts(self.config.heartbeat_failure_attempts)
             .with_checkout_timeout(self.config.git_operation_timeout)
@@ -128,25 +138,37 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner + 'static> Poller<C, P> {
         log::info!("fetched task id={}", task.id);
 
         // Coexistence guard: skip repos not in the active allowlist.
-        if let Some(full) = workflow_payload::repository(&task) {
-            let name = full.rsplit('/').next().unwrap_or(&full);
-            if !self.config.accepts_repo(name) {
-                // #2185: FetchTask already CLAIMED this task (StatusRunning,
-                // assigned to this runner). Report it skipped (terminal) so
-                // Gitea marks it done instead of orphaning it until the zombie
-                // timeout. #3222: the claim is concluded through `TaskWorker`, the
-                // single lifecycle owner, so it carries `stoppedAt` and the same
-                // bounded retry as any other terminal result; the poller only
-                // logs (a release failure must not crash the loop).
-                log::info!(
-                    "releasing task id={} for repo `{name}` (not in active_repos)",
+        match workflow_payload::repository(&task) {
+            Ok(Some(full)) => {
+                let name = full.rsplit('/').next().unwrap_or(&full);
+                if !self.config.accepts_repo(name) {
+                    // #2185: FetchTask already CLAIMED this task (StatusRunning,
+                    // assigned to this runner). Report it skipped (terminal) so
+                    // Gitea marks it done instead of orphaning it until the zombie
+                    // timeout. #3222: the claim is concluded through `TaskWorker`, the
+                    // single lifecycle owner, so it carries `stoppedAt` and the same
+                    // bounded retry as any other terminal result; the poller only
+                    // logs (a release failure must not crash the loop).
+                    log::info!(
+                        "releasing task id={} for repo `{name}` (not in active_repos)",
+                        task.id
+                    );
+                    if let Err(e) = self.build_worker().finalize_skipped(state, task.id).await {
+                        log::warn!("failed to release skipped task id={}: {e}", task.id);
+                    }
+                    return Ok(resp.tasks_version);
+                }
+            }
+            Err(error) => {
+                // The task is already claimed. Let TaskWorker fail it closed and
+                // deliver the terminal result instead of returning here and
+                // stranding the claim.
+                log::warn!(
+                    "task id={} has malformed repository context; routing to terminal failure: {error}",
                     task.id
                 );
-                if let Err(e) = self.build_worker().finalize_skipped(state, task.id).await {
-                    log::warn!("failed to release skipped task id={}: {e}", task.id);
-                }
-                return Ok(resp.tasks_version);
             }
+            Ok(None) => {}
         }
 
         let worker = self.build_worker();

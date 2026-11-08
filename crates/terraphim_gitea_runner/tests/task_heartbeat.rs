@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
-use axum::{Json, Router, extract::State, routing::post};
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router, extract::State, routing::get, routing::post};
 use base64::Engine;
 use serde_json::{Value, json};
 use terraphim_gitea_runner::TaxonomyPlanner;
@@ -25,6 +26,7 @@ use terraphim_gitea_runner::types::{
     UpdateLogRequest, UpdateLogResponse, UpdateTaskRequest, UpdateTaskResponse,
 };
 use terraphim_gitea_runner::{Result, RunnerError};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const UNSPECIFIED: i32 = 0;
 const SUCCESS: i32 = 1;
@@ -74,6 +76,9 @@ struct Recorded {
     bodies: Vec<Value>,
     events: Vec<String>,
     status_bodies: Vec<Value>,
+    status_authorizations: Vec<Option<String>>,
+    git_remote: Option<PathBuf>,
+    git_requests: Vec<String>,
     block_success_status: bool,
     terminal_status_in_flight: bool,
     terminal_status_started: Arc<tokio::sync::Notify>,
@@ -134,12 +139,22 @@ async fn update_task(State(shared): State<Shared>, Json(body): Json<Value>) -> i
     }
 }
 
-async fn update_status(State(shared): State<Shared>, Json(body): Json<Value>) -> Json<Value> {
+async fn update_status(
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Json<Value> {
     let state = body["state"].as_str().unwrap_or("missing").to_owned();
     let blocked = {
         let mut recorded = shared.lock().unwrap();
         recorded.events.push(format!("status:{state}"));
         recorded.status_bodies.push(body);
+        recorded.status_authorizations.push(
+            headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned),
+        );
         if state == "success" && recorded.block_success_status {
             recorded.block_success_status = false;
             recorded.terminal_status_in_flight = true;
@@ -177,6 +192,84 @@ async fn update_log(State(shared): State<Shared>, Json(body): Json<Value>) -> Js
     Json(json!({"ackIndex": ack}))
 }
 
+fn git_response(status: StatusCode, content_type: &'static str, body: Vec<u8>) -> Response {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from(body))
+        .unwrap()
+}
+
+async fn git_info_refs(State(shared): State<Shared>) -> Response {
+    let remote = {
+        let mut recorded = shared.lock().unwrap();
+        recorded
+            .git_requests
+            .push("GET /terraphim/proof.git/info/refs?service=git-upload-pack".to_string());
+        recorded.git_remote.clone()
+    };
+    let Some(remote) = remote else {
+        return git_response(
+            StatusCode::NOT_FOUND,
+            "text/plain",
+            b"missing remote".to_vec(),
+        );
+    };
+    let output = tokio::process::Command::new("git")
+        .args(["upload-pack", "--stateless-rpc", "--advertise-refs"])
+        .arg(remote)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git upload-pack advertisement failed"
+    );
+    let service = b"# service=git-upload-pack\n";
+    let mut body = format!("{:04x}", service.len() + 4).into_bytes();
+    body.extend_from_slice(service);
+    body.extend_from_slice(b"0000");
+    body.extend_from_slice(&output.stdout);
+    git_response(
+        StatusCode::OK,
+        "application/x-git-upload-pack-advertisement",
+        body,
+    )
+}
+
+async fn git_upload_pack(State(shared): State<Shared>, body: Bytes) -> Response {
+    let remote = {
+        let mut recorded = shared.lock().unwrap();
+        recorded
+            .git_requests
+            .push("POST /terraphim/proof.git/git-upload-pack".to_string());
+        recorded.git_remote.clone()
+    };
+    let Some(remote) = remote else {
+        return git_response(
+            StatusCode::NOT_FOUND,
+            "text/plain",
+            b"missing remote".to_vec(),
+        );
+    };
+    let mut child = tokio::process::Command::new("git")
+        .args(["upload-pack", "--stateless-rpc"])
+        .arg(remote)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&body).await.unwrap();
+    let output = child.wait_with_output().await.unwrap();
+    assert!(output.status.success(), "git upload-pack RPC failed");
+    git_response(
+        StatusCode::OK,
+        "application/x-git-upload-pack-result",
+        output.stdout,
+    )
+}
+
 async fn spawn_server(shared: Shared) -> String {
     let base = "/api/actions/runner.v1.RunnerService";
     let app = Router::new()
@@ -185,6 +278,11 @@ async fn spawn_server(shared: Shared) -> String {
         .route(
             "/api/v1/repos/{owner}/{repo}/statuses/{sha}",
             post(update_status),
+        )
+        .route("/terraphim/proof.git/info/refs", get(git_info_refs))
+        .route(
+            "/terraphim/proof.git/git-upload-pack",
+            post(git_upload_pack),
         )
         .with_state(shared);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -241,40 +339,105 @@ fn run_git(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-async fn seed_checkout(checkout_root: &std::path::Path) -> String {
-    let source = checkout_root.join("source");
-    let target = checkout_root.join("terraphim/proof");
+async fn seed_local_remote(root: &std::path::Path) -> (PathBuf, String, String) {
+    let source = root.join("source");
     tokio::fs::create_dir_all(&source).await.unwrap();
     assert!(run_git(&source, &["init", "-q"]).status.success());
-    tokio::fs::write(source.join("README.md"), "status ordering\n")
+    assert!(
+        run_git(&source, &["symbolic-ref", "HEAD", "refs/heads/main"])
+            .status
+            .success()
+    );
+    tokio::fs::write(source.join("README.md"), "claimed revision\n")
         .await
         .unwrap();
     assert!(run_git(&source, &["add", "."]).status.success());
     assert!(
         run_git(
             &source,
-            &["-c", "commit.gpgsign=false", "commit", "-q", "-m", "seed"]
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "claimed",
+            ]
         )
         .status
         .success()
     );
-    let sha = String::from_utf8(run_git(&source, &["rev-parse", "HEAD"]).stdout)
+    let claimed_sha = String::from_utf8(run_git(&source, &["rev-parse", "HEAD"]).stdout)
         .unwrap()
         .trim()
         .to_owned();
-    tokio::fs::create_dir_all(target.parent().unwrap())
+    tokio::fs::write(source.join("README.md"), "default branch head\n")
+        .await
+        .unwrap();
+    assert!(run_git(&source, &["add", "."]).status.success());
+    assert!(
+        run_git(
+            &source,
+            &[
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "-m",
+                "default-head",
+            ]
+        )
+        .status
+        .success()
+    );
+    let default_sha = String::from_utf8(run_git(&source, &["rev-parse", "HEAD"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    let remote = root.join("remotes/terraphim/proof.git");
+    tokio::fs::create_dir_all(remote.parent().unwrap())
         .await
         .unwrap();
     assert!(
         std::process::Command::new("git")
-            .args(["clone", "-q"])
-            .arg(&source)
-            .arg(&target)
+            .args(["clone", "--bare", "-q"])
+            .arg(source)
+            .arg(&remote)
             .status()
             .unwrap()
             .success()
     );
-    sha
+    (remote, claimed_sha, default_sha)
+}
+
+fn assert_checkout_at_sha(
+    remote: &std::path::Path,
+    checkout_root: &std::path::Path,
+    expected_sha: &str,
+    default_sha: &str,
+) {
+    assert_ne!(
+        expected_sha, default_sha,
+        "claimed SHA must differ from the remote default-branch HEAD"
+    );
+    let bare =
+        String::from_utf8(run_git(remote, &["rev-parse", "--is-bare-repository"]).stdout).unwrap();
+    assert_eq!(bare.trim(), "true", "the fixture remote must be bare");
+    let checkout = checkout_root.join("terraphim/proof");
+    assert!(
+        checkout.join(".git").is_dir(),
+        "checkout must be materialised"
+    );
+    let actual = String::from_utf8(run_git(&checkout, &["rev-parse", "HEAD"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(actual, expected_sha, "checkout must use the claimed SHA");
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("README.md")).unwrap(),
+        "claimed revision\n",
+        "checkout must expose the claimed revision, not default HEAD"
+    );
 }
 
 async fn harness(
@@ -284,12 +447,16 @@ async fn harness(
     Shared,
     TaskWorker<ReqwestRunnerClient, TaxonomyPlanner>,
     tempfile::TempDir,
+    String,
 ) {
     let temp = tempfile::tempdir().unwrap();
     let shared = Arc::new(Mutex::new(Recorded {
         bodies: Vec::new(),
         events: Vec::new(),
         status_bodies: Vec::new(),
+        status_authorizations: Vec::new(),
+        git_remote: None,
+        git_requests: Vec::new(),
         block_success_status: false,
         terminal_status_in_flight: false,
         terminal_status_started: Arc::new(tokio::sync::Notify::new()),
@@ -309,26 +476,29 @@ async fn harness(
     let worker = TaskWorker::new(
         Arc::new(ReqwestRunnerClient::new(url.clone())),
         Arc::new(TaxonomyPlanner::default_policy(true)),
-        url,
+        url.clone(),
         temp.path(),
     )
     .with_heartbeat_interval(Duration::from_millis(10))
     .with_heartbeat_failure_attempts(3);
-    (shared, worker, temp)
+    (shared, worker, temp, url)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_commit_status_post_precedes_terminal_update_through_production_composition() {
-    let (shared, worker, temp) = harness(HeartbeatBehavior::Accept, usize::MAX).await;
-    let sha = seed_checkout(temp.path()).await;
+    let (shared, worker, temp, _) = harness(HeartbeatBehavior::Accept, usize::MAX).await;
+    let (remote, sha, default_sha) = seed_local_remote(temp.path()).await;
+    shared.lock().unwrap().git_remote = Some(remote.clone());
 
     assert!(
         worker
-            .run(&state(), task_at_sha(3397, "echo ordered", &sha))
+            .run(
+                &state(),
+                task_at_sha(3397, "test -f README.md && echo ordered", &sha),
+            )
             .await
             .unwrap()
     );
-
     let recorded = shared.lock().unwrap();
     let status = recorded
         .events
@@ -345,16 +515,43 @@ async fn terminal_commit_status_post_precedes_terminal_update_through_production
         "commit-status POST must precede terminal UpdateTask: {:?}",
         recorded.events
     );
+    assert_eq!(
+        recorded
+            .status_authorizations
+            .last()
+            .and_then(Option::as_deref),
+        Some("token job-status-token"),
+        "terminal status must come from the primary per-job-token writer"
+    );
+    assert!(
+        recorded
+            .git_requests
+            .iter()
+            .any(|request| request == "POST /terraphim/proof.git/git-upload-pack"),
+        "checkout must use the production Git smart-HTTP path: {:?}",
+        recorded.git_requests
+    );
+    assert_checkout_at_sha(&remote, temp.path(), &sha, &default_sha);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stalled_checkout_is_bounded_and_heartbeats_before_terminal_failure() {
-    let (shared, _, temp) = harness(HeartbeatBehavior::Accept, usize::MAX).await;
+    let (shared, _, temp, _) = harness(HeartbeatBehavior::Accept, usize::MAX).await;
     let runner_url = spawn_server(shared.clone()).await;
     let stalled_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let stalled_address = stalled_listener.local_addr().unwrap();
+    let (request_sent, request_received) = tokio::sync::oneshot::channel();
     let stalled_git = tokio::spawn(async move {
-        let (_socket, _) = stalled_listener.accept().await.unwrap();
+        let (mut socket, _) = stalled_listener.accept().await.unwrap();
+        let mut request = vec![0_u8; 4096];
+        let size = socket.read(&mut request).await.unwrap();
+        request.truncate(size);
+        let request_line = String::from_utf8_lossy(&request)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let _ = request_sent.send(request_line);
         std::future::pending::<()>().await;
     });
     let worker = TaskWorker::new(
@@ -370,14 +567,30 @@ async fn stalled_checkout_is_bounded_and_heartbeats_before_terminal_failure() {
 
     let error = tokio::time::timeout(
         Duration::from_secs(1),
-        worker.run(&state(), task_at_sha(3398, "echo never-runs", "deadbeef")),
+        worker.run(
+            &state(),
+            task_at_sha(
+                3398,
+                "echo never-runs",
+                "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+            ),
+        ),
     )
     .await
     .expect("bounded checkout must return")
     .expect_err("stalled checkout must fail closed");
+    let request_line = tokio::time::timeout(Duration::from_secs(1), request_received)
+        .await
+        .expect("stalled checkout request must be observed")
+        .expect("stalled checkout request sender must remain alive");
     stalled_git.abort();
 
     assert!(error.to_string().contains("timed out"), "{error}");
+    assert!(
+        request_line
+            .starts_with("GET /terraphim/proof.git/info/refs?service=git-upload-pack HTTP/1.1"),
+        "checkout must request the claimed repository's Git advertisement: {request_line}"
+    );
     let recorded = shared.lock().unwrap();
     let terminal = recorded
         .events
@@ -395,18 +608,26 @@ async fn stalled_checkout_is_bounded_and_heartbeats_before_terminal_failure() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn post_seal_lease_failure_is_visible_in_terminal_commit_status() {
-    let (shared, worker, temp) =
+    let (shared, worker, temp, _) =
         harness(HeartbeatBehavior::RejectAfterTerminalStatus, usize::MAX).await;
-    let sha = seed_checkout(temp.path()).await;
+    let (remote, sha, default_sha) = seed_local_remote(temp.path()).await;
+    shared.lock().unwrap().git_remote = Some(remote.clone());
     let terminal_status_started = {
         let mut recorded = shared.lock().unwrap();
         recorded.block_success_status = true;
         recorded.terminal_status_started.clone()
     };
     let worker = worker.with_heartbeat_interval(Duration::from_millis(20));
+    let asserted_sha = sha.clone();
+    let asserted_default_sha = default_sha.clone();
+    let asserted_remote = remote.clone();
+    let asserted_checkout = temp.path().to_path_buf();
     let run = tokio::spawn(async move {
         worker
-            .run(&state(), task_at_sha(3399, "echo sealed", &sha))
+            .run(
+                &state(),
+                task_at_sha(3399, "test -f README.md && echo sealed", &sha),
+            )
             .await
     });
 
@@ -419,6 +640,12 @@ async fn post_seal_lease_failure_is_visible_in_terminal_commit_status() {
         .expect("worker task must join")
         .expect_err("post-seal lease loss must fail closed");
     assert!(error.to_string().contains("heartbeat"), "{error}");
+    assert_checkout_at_sha(
+        &asserted_remote,
+        &asserted_checkout,
+        &asserted_sha,
+        &asserted_default_sha,
+    );
 
     let recorded = shared.lock().unwrap();
     assert_eq!(
@@ -433,6 +660,14 @@ async fn post_seal_lease_failure_is_visible_in_terminal_commit_status() {
         .find(|body| body["state"] == "failure")
         .expect("repair path must publish a failure status after sealing");
     assert!(
+        recorded
+            .status_authorizations
+            .iter()
+            .all(|authorization| authorization.as_deref() == Some("token job-status-token")),
+        "all statuses must come from the primary per-job-token writer: {:?}",
+        recorded.status_authorizations
+    );
+    assert!(
         failure_status["description"]
             .as_str()
             .is_some_and(|description| description.contains("heartbeat")),
@@ -442,7 +677,7 @@ async fn post_seal_lease_failure_is_visible_in_terminal_commit_status() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn completed_workflow_keeps_heartbeat_alive_while_log_delivery_is_blocked() {
-    let (shared, worker, _temp) = harness(HeartbeatBehavior::Accept, usize::MAX).await;
+    let (shared, worker, _temp, _) = harness(HeartbeatBehavior::Accept, usize::MAX).await;
     let (log_stream_started, release_log_stream, heartbeat_during_blocked_log) = {
         let mut recorded = shared.lock().unwrap();
         recorded.block_log_stream = true;
@@ -531,7 +766,7 @@ fn assert_heartbeat_lifecycle(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delayed_success_stays_alive_and_serializes_heartbeats_before_success() {
-    let (shared, worker, temp) = harness(HeartbeatBehavior::Accept, 3).await;
+    let (shared, worker, temp, _) = harness(HeartbeatBehavior::Accept, 3).await;
     let gate = temp.path().join("workflow-release");
     let command = format!(
         "bash -c 'until test -f \"{}\"; do :; done; sleep 0.05; echo completed'",
@@ -563,7 +798,7 @@ async fn delayed_success_stays_alive_and_serializes_heartbeats_before_success() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_workflow_cancels_and_joins_heartbeat_before_failure() {
-    let (shared, worker, _temp) = harness(HeartbeatBehavior::Accept, usize::MAX).await;
+    let (shared, worker, _temp, _) = harness(HeartbeatBehavior::Accept, usize::MAX).await;
 
     assert!(
         !worker
@@ -591,7 +826,7 @@ async fn failed_workflow_cancels_and_joins_heartbeat_before_failure() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn persistent_heartbeat_transport_failure_is_bounded_and_fails_closed() {
-    let (shared, worker, temp) = harness(HeartbeatBehavior::Reject, usize::MAX).await;
+    let (shared, worker, temp, _) = harness(HeartbeatBehavior::Reject, usize::MAX).await;
     let worker = worker.with_heartbeat_interval(Duration::from_millis(50));
     let gate = temp.path().join("workflow-release");
     let pid_file = temp.path().join("workflow-pid");
@@ -683,7 +918,7 @@ async fn persistent_heartbeat_transport_failure_is_bounded_and_fails_closed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lease_loss_during_blocked_log_delivery_preserves_rows_and_advances_index() {
-    let (shared, worker, _temp) = harness(HeartbeatBehavior::Reject, usize::MAX).await;
+    let (shared, worker, _temp, _) = harness(HeartbeatBehavior::Reject, usize::MAX).await;
     let (log_stream_started, heartbeat_budget_exhausted, release_log_stream) = {
         let mut recorded = shared.lock().unwrap();
         recorded.block_log_stream = true;
@@ -880,7 +1115,7 @@ async fn pre_terminal_error_cancels_and_joins_in_flight_heartbeat_before_repair_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn transient_heartbeat_transport_failures_do_not_terminate_a_healthy_workflow() {
-    let (shared, worker, temp) = harness(HeartbeatBehavior::RejectFirst(2), 3).await;
+    let (shared, worker, temp, _) = harness(HeartbeatBehavior::RejectFirst(2), 3).await;
     let gate = temp.path().join("workflow-release");
     let command = format!(
         "bash -c 'until test -f \"{}\"; do :; done; echo recovered'",

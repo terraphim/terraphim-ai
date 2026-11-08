@@ -123,6 +123,7 @@ async fn runner_register_declare_fetch_execute_cycle() {
     let config = RunnerConfig {
         active_repos: vec!["proof".into()],
         poll_interval: Duration::from_millis(10),
+        tool_cache_dir: tmp.path().join("tool-cache"),
         ..RunnerConfig::default()
     };
     let poller = Poller::new(
@@ -144,7 +145,8 @@ async fn runner_register_declare_fetch_execute_cycle() {
     assert_eq!(
         g.task_results,
         vec![0, 1],
-        "in-progress(UNSPECIFIED) then success"
+        "in-progress(UNSPECIFIED) then success; logs: {:?}",
+        g.log_rows
     );
     assert!(g.log_no_more, "log stream was closed");
     assert!(

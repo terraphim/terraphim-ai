@@ -64,9 +64,10 @@ pub use session::{
 #[cfg(feature = "github-runner")]
 pub use workflow::WorkflowParser;
 pub use workflow::{
-    CommandExecutor, CommandResult, HostCommandExecutor, MockCommandExecutor, ParsedWorkflow,
-    SimulatedVmExecutor, VmCommandExecutor, WorkflowExecutor, WorkflowExecutorConfig, WorkflowStep,
-    parse_single_workflow_yaml, parse_workflow_payload,
+    ActionRuntime, CommandExecutor, CommandResult, HostCommandExecutor, MockCommandExecutor,
+    ParsedWorkflow, SimulatedVmExecutor, VmCommandExecutor, WorkflowExecutor,
+    WorkflowExecutorConfig, WorkflowStep, parse_single_workflow_yaml, parse_workflow_payload,
+    prepare_runner_tool_cache,
 };
 
 #[cfg(feature = "github-runner")]

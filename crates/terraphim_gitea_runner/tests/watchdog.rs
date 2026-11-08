@@ -90,21 +90,22 @@ async fn poll_timeout_does_not_hang_forever() {
         .build()
         .unwrap();
     let url = spawn_server(shared.clone(), post(fetch_slow)).await;
+    let tmpdir = tempfile::tempdir().unwrap();
     let config = RunnerConfig {
         instance_url: url.clone(),
         poll_interval: Duration::from_millis(10),
         poll_timeout: Duration::from_millis(200),
         http_request_timeout: http_timeout,
+        tool_cache_dir: tmpdir.path().join("tool-cache"),
         ..RunnerConfig::default()
     };
     let client =
         Arc::new(terraphim_gitea_runner::client::ReqwestRunnerClient::with_http(url, http));
-    let _tmpdir = tempfile::tempdir().unwrap();
     let poller = Poller::new(
         client,
         Arc::new(TaxonomyPlanner::default_policy(true)),
         config,
-        _tmpdir.path(),
+        tmpdir.path(),
     );
     let st = runner_state();
 
@@ -140,18 +141,19 @@ async fn new_with_timeout_sets_request_timeout() {
         &url,
         Duration::from_millis(100),
     ));
+    let tmpdir2 = tempfile::tempdir().unwrap();
     let config = RunnerConfig {
         instance_url: url,
         poll_timeout: Duration::from_secs(10),
         http_request_timeout: Duration::from_millis(100),
+        tool_cache_dir: tmpdir2.path().join("tool-cache"),
         ..RunnerConfig::default()
     };
-    let _tmpdir2 = tempfile::tempdir().unwrap();
     let poller = Poller::new(
         client,
         Arc::new(TaxonomyPlanner::default_policy(true)),
         config,
-        _tmpdir2.path(),
+        tmpdir2.path(),
     );
     let st = runner_state();
 
@@ -184,20 +186,21 @@ async fn new_with_timeout_sets_request_timeout() {
 async fn run_forever_polls_repeatedly_on_no_task() {
     let shared: Shared = Arc::new(Mutex::new(Counters::default()));
     let url = spawn_server(shared.clone(), post(fetch_fast)).await;
+    let tmpdir3 = tempfile::tempdir().unwrap();
     let config = RunnerConfig {
         instance_url: url.clone(),
         poll_interval: Duration::from_millis(10),
         http_request_timeout: Duration::from_secs(5),
         poll_timeout: Duration::from_secs(10),
+        tool_cache_dir: tmpdir3.path().join("tool-cache"),
         ..RunnerConfig::default()
     };
     let client = Arc::new(ReqwestRunnerClient::new(url));
-    let _tmpdir3 = tempfile::tempdir().unwrap();
     let poller = Poller::new(
         client,
         Arc::new(TaxonomyPlanner::default_policy(true)),
         config,
-        _tmpdir3.path(),
+        tmpdir3.path(),
     );
     let st = runner_state();
 

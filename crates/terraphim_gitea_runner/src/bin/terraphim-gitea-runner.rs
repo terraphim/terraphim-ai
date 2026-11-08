@@ -30,6 +30,12 @@
 //!   bounds an already-claimed workflow; TaskWorker owns that lifecycle. Must be > 0.
 //! - `RUNNER_TAXONOMY_DIR`  directory containing `command_policy.md` for the
 //!   command allowlist; if unset, the embedded default policy is used
+//! - `RUNNER_TRUSTED_ACTIONS` comma-separated exact `uses:` references permitted
+//!   to execute (remote actions must be pinned to a full commit SHA)
+//! - `RUNNER_ACTION_BASE_URL` remote action Git base (default `https://github.com`)
+//! - `RUNNER_ACTION_CACHE_DIR` immutable pinned-action cache (default `/var/lib/terraphim-runner/actions`)
+//! - `RUNNER_ACTION_NODE` absolute runner-owned Node.js path for trusted actions (default `/usr/bin/node`)
+//! - `RUNNER_ACTION_NODE_MAJOR` promised interpreter major (default `24`)
 //!
 //! ## Service shutdown contract
 //! Host steps run in dedicated process groups. A systemd unit must use
@@ -45,6 +51,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use terraphim_gitea_runner::actions::validate_action_node;
 use terraphim_gitea_runner::client::{GiteaRunnerClient, ReqwestRunnerClient};
 use terraphim_gitea_runner::config::{
     DEFAULT_GIT_OPERATION_TIMEOUT, DEFAULT_HEARTBEAT_FAILURE_ATTEMPTS, DEFAULT_HEARTBEAT_INTERVAL,
@@ -267,12 +274,45 @@ async fn main() -> anyhow::Result<()> {
         heartbeat_failure_attempts: timing.heartbeat_failure_attempts,
         poll_timeout: timing.poll_timeout,
         taxonomy_dir,
+        trusted_actions: csv("RUNNER_TRUSTED_ACTIONS", &[]),
+        action_base_url: env_or("RUNNER_ACTION_BASE_URL", "https://github.com"),
+        action_cache_dir: PathBuf::from(env_or(
+            "RUNNER_ACTION_CACHE_DIR",
+            "/var/lib/terraphim-runner/actions",
+        )),
+        tool_cache_dir: PathBuf::from(env_or(
+            "RUNNER_TOOL_CACHE",
+            "/var/lib/terraphim-runner/tool-cache",
+        )),
+        action_node_program: env_or("RUNNER_ACTION_NODE", "/usr/bin/node"),
+        action_node_major: env_or("RUNNER_ACTION_NODE_MAJOR", "24")
+            .parse()
+            .map_err(|_| anyhow::anyhow!("RUNNER_ACTION_NODE_MAJOR must be an integer"))?,
         vm_mode,
         fcctl_url,
         fcctl_vm_type,
     };
-    let checkout_dir = env_or("RUNNER_CHECKOUT_DIR", ".");
+    let checkout_dir = PathBuf::from(env_or(
+        "RUNNER_CHECKOUT_DIR",
+        "/var/lib/terraphim-runner/checkouts",
+    ));
+    if !checkout_dir.is_absolute() {
+        anyhow::bail!("RUNNER_CHECKOUT_DIR must be an absolute runner-owned path");
+    }
+    std::fs::create_dir_all(&checkout_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&checkout_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     let version = env!("CARGO_PKG_VERSION").to_string();
+
+    terraphim_github_runner::prepare_runner_tool_cache(&config.tool_cache_dir)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+
+    if !config.trusted_actions.is_empty() {
+        validate_action_node(&config.action_node_program, config.action_node_major).await?;
+    }
 
     let client = Arc::new(ReqwestRunnerClient::new_with_timeout(
         config.instance_url.clone(),

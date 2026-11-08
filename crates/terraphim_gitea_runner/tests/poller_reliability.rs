@@ -235,12 +235,13 @@ fn poller(
 
 fn poller_cfg(
     url: String,
-    config: RunnerConfig,
+    mut config: RunnerConfig,
 ) -> (
     Poller<ReqwestRunnerClient, TaxonomyPlanner>,
     tempfile::TempDir,
 ) {
     let tmp = tempfile::tempdir().unwrap();
+    config.tool_cache_dir = tmp.path().join("tool-cache");
     let p = Poller::new(
         Arc::new(ReqwestRunnerClient::new(url)),
         Arc::new(TaxonomyPlanner::default_policy(true)),

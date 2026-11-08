@@ -27,6 +27,7 @@ use tokio::process::Command;
 /// Outcome of a single git invocation: exit status plus captured stderr.
 struct GitOutput {
     success: bool,
+    stdout: String,
     stderr: String,
 }
 
@@ -34,7 +35,7 @@ struct GitOutput {
 /// environment. The token (when present) is injected via `GIT_CONFIG_COUNT`
 /// environment variables so it never appears in process arguments, `.git/config`,
 /// or any remote URL.
-fn git_command(dir: Option<&Path>, token: Option<&str>) -> Command {
+fn git_command(dir: Option<&Path>, token: Option<&str>, auth_url: Option<&str>) -> Command {
     let mut cmd = Command::new("git");
     // Never prompt for credentials interactively; a missing/invalid credential
     // must fail fast rather than hang the runner.
@@ -45,6 +46,7 @@ fn git_command(dir: Option<&Path>, token: Option<&str>) -> Command {
         cmd.arg("-C").arg(dir);
     }
     if let Some(token) = token {
+        let auth_url = auth_url.expect("token-bearing git commands require a scoped URL");
         // Inject auth via git's env-var config protocol instead of a `-c` argument.
         // Environment variables are not visible in /proc/PID/cmdline or `ps`,
         // so the token cannot be read by other local users on the runner host.
@@ -53,7 +55,7 @@ fn git_command(dir: Option<&Path>, token: Option<&str>) -> Command {
         let basic =
             base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"));
         cmd.env("GIT_CONFIG_COUNT", "1");
-        cmd.env("GIT_CONFIG_KEY_0", "http.extraHeader");
+        cmd.env("GIT_CONFIG_KEY_0", format!("http.{auth_url}.extraHeader"));
         cmd.env(
             "GIT_CONFIG_VALUE_0",
             format!("Authorization: Basic {basic}"),
@@ -73,6 +75,7 @@ async fn run_git(mut cmd: Command, what: &str, timeout: Duration) -> Result<GitO
         .map_err(|e| RunnerError::Execution(format!("git {what}: spawn failed: {e}")))?;
     Ok(GitOutput {
         success: output.status.success(),
+        stdout: String::from_utf8_lossy(&output.stdout).trim().to_string(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
     })
 }
@@ -148,6 +151,20 @@ pub async fn ensure_checkout(
     validate_path_component("owner", owner)?;
     validate_path_component("repo", repo)?;
 
+    tokio::fs::create_dir_all(checkout_root)
+        .await
+        .map_err(|e| {
+            RunnerError::Execution(format!(
+                "create checkout root {}: {e}",
+                checkout_root.display()
+            ))
+        })?;
+    let canonical_root = std::fs::canonicalize(checkout_root).map_err(|e| {
+        RunnerError::Execution(format!(
+            "resolve checkout root {}: {e}",
+            checkout_root.display()
+        ))
+    })?;
     let target = checkout_root.join(owner).join(repo);
 
     // Defence-in-depth: even after per-component validation, verify the resolved
@@ -161,10 +178,29 @@ pub async fn ensure_checkout(
         )));
     }
 
-    if let Some(parent) = target.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|e| {
-            RunnerError::Execution(format!("create checkout parent {}: {e}", parent.display()))
-        })?;
+    let owner_dir = checkout_root.join(owner);
+    match tokio::fs::create_dir(&owner_dir).await {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(RunnerError::Execution(format!(
+                "create checkout owner directory {}: {error}",
+                owner_dir.display()
+            )));
+        }
+    }
+    let canonical_owner = std::fs::canonicalize(&owner_dir).map_err(|e| {
+        RunnerError::Execution(format!(
+            "resolve checkout owner directory {}: {e}",
+            owner_dir.display()
+        ))
+    })?;
+    if !canonical_owner.starts_with(&canonical_root) || !canonical_owner.is_dir() {
+        return Err(RunnerError::Execution(format!(
+            "checkout owner directory `{}` resolves outside root `{}` or is not a directory",
+            owner_dir.display(),
+            checkout_root.display()
+        )));
     }
 
     let url = clone_url(instance_url, owner, repo);
@@ -175,8 +211,21 @@ pub async fn ensure_checkout(
         tokio::fs::create_dir_all(&target).await.map_err(|e| {
             RunnerError::Execution(format!("create checkout dir {}: {e}", target.display()))
         })?;
+    }
 
-        let mut init = git_command(None, None);
+    let canonical_target = std::fs::canonicalize(&target).map_err(|e| {
+        RunnerError::Execution(format!("resolve checkout dir {}: {e}", target.display()))
+    })?;
+    if !canonical_target.starts_with(&canonical_root) {
+        return Err(RunnerError::Execution(format!(
+            "checkout target `{}` resolves outside root `{}`",
+            target.display(),
+            checkout_root.display()
+        )));
+    }
+
+    if first_clone {
+        let mut init = git_command(None, None, None);
         init.arg("init").arg("-q").arg(&target);
         let out = run_git(init, "init", operation_timeout).await?;
         if !out.success {
@@ -187,7 +236,7 @@ pub async fn ensure_checkout(
             )));
         }
 
-        let mut remote = git_command(Some(&target), None);
+        let mut remote = git_command(Some(&target), None, None);
         remote.arg("remote").arg("add").arg("origin").arg(&url);
         let out = run_git(remote, "remote add origin", operation_timeout).await?;
         if !out.success {
@@ -198,9 +247,22 @@ pub async fn ensure_checkout(
         }
     }
 
+    // A previous job can change the persisted remote. Restore the runner-owned
+    // URL before any authenticated fetch so credentials are never sent to a
+    // workflow-selected destination.
+    let mut remote = git_command(Some(&target), None, None);
+    remote.arg("remote").arg("set-url").arg("origin").arg(&url);
+    let out = run_git(remote, "remote set-url origin", operation_timeout).await?;
+    if !out.success {
+        return Err(RunnerError::Execution(format!(
+            "git remote set-url origin failed: {}",
+            out.stderr
+        )));
+    }
+
     // Try a shallow, pinned-sha fetch first (cheapest); fall back to a full
     // fetch if the server refuses to serve an arbitrary commit by sha.
-    let mut shallow = git_command(Some(&target), token);
+    let mut shallow = git_command(Some(&target), token, token.map(|_| url.as_str()));
     shallow
         .arg("fetch")
         .arg("--depth")
@@ -215,7 +277,7 @@ pub async fn ensure_checkout(
         log::warn!(
             "shallow pinned-sha fetch failed for {owner}/{repo}; falling back to full fetch"
         );
-        let mut full = git_command(Some(&target), token);
+        let mut full = git_command(Some(&target), token, token.map(|_| url.as_str()));
         full.arg("fetch").arg("origin");
         let full_out = run_git(full, "fetch origin", operation_timeout).await?;
         if !full_out.success {
@@ -226,8 +288,19 @@ pub async fn ensure_checkout(
         }
     }
 
-    // Detach onto the requested commit regardless of which fetch path ran.
-    let mut checkout = git_command(Some(&target), None);
+    // Restore the pinned tree on every reuse, including tracked and untracked
+    // files that a prior action or runner-user process may have changed.
+    let mut reset = git_command(Some(&target), None, None);
+    reset.arg("reset").arg("--hard").arg(sha);
+    let reset_out = run_git(reset, "reset --hard <sha>", operation_timeout).await?;
+    if !reset_out.success {
+        return Err(RunnerError::Execution(format!(
+            "git reset {sha} failed for {owner}/{repo}: {}",
+            reset_out.stderr
+        )));
+    }
+
+    let mut checkout = git_command(Some(&target), None, None);
     checkout
         .arg("checkout")
         .arg("--force")
@@ -246,7 +319,111 @@ pub async fn ensure_checkout(
         )));
     }
 
+    let mut clean = git_command(Some(&target), None, None);
+    clean.arg("clean").arg("-ffdx");
+    let clean_out = run_git(clean, "clean -ffdx", operation_timeout).await?;
+    if !clean_out.success {
+        return Err(RunnerError::Execution(format!(
+            "git clean failed for {owner}/{repo}: {}",
+            clean_out.stderr
+        )));
+    }
+
+    let actual = git_head(&target, operation_timeout).await?;
+    if !actual.eq_ignore_ascii_case(sha) {
+        return Err(RunnerError::Execution(format!(
+            "checkout HEAD mismatch for {owner}/{repo}: expected {sha}, got {actual}"
+        )));
+    }
+
     Ok(target)
+}
+
+async fn git_head(target: &Path, operation_timeout: Duration) -> Result<String> {
+    let mut head = git_command(Some(target), None, None);
+    head.arg("rev-parse").arg("HEAD");
+    let output = run_git(head, "rev-parse HEAD", operation_timeout).await?;
+    if !output.success {
+        return Err(RunnerError::Execution(format!(
+            "git rev-parse HEAD failed: {}",
+            output.stderr
+        )));
+    }
+    Ok(output.stdout)
+}
+
+/// Fetch complete branch and tag history for a runner-owned checkout.
+///
+/// This is the narrow native implementation of `actions/checkout`'s
+/// `fetch-depth: 0` input. Authentication remains in Git's environment rather
+/// than process arguments or repository configuration.
+pub async fn fetch_full_history(
+    checkout: &Path,
+    token: Option<&str>,
+    operation_timeout: Duration,
+) -> Result<()> {
+    let canonical = std::fs::canonicalize(checkout).map_err(|error| {
+        RunnerError::Checkout(format!(
+            "resolve checkout {} for full-history fetch: {error}",
+            checkout.display()
+        ))
+    })?;
+    if !canonical.join(".git").is_dir() {
+        return Err(RunnerError::Checkout(format!(
+            "cannot fetch full history: {} is not a Git checkout",
+            canonical.display()
+        )));
+    }
+
+    let origin = origin_url(&canonical, operation_timeout).await?;
+    let scoped_token = origin.as_ref().and(token);
+    let mut fetch = git_command(
+        Some(&canonical),
+        scoped_token,
+        scoped_token.and(origin.as_deref()),
+    );
+    fetch
+        .arg("fetch")
+        .arg("--force")
+        .arg("--prune")
+        .arg("--tags");
+    if canonical.join(".git/shallow").is_file() {
+        fetch.arg("--unshallow");
+    }
+    fetch
+        .arg("origin")
+        .arg("+refs/heads/*:refs/remotes/origin/*");
+    let output = run_git(fetch, "fetch full history", operation_timeout).await?;
+    if !output.success {
+        return Err(RunnerError::Checkout(format!(
+            "git fetch full history failed: {}",
+            output.stderr
+        )));
+    }
+    Ok(())
+}
+
+/// Read and validate the runner-owned HTTP(S) origin without exposing any
+/// credential in arguments or persisted configuration.
+pub async fn origin_url(checkout: &Path, operation_timeout: Duration) -> Result<Option<String>> {
+    if !checkout.join(".git").is_dir() {
+        return Ok(None);
+    }
+    let mut command = git_command(Some(checkout), None, None);
+    command.args(["remote", "get-url", "origin"]);
+    let output = run_git(command, "remote get-url origin", operation_timeout).await?;
+    if !output.success {
+        return Err(RunnerError::Checkout(format!(
+            "read checkout origin: {}",
+            output.stderr
+        )));
+    }
+    if output.stdout.contains(['\r', '\n'])
+        || !(output.stdout.starts_with("https://") || output.stdout.starts_with("http://"))
+    {
+        return Ok(None);
+    }
+    Ok(Some(output.stdout))
 }
 
 #[cfg(test)]
@@ -256,7 +433,7 @@ mod tests {
     /// Initialise a source repo with one commit and return (repo_dir, sha).
     async fn init_source_repo(dir: &Path, file: &str, contents: &str) -> String {
         let run = |args: &[&str]| {
-            let mut c = git_command(Some(dir), None);
+            let mut c = git_command(Some(dir), None, None);
             // Identity + non-signing config so commits work in a clean CI env.
             c.env("GIT_AUTHOR_NAME", "Test")
                 .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
@@ -380,13 +557,143 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn cached_checkout_reuse_restores_tracked_files_and_removes_untracked_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let placed = tmp.path().join("remote_root").join("acme").join("widget");
+        let sha = init_source_repo(&placed, "data.txt", "pinned\n").await;
+        let checkout_root = tmp.path().join("checkouts");
+        let target = ensure_checkout(
+            tmp.path().join("remote_root").to_str().unwrap(),
+            "acme",
+            "widget",
+            &sha,
+            None,
+            &checkout_root,
+            crate::config::DEFAULT_GIT_OPERATION_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(target.join("data.txt"), "tampered\n")
+            .await
+            .unwrap();
+        tokio::fs::write(target.join("untracked.js"), "malicious\n")
+            .await
+            .unwrap();
+
+        ensure_checkout(
+            tmp.path().join("remote_root").to_str().unwrap(),
+            "acme",
+            "widget",
+            &sha,
+            None,
+            &checkout_root,
+            crate::config::DEFAULT_GIT_OPERATION_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tokio::fs::read_to_string(target.join("data.txt"))
+                .await
+                .unwrap(),
+            "pinned\n"
+        );
+        assert!(!target.join("untracked.js").exists());
+        assert_eq!(
+            git_head(&target, crate::config::DEFAULT_GIT_OPERATION_TIMEOUT)
+                .await
+                .unwrap(),
+            sha
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_checkout_reuse_restores_runner_owned_origin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let placed = tmp.path().join("remote_root").join("acme").join("widget");
+        let sha = init_source_repo(&placed, "data.txt", "pinned\n").await;
+        let root = tmp.path().join("checkouts");
+        let target = ensure_checkout(
+            tmp.path().join("remote_root").to_str().unwrap(),
+            "acme",
+            "widget",
+            &sha,
+            None,
+            &root,
+            crate::config::DEFAULT_GIT_OPERATION_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        let mut poison = git_command(Some(&target), None, None);
+        poison.args([
+            "remote",
+            "set-url",
+            "origin",
+            "https://attacker.invalid/stolen.git",
+        ]);
+        assert!(
+            run_git(poison, "poison fixture", Duration::from_secs(10))
+                .await
+                .unwrap()
+                .success
+        );
+        ensure_checkout(
+            tmp.path().join("remote_root").to_str().unwrap(),
+            "acme",
+            "widget",
+            &sha,
+            None,
+            &root,
+            crate::config::DEFAULT_GIT_OPERATION_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        let mut show = git_command(Some(&target), None, None);
+        show.args(["remote", "get-url", "origin"]);
+        let origin = run_git(show, "remote get-url origin", Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(origin.stdout, placed.display().to_string());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn owner_symlink_cannot_escape_checkout_root() {
+        use std::os::unix::fs::symlink;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let checkout_root = temporary.path().join("checkouts");
+        let outside = temporary.path().join("outside");
+        std::fs::create_dir_all(&checkout_root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, checkout_root.join("owner")).unwrap();
+
+        let error = ensure_checkout(
+            temporary.path().to_str().unwrap(),
+            "owner",
+            "action",
+            "0123456789012345678901234567890123456789",
+            None,
+            &checkout_root,
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("resolves outside root"));
+        assert!(!outside.join("action").exists());
+    }
+
     /// Verify that the token and its base64 encoding are absent from every
     /// process argument. Environment variable injection must be used instead
     /// of `-c http.extraHeader=...` to prevent `/proc/PID/cmdline` exposure.
     #[test]
     fn token_never_in_cmd_args() {
         let token = "super-secret-token-DO-NOT-EXPOSE";
-        let cmd = git_command(None, Some(token));
+        let cmd = git_command(
+            None,
+            Some(token),
+            Some("https://gitea.invalid/acme/widget.git"),
+        );
         let basic =
             base64::engine::general_purpose::STANDARD.encode(format!("x-access-token:{token}"));
         for arg in cmd.as_std().get_args() {
@@ -400,6 +707,15 @@ mod tests {
                 "base64 token must not appear in process args: {s}"
             );
         }
+        let environment: std::collections::HashMap<_, _> = cmd
+            .as_std()
+            .get_envs()
+            .filter_map(|(name, value)| value.map(|value| (name.to_owned(), value.to_owned())))
+            .collect();
+        assert_eq!(
+            environment[std::ffi::OsStr::new("GIT_CONFIG_KEY_0")],
+            "http.https://gitea.invalid/acme/widget.git.extraHeader"
+        );
     }
 
     #[tokio::test]

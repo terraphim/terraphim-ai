@@ -20,6 +20,18 @@
 # Direct-path support is deliberately rejected: normalising repo-relative paths
 # would need shell parsing plus path/symlink semantics while adding no real
 # protection over the already allowed `bash`.
+#
+# Node is intentionally absent from the direct-command allowlist. JavaScript
+# action runtimes are authorized by the separate exact-reference trusted-action
+# policy after pinned metadata and entrypoints are validated. Classification
+# uses the original `run:` text before shell wrapping, so a direct `run: node
+# ...` is permitted only after trusted pinned setup-node provenance. This is
+# only a direct-command/provenance control: an allowlisted shell or build tool
+# can invoke subprocesses, including Node, and this allowlist is not a sandbox.
+#
+# Native shell support intentionally stops at `sh` and `bash`. `pwsh`, Python
+# shells, and custom `{0}` templates fail closed with an actionable compile
+# error; they are not silently reinterpreted under another shell.
 
 ## Allowed Commands
 allow:: cargo, make, bun, bunx, npm, yarn, pnpm, rch, sccache
