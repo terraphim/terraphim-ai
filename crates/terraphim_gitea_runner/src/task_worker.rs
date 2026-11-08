@@ -1,5 +1,9 @@
 //! End-to-end task execution: compile -> policy -> host execution -> logs -> result.
 
+use crate::actions::{
+    ActionResolverConfig, has_trusted_setup_node, is_node_command, prepare_workflow_steps,
+    resolve_workflow_actions,
+};
 use crate::checkout;
 use crate::client::GiteaRunnerClient;
 use crate::logs::LogStreamer;
@@ -9,7 +13,8 @@ use crate::status::{SingleStatusWriter, StatusState};
 use crate::task_journal::TaskJournal;
 use crate::types::{Task, TaskState, UpdateTaskRequest, result};
 use crate::{Result, RunnerError, workflow_payload};
-use std::collections::BTreeMap;
+use base64::Engine;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -29,6 +34,10 @@ pub struct TaskWorker<C: GiteaRunnerClient, P: PolicyPlanner> {
     /// Checkout root: per-repo working trees live at `<root>/<owner>/<repo>`.
     /// Also the fallback working dir for tasks that carry no repository/sha.
     checkout_dir: PathBuf,
+    /// Explicit trust and materialisation policy for `uses:` steps.
+    action_resolver: ActionResolverConfig,
+    /// Persistent runner-owned tool cache used by setup actions.
+    tool_cache_dir: PathBuf,
     /// Optional legacy commit-status mirror (writer, context) for migration.
     legacy: Option<(Arc<SingleStatusWriter>, String)>,
     /// Dedicated API token for native commit-status posts (RUNNER_STATUS_TOKEN /
@@ -62,11 +71,14 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
         instance_url: impl Into<String>,
         checkout_dir: impl Into<PathBuf>,
     ) -> Self {
+        let checkout_dir = checkout_dir.into();
         Self {
             client,
             planner,
             instance_url: instance_url.into(),
-            checkout_dir: checkout_dir.into(),
+            tool_cache_dir: checkout_dir.join(".terraphim-tool-cache"),
+            checkout_dir,
+            action_resolver: ActionResolverConfig::default(),
             legacy: None,
             status_fallback: None,
             vm_mode: crate::config::VmMode::Host,
@@ -77,6 +89,19 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
             checkout_timeout: crate::config::DEFAULT_GIT_OPERATION_TIMEOUT,
             status_request_timeout: crate::config::DEFAULT_HTTP_REQUEST_TIMEOUT,
         }
+    }
+
+    /// Configure trusted action resolution. Remote actions remain disabled
+    /// unless their exact pinned reference is listed here.
+    pub fn with_action_resolver(mut self, action_resolver: ActionResolverConfig) -> Self {
+        self.action_resolver = action_resolver;
+        self
+    }
+
+    /// Configure the persistent runner-owned tool cache exported to workflows.
+    pub fn with_tool_cache_dir(mut self, tool_cache_dir: impl Into<PathBuf>) -> Self {
+        self.tool_cache_dir = tool_cache_dir.into();
+        self
     }
 
     /// Override the claimed-task heartbeat interval.
@@ -145,17 +170,28 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
         state: StatusState,
         desc: &str,
     ) {
-        let (Some(full), Some(sha)) = (
+        let (full, sha) = match (
             workflow_payload::repository(task),
             workflow_payload::head_sha(task),
-        ) else {
-            return;
+        ) {
+            (Ok(Some(full)), Ok(Some(sha))) => (full, sha),
+            (Err(error), _) | (_, Err(error)) => {
+                log::warn!("native commit status context is malformed: {error}");
+                return;
+            }
+            _ => return,
         };
         let mut parts = full.splitn(2, '/');
         let (Some(owner), Some(repo)) = (parts.next(), parts.next()) else {
             return;
         };
-        let context = workflow_payload::commit_status_context(task, workflow);
+        let context = match workflow_payload::commit_status_context(task, workflow) {
+            Ok(context) => context,
+            Err(error) => {
+                log::warn!("native commit status identity is malformed: {error}");
+                return;
+            }
+        };
 
         // Prefer the dedicated status token when configured: per-job github.token
         // can authenticate checkout but still return HTTP 401 on /statuses for private repos.
@@ -171,7 +207,14 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
             }
         }
 
-        let Some(token) = workflow_payload::job_token(task) else {
+        let token = match workflow_payload::job_token(task) {
+            Ok(token) => token,
+            Err(error) => {
+                log::warn!("native commit status token context is malformed: {error}");
+                return;
+            }
+        };
+        let Some(token) = token else {
             if self.status_fallback.is_none() {
                 log::warn!(
                     "native commit status skipped: no per-job token on task {}",
@@ -195,11 +238,16 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
         let Some((writer, context)) = &self.legacy else {
             return;
         };
-        let (Some(full), Some(sha)) = (
+        let (full, sha) = match (
             workflow_payload::repository(task),
             workflow_payload::head_sha(task),
-        ) else {
-            return;
+        ) {
+            (Ok(Some(full)), Ok(Some(sha))) => (full, sha),
+            (Err(error), _) | (_, Err(error)) => {
+                log::warn!("legacy commit status context is malformed: {error}");
+                return;
+            }
+            _ => return,
         };
         let mut parts = full.splitn(2, '/');
         if let (Some(owner), Some(repo)) = (parts.next(), parts.next())
@@ -218,26 +266,32 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
     /// whose checkout fails returns an error rather than the bare `checkout_dir`.
     /// The previous fallback let a build run — and report SUCCESS — against a
     /// working tree that was not the commit under test, which is the worst
-    /// possible outcome for a merge gate. Only tasks that carry *no*
-    /// repository/sha at all (existing proof/one-step tasks, which have nothing
-    /// to fetch) legitimately run in the bare `checkout_dir`.
-    async fn resolve_work_dir(&self, state: &RunnerState, task: &Task) -> Result<PathBuf> {
-        let (Some(full), Some(sha)) = (
-            workflow_payload::repository(task),
-            workflow_payload::head_sha(task),
-        ) else {
-            // Keys only -- the context Struct carries a token, so never log values.
-            let keys: Vec<&str> = task
-                .context
-                .as_object()
-                .map(|o| o.keys().map(String::as_str).collect())
-                .unwrap_or_default();
-            log::info!(
-                "task {} carries no repository/sha; running in checkout_dir without checkout (context keys: {:?})",
-                task.id,
-                keys
-            );
-            return Ok(self.checkout_dir.clone());
+    /// possible outcome for a merge gate. Tasks with an absent checkout
+    /// coordinate (existing proof/one-step tasks, which have nothing to fetch)
+    /// run only in the dedicated `checkout_dir`, never the daemon CWD.
+    async fn resolve_work_dir(&self, _state: &RunnerState, task: &Task) -> Result<PathBuf> {
+        let repository = workflow_payload::repository(task)
+            .map_err(|error| RunnerError::Checkout(error.to_string()))?;
+        let sha = workflow_payload::head_sha(task)
+            .map_err(|error| RunnerError::Checkout(error.to_string()))?;
+        let (full, sha) = match (repository, sha) {
+            (Some(full), Some(sha)) => (full, sha),
+            (repository, sha) => {
+                // Keys only -- the context Struct carries a token, so never log values.
+                let keys: Vec<&str> = task
+                    .context
+                    .as_object()
+                    .map(|o| o.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                log::info!(
+                    "task {} has no complete repository/sha checkout coordinate; running in dedicated checkout_dir without checkout (repository={}, sha={}, context keys: {:?})",
+                    task.id,
+                    repository.is_some(),
+                    sha.is_some(),
+                    keys
+                );
+                return Ok(self.checkout_dir.clone());
+            }
         };
 
         let mut parts = full.splitn(2, '/');
@@ -250,11 +304,13 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
             )));
         };
 
-        // Authenticate the checkout with the per-job repository token Gitea puts
-        // in the task (github.token / secrets.GITHUB_TOKEN). The runner's own
-        // registration token (`state.token`) cannot fetch repository content, so
-        // it is only a last-resort fallback (e.g. public repos / odd payloads).
-        let job_token = workflow_payload::job_token(task).unwrap_or_else(|| state.token.clone());
+        // Authenticate only with the per-job repository token Gitea puts in
+        // the task. The runner registration token is never exposed to Git.
+        let job_token = workflow_payload::job_token(task)?.ok_or_else(|| {
+            RunnerError::Checkout(
+                "runner-owned checkout requires the per-job repository token".to_string(),
+            )
+        })?;
         match checkout::ensure_checkout(
             &self.instance_url,
             owner,
@@ -314,8 +370,8 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
             task.id,
             crate::task_journal::JournalMeta {
                 runner_uuid: state.uuid.clone(),
-                repository: workflow_payload::repository(&task),
-                sha: workflow_payload::head_sha(&task),
+                repository: workflow_payload::repository(&task).ok().flatten(),
+                sha: workflow_payload::head_sha(&task).ok().flatten(),
                 ..Default::default()
             },
         ) {
@@ -388,13 +444,11 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
             }
         }
 
-        // Only tasks whose payload compiles have a derivable status context.
-        if let Ok(workflow) = workflow_payload::compile_task(task) {
-            self.mirror(task, StatusState::Failure, &status_detail)
-                .await;
-            self.post_native_commit_status(task, &workflow, StatusState::Failure, &status_detail)
-                .await;
-        }
+        self.mirror(task, StatusState::Failure, &status_detail)
+            .await;
+        let workflow = workflow_payload::compile_task(task).unwrap_or_default();
+        self.post_native_commit_status(task, &workflow, StatusState::Failure, &status_detail)
+            .await;
 
         self.send_terminal_update(state, task.id, result::FAILURE)
             .await
@@ -468,8 +522,14 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
             self.heartbeat_interval,
             self.heartbeat_failure_attempts,
         );
-        // Compile the workflow payload, then apply policy (allowlist + cargo->rch).
-        let workflow = match workflow_payload::compile_task(&task) {
+        // Decode first, then materialise the repository and resolve every
+        // `uses:` step before command policy sees the workflow. This preserves
+        // action provenance instead of pretending trusted Node entrypoints are
+        // ordinary repo-authored `node` commands.
+        let workflow = match workflow_payload::compile_task(&task).and_then(|workflow| {
+            workflow_payload::validate_pr230_context(&task, &workflow)?;
+            prepare_workflow_steps(workflow, &task)
+        }) {
             Ok(workflow) => workflow,
             Err(error) => {
                 heartbeat.cancel_and_join().await?;
@@ -477,7 +537,37 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
             }
         };
         let status_workflow = workflow.clone();
-        let plan = race_heartbeat_result(&mut heartbeat, self.planner.compile(workflow)).await?;
+        let has_actions = workflow.steps.iter().any(|step| step.uses.is_some());
+        if self.vm_mode == crate::config::VmMode::Firecracker && has_actions {
+            heartbeat.cancel_and_join().await?;
+            return Err(RunnerError::Compile(
+                "action steps are not yet supported in Firecracker mode; refusing host-side action execution"
+                    .to_string(),
+            ));
+        }
+
+        // Preserve the existing run-step security ordering: ordinary commands
+        // are rejected before checkout. Mixed workflows preflight their run
+        // rows now, then receive a final provenance-aware compile after action
+        // resolution.
+        let precompiled_plan = if has_actions {
+            let mut run_steps = workflow.clone();
+            run_steps.steps.retain(|step| step.uses.is_none());
+            if has_trusted_setup_node(&workflow, &self.action_resolver) {
+                run_steps.steps.retain(|step| {
+                    !is_node_command(step.policy_command.as_deref().unwrap_or(&step.command))
+                });
+            }
+            if !run_steps.steps.is_empty() {
+                race_heartbeat_result(&mut heartbeat, self.planner.compile(run_steps)).await?;
+            }
+            None
+        } else {
+            Some(
+                race_heartbeat_result(&mut heartbeat, self.planner.compile(workflow.clone()))
+                    .await?,
+            )
+        };
 
         // Check out the target repo at the task's sha so the build runs against
         // real repo content. Tasks that carry no repository/sha (e.g. existing
@@ -485,11 +575,30 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
         // `checkout_dir`; a checkout that is attempted and fails is fatal.
         let work_dir =
             race_heartbeat_result(&mut heartbeat, self.resolve_work_dir(state, &task)).await?;
+        let mut plan = if let Some(plan) = precompiled_plan {
+            plan
+        } else {
+            let workflow = race_heartbeat_result(
+                &mut heartbeat,
+                resolve_workflow_actions(workflow, &task, &work_dir, &self.action_resolver),
+            )
+            .await?;
+            race_heartbeat_result(&mut heartbeat, self.planner.compile(workflow)).await?
+        };
 
         // Build the execution stack. In Host mode (default, fail-open), commands
         // run directly on the host. In Firecracker mode, commands run inside
         // ephemeral Firecracker microVMs via fcctl-web.
         let http_client = Arc::new(reqwest::Client::new());
+        let mut step_environment = workflow_payload::step_environment(&task)?;
+        if let Some(token) = workflow_payload::job_token(&task)?
+            && let Some(origin) = checkout::origin_url(&work_dir, self.checkout_timeout).await?
+        {
+            step_environment.extend(workflow_payload::workflow_git_auth_environment(
+                &origin, &token,
+            )?);
+        }
+        plan.workflow.environment.extend(step_environment.clone());
         let (provider, executor): (
             Arc<dyn terraphim_github_runner::VmProvider>,
             Arc<dyn terraphim_github_runner::CommandExecutor>,
@@ -510,7 +619,14 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
                 Arc::new(HostVmProvider),
                 Arc::new(
                     HostCommandExecutor::new(work_dir)
-                        .with_environment(workflow_payload::step_environment(&task)),
+                        .with_tool_cache_dir(&self.tool_cache_dir)
+                        .map_err(|error| RunnerError::Execution(error.to_string()))?
+                        .with_environment(step_environment)
+                        .with_event_payload(
+                            &workflow_payload::event_payload(&task)?
+                                .unwrap_or_else(|| serde_json::json!({})),
+                        )
+                        .map_err(|error| RunnerError::Execution(error.to_string()))?,
                 ),
             ),
         };
@@ -562,22 +678,28 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
             // the workflow.  The host checkout is skipped (sources live in the VM).
             if self.vm_mode == crate::config::VmMode::Firecracker {
                 if let (Some(full), Some(sha)) = (
-                    workflow_payload::repository(&task),
-                    workflow_payload::head_sha(&task),
+                    workflow_payload::repository(&task)?,
+                    workflow_payload::head_sha(&task)?,
                 ) {
-                    let job_token =
-                        workflow_payload::job_token(&task).unwrap_or_else(|| state.token.clone());
                     let base = self.instance_url.trim_end_matches('/');
-                    let host = base
-                        .strip_prefix("https://")
-                        .or_else(|| base.strip_prefix("http://"))
-                        .unwrap_or(base);
-                    let clone_url = format!("https://{}@{}/{full}.git", job_token, host);
+                    let clone_url = format!("{base}/{full}.git");
+                    let job_token = workflow_payload::job_token(&task)?.ok_or_else(|| {
+                        RunnerError::Checkout(
+                            "Firecracker checkout requires the per-job repository token"
+                                .to_string(),
+                        )
+                    })?;
+                    let git_environment: HashMap<String, String> =
+                        workflow_payload::workflow_git_auth_environment(&clone_url, &job_token)?
+                            .into_iter()
+                            .collect();
                     let clone_cmd = format!(
                         "rm -rf /workspace && git init /workspace && cd /workspace && \
-                         git remote add origin {clone_url} && \
-                         git fetch --depth 1 origin {sha} && \
-                         git checkout FETCH_HEAD"
+                         git remote add origin {} && \
+                         git fetch --depth 1 origin {} && \
+                         git checkout FETCH_HEAD",
+                        shell_quote(&clone_url),
+                        shell_quote(&sha)
                     );
                     log::info!(
                         "Firecracker: cloning {full}@{sha:.8} into VM {} at /workspace",
@@ -585,7 +707,13 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
                     );
                     match race_heartbeat(
                         &mut heartbeat,
-                        executor.execute(&session, &clone_cmd, Duration::from_secs(120), "/root"),
+                        executor.execute_with_environment(
+                            &session,
+                            &clone_cmd,
+                            Duration::from_secs(120),
+                            "/root",
+                            &git_environment,
+                        ),
                     )
                     .await?
                     {
@@ -760,6 +888,10 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
         let _ = session_manager.release_session(&session.id).await;
         run_result
     }
+}
+
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 /// Description attached to every terminal failure status/mirror post.
@@ -1069,14 +1201,24 @@ fn terminal_task_state(task_id: i64, result_code: i32) -> UpdateTaskRequest {
 fn redact(text: &str, state: &RunnerState, task: &Task) -> String {
     let mut out = text.to_string();
     let mut secrets: Vec<String> = vec![state.token.clone()];
-    if let Some(job_token) = workflow_payload::job_token(task) {
+    if let Some(job_token) = workflow_payload::job_token(task).ok().flatten() {
         secrets.push(job_token);
     }
     secrets.extend(task.secrets.values().cloned());
+    let mut redactions = Vec::new();
     for secret in secrets {
         if secret.len() >= 8 {
-            out = out.replace(&secret, "***");
+            let basic = base64::engine::general_purpose::STANDARD
+                .encode(format!("x-access-token:{secret}"));
+            redactions.push(format!("Authorization: Basic {basic}"));
+            redactions.push(basic);
+            redactions.push(secret);
         }
+    }
+    redactions.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    redactions.dedup();
+    for secret in redactions {
+        out = out.replace(&secret, "***");
     }
     out
 }
@@ -1198,6 +1340,83 @@ mod tests {
             labels: vec![],
             ephemeral: false,
         }
+    }
+
+    #[tokio::test]
+    async fn malformed_claimed_repository_never_falls_back_to_runner_cwd() {
+        let checkout = tempfile::tempdir().unwrap();
+        let worker = TaskWorker::new(
+            Arc::new(FailingHeartbeatClient),
+            Arc::new(crate::taxonomy_policy::TaxonomyPlanner::default_policy(
+                true,
+            )),
+            "https://gitea.invalid",
+            checkout.path(),
+        );
+        let task = Task {
+            id: 3427,
+            context: serde_json::json!({
+                "github": {
+                    "repository": {"owner": "terraphim", "name": "gitea"},
+                    "sha": "0123456789abcdef0123456789abcdef01234567"
+                }
+            }),
+            ..Task::default()
+        };
+        let error = worker
+            .resolve_work_dir(&test_state(), &task)
+            .await
+            .expect_err("a malformed claimed repository must fail closed");
+        assert!(error.to_string().contains("repository"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn absent_repository_coordinates_use_the_dedicated_checkout_root() {
+        let checkout = tempfile::tempdir().unwrap();
+        let worker = TaskWorker::new(
+            Arc::new(FailingHeartbeatClient),
+            Arc::new(crate::taxonomy_policy::TaxonomyPlanner::default_policy(
+                true,
+            )),
+            "https://gitea.invalid",
+            checkout.path(),
+        );
+        for context in [
+            serde_json::json!({"repository": "terraphim/gitea"}),
+            serde_json::json!({"sha": "0123456789abcdef0123456789abcdef01234567"}),
+        ] {
+            let task = Task {
+                id: 3427,
+                context,
+                ..Task::default()
+            };
+            let work_dir = worker
+                .resolve_work_dir(&test_state(), &task)
+                .await
+                .expect("an absent coordinate is not malformed");
+            assert_eq!(work_dir, checkout.path());
+        }
+    }
+
+    #[test]
+    fn redaction_covers_raw_and_derived_basic_credentials() {
+        let state = test_state();
+        let task = Task {
+            context: serde_json::json!({"token": "job-token-credential"}),
+            ..Task::default()
+        };
+        let environment = workflow_payload::workflow_git_auth_environment(
+            "https://gitea.invalid/terraphim/gitea.git",
+            "job-token-credential",
+        )
+        .unwrap();
+        let header = environment["GIT_CONFIG_VALUE_0"].clone();
+        let encoded = header.trim_start_matches("Authorization: Basic ");
+        let text = format!("raw=job-token-credential header={header} encoded={encoded}");
+        let redacted = redact(&text, &state, &task);
+        assert!(!redacted.contains("job-token-credential"));
+        assert!(!redacted.contains(encoded));
+        assert!(!redacted.contains(&header));
     }
 
     #[tokio::test]

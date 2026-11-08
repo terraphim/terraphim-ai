@@ -26,6 +26,7 @@
 //! - [`task_worker`] -- end-to-end task execution.
 //! - [`poller`] -- the fetch/dispatch loop.
 
+pub mod actions;
 pub mod build_md;
 pub mod checkout;
 pub mod client;

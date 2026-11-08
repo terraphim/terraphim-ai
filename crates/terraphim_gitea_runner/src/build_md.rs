@@ -45,6 +45,15 @@ pub fn parse_build_md(contents: &str) -> Result<ParsedWorkflow> {
                 // A BUILD.md plan has no Gitea YAML counterpart, so its steps are
                 // numbered positionally from zero (Refs #101).
                 source_index: steps.len(),
+                uses: None,
+                inputs: Default::default(),
+                condition: None,
+                job_condition: None,
+                shell: None,
+                action_runtime: None,
+                policy_command: Some(trimmed.to_string()),
+                post_command: None,
+                id: None,
             });
         }
     }

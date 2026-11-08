@@ -61,8 +61,8 @@ pub struct ParsedWorkflow {
     pub cleanup_commands: Vec<String>,
     /// Paths to cache
     pub cache_paths: Vec<String>,
-    /// Number of step entries in the original YAML, including the ones this
-    /// parser dropped (`uses:` steps and blank `run:` steps).
+    /// Number of step entries in the original YAML, including malformed or
+    /// blank entries that do not become executable steps.
     ///
     /// Together with [`WorkflowStep::source_index`] this lets a caller account
     /// for every row the server can show: after a stop-on-failure the result is
@@ -72,6 +72,9 @@ pub struct ParsedWorkflow {
     /// must not attempt tail accounting.
     #[serde(default)]
     pub total_source_steps: usize,
+    /// Runner-owned marker preventing preparation from being applied twice.
+    #[serde(skip)]
+    pub prepared: bool,
 }
 
 impl ParsedWorkflow {
@@ -80,8 +83,8 @@ impl ParsedWorkflow {
         self.steps.iter().map(|s| s.source_index).collect()
     }
 
-    /// Total step entries in the original YAML, including the ones this parser
-    /// dropped (`uses:` and blank `run:` steps). Mirrors the
+    /// Total step entries in the original YAML, including blank entries this
+    /// parser dropped. Mirrors the
     /// [`Self::total_source_steps`] field; named for call-site readability.
     pub fn total_source_steps(&self) -> usize {
         self.total_source_steps
@@ -102,6 +105,7 @@ impl Default for ParsedWorkflow {
             // track the YAML ordinal. Callers must not attempt tail accounting
             // when this is zero.
             total_source_steps: 0,
+            prepared: false,
         }
     }
 }
@@ -109,10 +113,22 @@ impl Default for ParsedWorkflow {
 /// A single step in the workflow
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkflowStep {
+    /// Optional Actions step identifier used by later `steps.<id>.outputs.*`
+    /// references.
+    #[serde(default)]
+    pub id: Option<String>,
     /// Step name/description
     pub name: String,
     /// Shell command to execute
     pub command: String,
+    /// GitHub/Gitea action reference from `uses:`. This remains present after
+    /// resolution so policy can distinguish trusted action runtimes from
+    /// ordinary repo-authored commands.
+    #[serde(default)]
+    pub uses: Option<String>,
+    /// Inputs declared under `with:` for an action step.
+    #[serde(default)]
+    pub inputs: std::collections::HashMap<String, String>,
     /// Working directory
     #[serde(default = "default_working_dir")]
     pub working_dir: String,
@@ -125,15 +141,51 @@ pub struct WorkflowStep {
     /// Environment variables declared on this step.
     #[serde(default)]
     pub environment: std::collections::HashMap<String, String>,
+    /// Step-level Actions condition. Native runners must evaluate or reject it
+    /// before execution; silently ignoring a condition is never permitted.
+    #[serde(default)]
+    pub condition: Option<String>,
+    /// Job-level condition, kept separate so the native evaluator never has to
+    /// parse a synthetic compound expression.
+    #[serde(default)]
+    pub job_condition: Option<String>,
+    /// Explicit shell requested by a `run:` step.
+    #[serde(default)]
+    pub shell: Option<String>,
+    /// Runtime provenance attached only by a trusted action resolver. It is
+    /// deliberately excluded from serialization so an external plan payload
+    /// cannot forge the authorization marker.
+    #[serde(skip)]
+    pub action_runtime: Option<ActionRuntime>,
+    /// Original run command used for policy classification before shell
+    /// wrapping. This runner-owned provenance cannot be supplied by payloads.
+    #[serde(skip)]
+    pub policy_command: Option<String>,
+    /// Trusted action cleanup hook resolved from action metadata.
+    #[serde(skip)]
+    pub post_command: Option<String>,
     /// Ordinal of this step in the *original* YAML `steps:` array.
     ///
-    /// Gitea numbers its log rows by the source ordinal, but the parser drops
-    /// `uses:` steps and blank `run:` steps, so a step's position inside
+    /// Gitea numbers its log rows by the source ordinal, but the parser can drop
+    /// blank step entries, so a step's position inside
     /// [`ParsedWorkflow::steps`] is not the server's index. This field carries
     /// the mapping explicitly; callers must never infer it from
     /// `steps.iter().enumerate()` (Refs #101, terraphim/gitea#96).
     #[serde(default)]
     pub source_index: usize,
+}
+
+/// Runtime selected from a trusted action's `action.yml`/`action.yaml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionRuntime {
+    /// JavaScript action executed by the configured Node.js binary.
+    JavaScript,
+    /// Runner-native checkout implementation; no downloaded code is run.
+    Checkout,
+    /// Repository-authored Node command permitted only after a trusted pinned
+    /// `actions/setup-node` step resolved earlier in the same job.
+    ProvisionedJavaScript,
 }
 
 fn default_working_dir() -> String {
@@ -147,10 +199,6 @@ fn default_working_dir() -> String {
 /// stay within the executor's 2-hour overall `max_execution_time` cap.
 fn default_timeout() -> u64 {
     1800
-}
-
-fn indent_of(s: &str) -> usize {
-    s.len() - s.trim_start().len()
 }
 
 /// Parse a Gitea `WorkflowPayload` into a [`ParsedWorkflow`].
@@ -198,184 +246,168 @@ fn yaml_environment(
         .collect()
 }
 
-fn apply_yaml_environments(
-    yaml: &str,
-    workflow: &mut ParsedWorkflow,
-    steps: &mut [WorkflowStep],
-) -> Result<()> {
+/// Deterministic parser for a single-job SingleWorkflow YAML.
+///
+/// Extracts `run:` and `uses:` steps from `jobs.<job>.steps[]`, preserving the
+/// controls needed by the native runner to either execute them faithfully or
+/// fail closed. The top-level `name:` becomes the workflow name.
+pub fn parse_single_workflow_yaml(yaml: &str) -> Result<ParsedWorkflow> {
     let document: serde_yaml::Value = serde_yaml::from_str(yaml).map_err(|error| {
         GitHubRunnerError::WorkflowParsing(format!("workflow payload is not valid YAML: {error}"))
     })?;
-
+    let mut workflow = ParsedWorkflow {
+        trigger: "gitea".to_string(),
+        ..ParsedWorkflow::default()
+    };
+    if let Some(name) = document.get("name").and_then(serde_yaml::Value::as_str) {
+        workflow.name = name.to_string();
+    }
     workflow.environment = yaml_environment(document.get("env"));
-    let Some(job) = document
+
+    let job = document
         .get("jobs")
         .and_then(serde_yaml::Value::as_mapping)
         .and_then(|jobs| jobs.values().next())
-    else {
-        return Ok(());
-    };
+        .ok_or_else(|| {
+            GitHubRunnerError::WorkflowParsing("workflow payload has no job".to_string())
+        })?;
+    if let Some(reference) = job.get("uses").and_then(serde_yaml::Value::as_str) {
+        return Err(GitHubRunnerError::WorkflowParsing(format!(
+            "reusable workflow job `uses: {reference}` is unsupported by the native runner"
+        )));
+    }
     workflow
         .environment
         .extend(yaml_environment(job.get("env")));
 
-    let Some(source_steps) = job.get("steps").and_then(serde_yaml::Value::as_sequence) else {
-        return Ok(());
-    };
-    for step in steps {
-        if let Some(source_step) = source_steps.get(step.source_index) {
-            step.environment = yaml_environment(source_step.get("env"));
+    let source_steps = job
+        .get("steps")
+        .and_then(serde_yaml::Value::as_sequence)
+        .ok_or_else(|| {
+            GitHubRunnerError::WorkflowParsing("workflow job has no steps".to_string())
+        })?;
+    workflow.total_source_steps = source_steps.len();
+
+    let defaults = job.get("defaults").and_then(|value| value.get("run"));
+    let default_shell = defaults
+        .and_then(|value| value.get("shell"))
+        .and_then(serde_yaml::Value::as_str);
+    let default_working_directory = defaults
+        .and_then(|value| value.get("working-directory"))
+        .and_then(serde_yaml::Value::as_str);
+    let job_condition = job
+        .get("if")
+        .and_then(serde_yaml::Value::as_str)
+        .map(str::to_string);
+    let mut step_ids = std::collections::HashSet::new();
+
+    for (source_index, source_step) in source_steps.iter().enumerate() {
+        let run = source_step
+            .get("run")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::trim_end)
+            .filter(|command| !command.trim().is_empty());
+        let uses = source_step
+            .get("uses")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_string);
+        if run.is_some() && uses.is_some() {
+            return Err(GitHubRunnerError::WorkflowParsing(format!(
+                "step {source_index} declares both `run` and `uses`"
+            )));
         }
-    }
-    Ok(())
-}
-
-/// Deterministic parser for a single-job SingleWorkflow YAML.
-///
-/// Extracts each step's `run:` command (and optional `name:`) from
-/// `jobs.<job>.steps[]`. Handles inline `run:` and block scalars (`run: |`,
-/// `run: >`). `uses:` steps (marketplace actions) are skipped -- not supported
-/// in M1. The top-level `name:` (column 0) becomes the workflow name.
-pub fn parse_single_workflow_yaml(yaml: &str) -> Result<ParsedWorkflow> {
-    let mut wf = ParsedWorkflow {
-        trigger: "gitea".to_string(),
-        ..ParsedWorkflow::default()
-    };
-    let mut steps: Vec<WorkflowStep> = Vec::new();
-    let mut cur_name: Option<String> = None;
-    let mut cur_run: Option<String> = None;
-    let mut cur_uses = false;
-    // When collecting a block scalar: indent of the `run:` key.
-    let mut block_key_indent: Option<usize> = None;
-    let mut block_lines: Vec<String> = Vec::new();
-
-    fn push_step(
-        steps: &mut Vec<WorkflowStep>,
-        name: &mut Option<String>,
-        run: &mut Option<String>,
-        uses: &mut bool,
-        source_index: usize,
-    ) {
-        if !*uses && let Some(cmd) = run.take() {
-            let cmd = cmd.trim_end().to_string();
-            if !cmd.trim().is_empty() {
-                let nm = name
-                    .clone()
-                    .unwrap_or_else(|| cmd.lines().next().unwrap_or("step").trim().to_string());
-                steps.push(WorkflowStep {
-                    name: nm,
-                    command: cmd,
-                    working_dir: default_working_dir(),
-                    continue_on_error: false,
-                    timeout_seconds: default_timeout(),
-                    environment: std::collections::HashMap::new(),
-                    source_index,
-                });
-            }
-        }
-        *name = None;
-        *run = None;
-        *uses = false;
-    }
-
-    // Ordinal of the step *currently being assembled*. The first step gets 0,
-    // the second gets 1, and so on -- matching the original YAML position
-    // even for entries this parser drops (`uses:` steps, blank `run:` steps).
-    // Gitea numbers its log rows by that position, so a filtered vector can
-    // never recover the index itself (Refs #101).
-    let mut current_source_index: usize = 0;
-    let mut total_source_steps: usize = 0;
-    // True once we have started consuming the first step. The very first
-    // `- ` does not flush (there is no prior step), but every later `- `
-    // flushes the step that started immediately before it.
-    let mut step_in_progress = false;
-    for raw in yaml.lines() {
-        // If collecting a block scalar, consume more-indented (or blank) lines.
-        if let Some(key_indent) = block_key_indent {
-            if raw.trim().is_empty() || indent_of(raw) > key_indent {
-                block_lines.push(raw.trim_start().to_string());
+        if run.is_none() && uses.is_none() {
+            if source_step.get("run").is_some() {
                 continue;
             }
-            // Block ended: commit it, then fall through to process this line.
-            cur_run = Some(block_lines.join("\n"));
-            block_key_indent = None;
-            block_lines.clear();
+            return Err(GitHubRunnerError::WorkflowParsing(format!(
+                "step {source_index} declares neither `run` nor `uses`"
+            )));
         }
 
-        let ind = indent_of(raw);
-        let trimmed = raw.trim_start();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-
-        // A new list item under steps flushes the previous step with the
-        // ordinal it was assigned when its own `- ` was first seen. After the
-        // flush the new step takes the next ordinal.
-        if trimmed.starts_with("- ") {
-            if step_in_progress {
-                push_step(
-                    &mut steps,
-                    &mut cur_name,
-                    &mut cur_run,
-                    &mut cur_uses,
-                    current_source_index,
-                );
-                current_source_index += 1;
-                total_source_steps += 1;
+        let command = run.unwrap_or_default().to_string();
+        let fallback_name = uses
+            .as_deref()
+            .or_else(|| command.lines().next())
+            .unwrap_or("step")
+            .trim();
+        let timeout_seconds = source_step
+            .get("timeout-minutes")
+            .and_then(serde_yaml::Value::as_u64)
+            .and_then(|minutes| minutes.checked_mul(60))
+            .unwrap_or_else(default_timeout);
+        let working_dir = source_step
+            .get("working-directory")
+            .and_then(serde_yaml::Value::as_str)
+            .or(if run.is_some() {
+                default_working_directory
             } else {
-                // First `- `: the new step takes the *current* ordinal (which
-                // starts at 0) and we will only bump it when the next `- `
-                // flushes this one.
-                total_source_steps += 1;
-                step_in_progress = true;
+                None
+            })
+            .unwrap_or("/workspace")
+            .to_string();
+
+        let id = source_step
+            .get("id")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::to_string);
+        if let Some(id) = &id {
+            if id.is_empty()
+                || !id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            {
+                return Err(GitHubRunnerError::WorkflowParsing(format!(
+                    "step {source_index} has invalid `id`; native output references require ASCII letters, digits, `_`, or `-`"
+                )));
+            }
+            if !step_ids.insert(id.clone()) {
+                return Err(GitHubRunnerError::WorkflowParsing(format!(
+                    "duplicate step `id` `{id}`"
+                )));
             }
         }
-        let body = trimmed.strip_prefix("- ").unwrap_or(trimmed);
 
-        if let Some(rest) = body.strip_prefix("run:") {
-            let val = rest.trim();
-            if matches!(val, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
-                block_key_indent = Some(ind);
-                block_lines.clear();
-            } else {
-                cur_run = Some(val.to_string());
-            }
-        } else if body.strip_prefix("uses:").is_some() {
-            cur_uses = true;
-        } else if let Some(rest) = body.strip_prefix("name:") {
-            if ind == 0 {
-                wf.name = rest.trim().to_string();
-            } else {
-                cur_name = Some(rest.trim().to_string());
-            }
-        }
+        workflow.steps.push(WorkflowStep {
+            id,
+            name: source_step
+                .get("name")
+                .and_then(serde_yaml::Value::as_str)
+                .unwrap_or(fallback_name)
+                .to_string(),
+            command,
+            uses,
+            inputs: yaml_environment(source_step.get("with")),
+            working_dir,
+            continue_on_error: source_step
+                .get("continue-on-error")
+                .and_then(serde_yaml::Value::as_bool)
+                .unwrap_or(false),
+            timeout_seconds,
+            environment: yaml_environment(source_step.get("env")),
+            condition: source_step
+                .get("if")
+                .and_then(serde_yaml::Value::as_str)
+                .map(str::to_string),
+            job_condition: job_condition.clone(),
+            shell: source_step
+                .get("shell")
+                .and_then(serde_yaml::Value::as_str)
+                .or(if run.is_some() { default_shell } else { None })
+                .map(str::to_string),
+            action_runtime: None,
+            policy_command: run.map(str::to_string),
+            post_command: None,
+            source_index,
+        });
     }
 
-    // Flush a trailing block scalar and the final step. The last step's
-    // ordinal is whatever `current_source_index` was set to when its `- `
-    // line was processed.
-    if block_key_indent.is_some() {
-        cur_run = Some(block_lines.join("\n"));
-    }
-    if step_in_progress {
-        push_step(
-            &mut steps,
-            &mut cur_name,
-            &mut cur_run,
-            &mut cur_uses,
-            current_source_index,
-        );
-    }
-
-    if steps.is_empty() {
+    if workflow.steps.is_empty() {
         return Err(GitHubRunnerError::WorkflowParsing(
-            "no run: steps found in workflow payload".to_string(),
+            "no executable `run` or `uses` steps found in workflow payload".to_string(),
         ));
     }
-    apply_yaml_environments(yaml, &mut wf, &mut steps)?;
-    wf.steps = steps;
-    wf.total_source_steps = total_source_steps;
-    Ok(wf)
+    Ok(workflow)
 }
 
 #[cfg(test)]
@@ -387,13 +419,14 @@ mod payload_tests {
         let yaml = "name: CI\njobs:\n  build:\n    runs-on: terraphim-native\n    steps:\n      - name: Fmt\n        run: cargo fmt --all -- --check\n      - name: Build and test\n        run: |\n          cargo build --workspace\n          cargo test --workspace\n      - uses: actions/checkout@v4\n";
         let wf = parse_single_workflow_yaml(yaml).unwrap();
         assert_eq!(wf.name, "CI");
-        assert_eq!(wf.steps.len(), 2, "uses: step must be skipped");
+        assert_eq!(wf.steps.len(), 3, "uses: step must be represented");
         assert_eq!(wf.steps[0].command, "cargo fmt --all -- --check");
         assert_eq!(wf.steps[0].name, "Fmt");
         assert_eq!(
             wf.steps[1].command,
             "cargo build --workspace\ncargo test --workspace"
         );
+        assert_eq!(wf.steps[2].uses.as_deref(), Some("actions/checkout@v4"));
     }
 
     #[test]
@@ -424,9 +457,9 @@ jobs:
         assert_eq!(wf.environment["BOOL_VALUE"], "true");
         assert_eq!(wf.environment["NUMBER_VALUE"], "42");
         assert_eq!(wf.environment["EMPTY_VALUE"], "");
-        assert_eq!(wf.steps[0].source_index, 1);
-        assert_eq!(wf.steps[0].environment["SHARED"], "step");
-        assert_eq!(wf.steps[0].environment["STEP_ONLY"], "present");
+        assert_eq!(wf.steps[1].source_index, 1);
+        assert_eq!(wf.steps[1].environment["SHARED"], "step");
+        assert_eq!(wf.steps[1].environment["STEP_ONLY"], "present");
     }
 
     #[test]
@@ -442,23 +475,135 @@ jobs:
         assert!(parse_single_workflow_yaml("name: empty\njobs: {}\n").is_err());
     }
 
+    /// Regression for terraphim/terraphim-ai#3427: Gitea legitimately sends a
+    /// SingleWorkflow payload whose only step is a pinned JavaScript action.
+    /// Dropping `uses:` rows turns that job into a parse error before policy can
+    /// decide whether the action is trusted and executable.
+    #[test]
+    fn action_only_workflow_is_represented_instead_of_rejected() {
+        let yaml = r#"name: giteabot
+jobs:
+  giteabot:
+    if: github.repository == 'go-gitea/gitea'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: go-gitea/giteabot@912675d47455ac93be82d8bda4667a02b20a6fe4
+        with:
+          github_token: ${{ secrets.GITEABOT_TOKEN || github.token }}
+          checks: labels,merge_queue
+"#;
+
+        let result = parse_single_workflow_yaml(yaml);
+        assert!(
+            result.is_ok(),
+            "action-only workflow must reach action policy: {result:?}"
+        );
+        let workflow = result.unwrap();
+        assert_eq!(workflow.steps.len(), 1);
+        assert_eq!(
+            workflow.steps[0].uses.as_deref(),
+            Some("go-gitea/giteabot@912675d47455ac93be82d8bda4667a02b20a6fe4")
+        );
+        assert_eq!(
+            workflow.steps[0].inputs["github_token"],
+            "${{ secrets.GITEABOT_TOKEN || github.token }}"
+        );
+        assert_eq!(workflow.steps[0].condition, None);
+        assert_eq!(
+            workflow.steps[0].job_condition.as_deref(),
+            Some("github.repository == 'go-gitea/gitea'")
+        );
+    }
+
+    #[test]
+    fn step_id_is_preserved_for_later_output_references() {
+        let workflow = parse_single_workflow_yaml(
+            "jobs:\n  guard:\n    steps:\n      - id: pin\n        run: echo guard-dir=/tmp/guard >> \"$GITHUB_OUTPUT\"\n",
+        )
+        .unwrap();
+        let serialized = serde_json::to_value(&workflow.steps[0]).unwrap();
+        assert_eq!(serialized["id"], "pin");
+    }
+
+    #[test]
+    fn parses_run_step_controls_without_executing_them_as_yaml_text() {
+        let yaml = r#"jobs:
+  check:
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools
+    steps:
+      - name: guarded
+        if: ${{ !contains(github.event.pull_request.labels.*.name, 'sync-owner') }}
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        continue-on-error: true
+        timeout-minutes: 2
+        run: echo "$HEAD_SHA"
+"#;
+        let workflow = parse_single_workflow_yaml(yaml).unwrap();
+        let step = &workflow.steps[0];
+        assert_eq!(step.command, "echo \"$HEAD_SHA\"");
+        assert_eq!(
+            step.environment["HEAD_SHA"],
+            "${{ github.event.pull_request.head.sha }}"
+        );
+        assert_eq!(
+            step.condition.as_deref(),
+            Some("${{ !contains(github.event.pull_request.labels.*.name, 'sync-owner') }}")
+        );
+        assert_eq!(step.shell.as_deref(), Some("bash"));
+        assert_eq!(step.working_dir, "tools");
+        assert!(step.continue_on_error);
+        assert_eq!(step.timeout_seconds, 120);
+    }
+
+    #[test]
+    fn job_and_step_conditions_remain_independently_evaluable() {
+        let workflow = parse_single_workflow_yaml(
+            "jobs:\n  check:\n    if: github.repository == 'terraphim/gitea'\n    steps:\n      - if: github.event.pull_request.draft == false\n        run: echo ok\n",
+        )
+        .unwrap();
+        assert_eq!(
+            workflow.steps[0].job_condition.as_deref(),
+            Some("github.repository == 'terraphim/gitea'")
+        );
+        assert_eq!(
+            workflow.steps[0].condition.as_deref(),
+            Some("github.event.pull_request.draft == false")
+        );
+    }
+
+    #[test]
+    fn defaults_run_are_not_attached_to_action_steps() {
+        let workflow = parse_single_workflow_yaml(
+            "jobs:\n  check:\n    defaults:\n      run:\n        shell: bash\n        working-directory: tools\n    steps:\n      - uses: actions/checkout@0123456789012345678901234567890123456789\n      - run: echo ok\n",
+        )
+        .unwrap();
+        assert_eq!(workflow.steps[0].shell, None);
+        assert_eq!(workflow.steps[0].working_dir, "/workspace");
+        assert_eq!(workflow.steps[1].shell.as_deref(), Some("bash"));
+        assert_eq!(workflow.steps[1].working_dir, "tools");
+    }
+
     // --- Source-index preservation (Refs #101, terraphim/gitea#96) ---------
     //
     // Gitea numbers log rows by the *original* YAML step ordinal. The parser
-    // drops `uses:` steps and blank `run:` steps, so enumerating the filtered
+    // can drop blank `run:` steps, so enumerating the filtered
     // vector yields indices that no longer match the server. These fixtures
     // demonstrate that defect and pin the mapping contract S3 relies on.
 
-    /// `[uses: actions/checkout, run: A, run: B]` must carry source indices
-    /// [1, 2] -- not the filtered-vector positions [0, 1].
+    /// `[uses: actions/checkout, run: A, run: B]` must retain all three source
+    /// indices so the action row cannot disappear from Gitea's log model.
     #[test]
     fn uses_step_shifts_source_indices_of_executable_steps() {
         let yaml = "jobs:\n  j:\n    steps:\n      - uses: actions/checkout@v4\n      - name: A\n        run: echo A\n      - name: B\n        run: echo B\n";
         let wf = parse_single_workflow_yaml(yaml).unwrap();
-        assert_eq!(wf.steps.len(), 2, "uses: step stays dropped");
+        assert_eq!(wf.steps.len(), 3, "uses: step remains represented");
         assert_eq!(
             wf.source_steps(),
-            vec![1, 2],
+            vec![0, 1, 2],
             "executable steps keep their original YAML ordinals"
         );
         assert_eq!(wf.total_source_steps(), 3, "three step entries in the YAML");
@@ -498,24 +643,20 @@ jobs:
                     - name: B\n        run: echo B\n      \
                     - uses: actions/upload-artifact@v4\n";
         let wf = parse_single_workflow_yaml(yaml).unwrap();
-        assert_eq!(
-            wf.source_steps(),
-            vec![2, 3],
-            "blank run dropped, uses dropped"
-        );
+        assert_eq!(wf.source_steps(), vec![0, 2, 3, 4], "blank run dropped");
         assert_eq!(wf.total_source_steps(), 5);
-        // Executed prefix [A, B] covers source ordinals 2 and 3; source ordinals
-        // 0 and 1 were dropped at compile time and 4 is the unexecuted tail.
-        let reported: Vec<usize> = wf.steps.iter().take(1).map(|s| s.source_index).collect();
+        // The first action and both run steps are represented; only the blank
+        // source ordinal 1 is absent from the executable vector.
+        let reported: Vec<usize> = wf.steps.iter().take(2).map(|s| s.source_index).collect();
         assert_eq!(
             reported,
-            vec![2],
+            vec![0, 2],
             "prefix-only results report their own rows"
         );
         assert_eq!(
             wf.total_source_steps() - wf.source_steps()[wf.source_steps().len() - 1] - 1,
-            1,
-            "one genuinely-unexecuted source tail step after the last executable one"
+            0,
+            "the trailing action is represented rather than silently dropped"
         );
     }
 
@@ -527,7 +668,7 @@ jobs:
         let wf = parse_single_workflow_yaml(yaml).unwrap();
         let json = serde_json::to_string(&wf).unwrap();
         let back: ParsedWorkflow = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.source_steps(), vec![1]);
+        assert_eq!(back.source_steps(), vec![0, 1]);
         assert_eq!(back.total_source_steps(), 2);
     }
 
@@ -538,6 +679,15 @@ jobs:
         let step: WorkflowStep =
             serde_json::from_str(r#"{"name": "x", "command": "echo x"}"#).unwrap();
         assert_eq!(step.source_index, 0);
+    }
+
+    #[test]
+    fn serialized_step_cannot_forge_action_runtime_provenance() {
+        let step: WorkflowStep = serde_json::from_str(
+            r#"{"name":"x","command":"node x.js","uses":"owner/action@sha","action_runtime":"java_script"}"#,
+        )
+        .unwrap();
+        assert_eq!(step.action_runtime, None);
     }
 
     #[test]
@@ -673,6 +823,15 @@ impl WorkflowParser {
                     timeout_seconds: 60,
                     environment: Default::default(),
                     source_index: 0,
+                    uses: None,
+                    inputs: Default::default(),
+                    condition: None,
+                    job_condition: None,
+                    shell: None,
+                    action_runtime: None,
+                    policy_command: None,
+                    post_command: None,
+                    id: None,
                 },
                 WorkflowStep {
                     name: "Format check".to_string(),
@@ -682,6 +841,15 @@ impl WorkflowParser {
                     timeout_seconds: 120,
                     environment: Default::default(),
                     source_index: 1,
+                    uses: None,
+                    inputs: Default::default(),
+                    condition: None,
+                    job_condition: None,
+                    shell: None,
+                    action_runtime: None,
+                    policy_command: None,
+                    post_command: None,
+                    id: None,
                 },
                 WorkflowStep {
                     name: "Clippy".to_string(),
@@ -691,6 +859,15 @@ impl WorkflowParser {
                     timeout_seconds: 300,
                     environment: Default::default(),
                     source_index: 2,
+                    uses: None,
+                    inputs: Default::default(),
+                    condition: None,
+                    job_condition: None,
+                    shell: None,
+                    action_runtime: None,
+                    policy_command: None,
+                    post_command: None,
+                    id: None,
                 },
                 WorkflowStep {
                     name: "Build".to_string(),
@@ -700,6 +877,15 @@ impl WorkflowParser {
                     timeout_seconds: 600,
                     environment: Default::default(),
                     source_index: 3,
+                    uses: None,
+                    inputs: Default::default(),
+                    condition: None,
+                    job_condition: None,
+                    shell: None,
+                    action_runtime: None,
+                    policy_command: None,
+                    post_command: None,
+                    id: None,
                 },
                 WorkflowStep {
                     name: "Test".to_string(),
@@ -709,6 +895,15 @@ impl WorkflowParser {
                     timeout_seconds: 600,
                     environment: Default::default(),
                     source_index: 4,
+                    uses: None,
+                    inputs: Default::default(),
+                    condition: None,
+                    job_condition: None,
+                    shell: None,
+                    action_runtime: None,
+                    policy_command: None,
+                    post_command: None,
+                    id: None,
                 },
             ],
             cleanup_commands: vec![
@@ -719,6 +914,8 @@ impl WorkflowParser {
                 "~/.cargo/git".to_string(),
                 "target".to_string(),
             ],
+            total_source_steps: 5,
+            prepared: false,
         }
     }
 
@@ -749,6 +946,15 @@ impl WorkflowParser {
                     timeout_seconds: 60,
                     environment: Default::default(),
                     source_index: 0,
+                    uses: None,
+                    inputs: Default::default(),
+                    condition: None,
+                    job_condition: None,
+                    shell: None,
+                    action_runtime: None,
+                    policy_command: None,
+                    post_command: None,
+                    id: None,
                 },
                 WorkflowStep {
                     name: "Show info".to_string(),
@@ -758,10 +964,21 @@ impl WorkflowParser {
                     timeout_seconds: 30,
                     environment: Default::default(),
                     source_index: 1,
+                    uses: None,
+                    inputs: Default::default(),
+                    condition: None,
+                    job_condition: None,
+                    shell: None,
+                    action_runtime: None,
+                    policy_command: None,
+                    post_command: None,
+                    id: None,
                 },
             ],
             cleanup_commands: vec![],
             cache_paths: vec![],
+            total_source_steps: 2,
+            prepared: false,
         }
     }
 

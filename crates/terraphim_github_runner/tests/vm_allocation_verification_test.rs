@@ -218,6 +218,15 @@ fn create_test_workflow(name: &str, step_count: usize) -> ParsedWorkflow {
             timeout_seconds: 300,
             environment: Default::default(),
             source_index: i,
+            uses: None,
+            inputs: Default::default(),
+            condition: None,
+            job_condition: None,
+            shell: None,
+            action_runtime: None,
+            policy_command: None,
+            post_command: None,
+            id: None,
         })
         .collect();
 
@@ -230,6 +239,7 @@ fn create_test_workflow(name: &str, step_count: usize) -> ParsedWorkflow {
         cleanup_commands: vec![format!("echo 'Cleanup for {}'", name)],
         cache_paths: vec![],
         total_source_steps: step_count,
+        prepared: false,
     }
 }
 

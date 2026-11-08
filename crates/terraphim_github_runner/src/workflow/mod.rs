@@ -11,11 +11,11 @@ pub mod vm_executor;
 
 pub use executor::{
     CommandExecutor, CommandResult, HostCommandExecutor, MockCommandExecutor, WorkflowExecutor,
-    WorkflowExecutorConfig,
+    WorkflowExecutorConfig, prepare_runner_tool_cache,
 };
 #[cfg(feature = "github-runner")]
 pub use parser::WorkflowParser;
 pub use parser::{
-    ParsedWorkflow, WorkflowStep, parse_single_workflow_yaml, parse_workflow_payload,
+    ActionRuntime, ParsedWorkflow, WorkflowStep, parse_single_workflow_yaml, parse_workflow_payload,
 };
 pub use vm_executor::{SimulatedVmExecutor, VmCommandExecutor};

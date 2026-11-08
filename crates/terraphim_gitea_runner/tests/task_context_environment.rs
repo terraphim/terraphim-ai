@@ -67,7 +67,7 @@ jobs:
     let workflow = workflow_payload::compile_task(&task).expect("compiled workflow payload");
     let (_manager, session, checkout) = host_session().await;
     let executor = HostCommandExecutor::new(checkout.path())
-        .with_environment(workflow_payload::step_environment(&task));
+        .with_environment(workflow_payload::step_environment(&task).unwrap());
 
     let result = executor
         .execute(
@@ -89,7 +89,7 @@ refs/heads/task/3533-runner-github-sha|push|terraphim/terraphim-ai|||"
 }
 
 #[tokio::test]
-async fn workflow_job_and_step_environment_override_task_context_defaults() {
+async fn runner_context_overrides_workflow_job_and_step_spoofing() {
     let yaml = r#"name: native-ci
 env:
   GITHUB_SHA: workflow-sha
@@ -113,7 +113,7 @@ jobs:
     let (manager, session, checkout) = host_session().await;
     let executor = Arc::new(
         HostCommandExecutor::new(checkout.path())
-            .with_environment(workflow_payload::step_environment(&task)),
+            .with_environment(workflow_payload::step_environment(&task).unwrap()),
     );
     let workflow_executor = WorkflowExecutor::with_executor(
         executor,
@@ -132,6 +132,9 @@ jobs:
 
     assert!(result.success);
     assert_eq!(result.steps.len(), 2);
-    assert_eq!(result.steps[0].stdout, "workflow-sha|job-ref|job-sha");
-    assert_eq!(result.steps[1].stdout, "step-sha|job-ref|job-sha");
+    assert_eq!(
+        result.steps[0].stdout,
+        "0123456789abcdef0123456789abcdef01234567|refs/heads/task/3533-runner-github-sha|0123456789abcdef0123456789abcdef01234567"
+    );
+    assert_eq!(result.steps[1].stdout, result.steps[0].stdout);
 }

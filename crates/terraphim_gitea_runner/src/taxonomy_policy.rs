@@ -20,7 +20,7 @@ use crate::policy::{ExecutionPlan, PolicyPlanner, TrustLevel, program};
 use crate::{Result, RunnerError};
 use async_trait::async_trait;
 use std::collections::{HashMap, HashSet};
-use terraphim_github_runner::ParsedWorkflow;
+use terraphim_github_runner::{ActionRuntime, ParsedWorkflow};
 
 /// The embedded default taxonomy, compiled into the binary.
 const DEFAULT_POLICY_TAXONOMY: &str = include_str!("../default_policy.md");
@@ -176,7 +176,36 @@ impl PolicyPlanner for TaxonomyPlanner {
     async fn compile(&self, mut workflow: ParsedWorkflow) -> Result<ExecutionPlan> {
         let mut routes = Vec::with_capacity(workflow.steps.len());
         for step in &mut workflow.steps {
-            let prog = program(&step.command);
+            if let Some(reference) = step.uses.as_deref() {
+                match step.action_runtime.as_ref() {
+                    Some(ActionRuntime::JavaScript | ActionRuntime::Checkout) => {
+                        routes.push(crate::policy::CommandRoute::Host);
+                        continue;
+                    }
+                    None => {
+                        return Err(RunnerError::PolicyRejected(format!(
+                            "action `{reference}` was not resolved by the trusted-action policy"
+                        )));
+                    }
+                    Some(ActionRuntime::ProvisionedJavaScript) => {
+                        return Err(RunnerError::PolicyRejected(format!(
+                            "action `{reference}` has invalid provisioned-command provenance"
+                        )));
+                    }
+                }
+            } else if let Some(runtime) = step.action_runtime.as_ref() {
+                if runtime == &ActionRuntime::ProvisionedJavaScript
+                    && program(step.policy_command.as_deref().unwrap_or(&step.command)) == "node"
+                {
+                    routes.push(crate::policy::CommandRoute::Host);
+                    continue;
+                }
+                return Err(RunnerError::PolicyRejected(
+                    "invalid action runtime provenance on a run step".to_string(),
+                ));
+            }
+            let policy_command = step.policy_command.as_deref().unwrap_or(&step.command);
+            let prog = program(policy_command);
             if prog.is_empty() {
                 return Err(RunnerError::PolicyRejected("empty command".to_string()));
             }
@@ -195,7 +224,7 @@ impl PolicyPlanner for TaxonomyPlanner {
                 continue;
             }
             let (route, rewritten) = if let Some(subcmds) = self.policy.rch_routing.get(prog) {
-                let sub = step.command.split_whitespace().nth(1).unwrap_or("");
+                let sub = policy_command.split_whitespace().nth(1).unwrap_or("");
                 if self.rch_available && subcmds.iter().any(|s| s == sub) {
                     (
                         crate::policy::CommandRoute::Rch,
@@ -236,6 +265,15 @@ mod tests {
                     timeout_seconds: 300,
                     environment: Default::default(),
                     source_index: i,
+                    uses: None,
+                    inputs: Default::default(),
+                    condition: None,
+                    job_condition: None,
+                    shell: None,
+                    action_runtime: None,
+                    policy_command: Some(c.to_string()),
+                    post_command: None,
+                    id: None,
                 })
                 .collect(),
             ..ParsedWorkflow::default()
