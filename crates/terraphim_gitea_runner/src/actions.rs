@@ -267,7 +267,8 @@ pub fn prepare_workflow_steps(mut workflow: ParsedWorkflow, task: &Task) -> Resu
 
 fn reject_runner_git_environment(values: &HashMap<String, String>) -> Result<()> {
     if let Some(name) = values.keys().find(|name| {
-        name.starts_with("GIT_CONFIG_")
+        name.starts_with("TERRAPHIM_INTERNAL_")
+            || name.starts_with("GIT_CONFIG_")
             || matches!(
                 name.as_str(),
                 "GIT_TERMINAL_PROMPT" | "GIT_ASKPASS" | "GCM_INTERACTIVE"
@@ -1600,6 +1601,19 @@ mod tests {
         .unwrap();
         let error = prepare_workflow_steps(workflow, &Task::default()).unwrap_err();
         assert!(error.to_string().contains("NODE_OPTIONS"));
+    }
+
+    #[test]
+    fn workflow_authored_internal_action_environment_is_rejected() {
+        for yaml in [
+            "env:\n  TERRAPHIM_INTERNAL_ACTION_REVISION: forged\njobs:\n  j:\n    steps:\n      - run: echo ok\n",
+            "jobs:\n  j:\n    steps:\n      - uses: actions/labeler@f27b608878404679385c85cfa523b85ccb86e213\n        env:\n          TERRAPHIM_INTERNAL_ACTION_MAIN_OBJECT: forged\n",
+        ] {
+            let workflow = parse_single_workflow_yaml(yaml).unwrap();
+            let error = prepare_workflow_steps(workflow, &Task::default()).unwrap_err();
+            assert!(error.to_string().contains("TERRAPHIM_INTERNAL_"));
+            assert!(error.to_string().contains("reserved"));
+        }
     }
 
     fn exact_fixture(name: &str) -> String {
