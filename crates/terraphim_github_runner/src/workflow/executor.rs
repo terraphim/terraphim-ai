@@ -287,29 +287,131 @@ fn output_read_error(error: std::io::Error) -> crate::error::GitHubRunnerError {
 
 fn parse_file_command_key_values(contents: &str, label: &str) -> Result<BTreeMap<String, String>> {
     let mut outputs = BTreeMap::new();
-    for (line_index, raw_line) in contents.lines().enumerate() {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+    let mut offset = 0;
+    let mut line_number = 1;
+    while offset < contents.len() {
+        let (line, next_offset) = file_command_line(contents, offset);
         if line.is_empty() {
+            offset = next_offset;
+            line_number += 1;
             continue;
         }
+
+        let equals = line.find('=');
+        let heredoc = line.find("<<");
+        if let Some(heredoc) =
+            heredoc.filter(|heredoc| equals.is_none_or(|equals| *heredoc < equals))
+        {
+            let name = &line[..heredoc];
+            let delimiter = &line[heredoc + 2..];
+            if !valid_output_component(name) || delimiter.is_empty() || delimiter.contains('\0') {
+                return Err(malformed_file_command(label, line_number, None));
+            }
+
+            let command_line = line_number;
+            let value_start = next_offset;
+            let mut delimiter_offset = next_offset;
+            let mut delimiter_line = line_number + 1;
+            loop {
+                if delimiter_offset >= contents.len() {
+                    return Err(malformed_file_command(
+                        label,
+                        command_line,
+                        Some("unterminated"),
+                    ));
+                }
+                let (candidate, candidate_next) = file_command_line(contents, delimiter_offset);
+                if candidate == delimiter {
+                    let value_end =
+                        strip_file_command_separator(contents, value_start, delimiter_offset);
+                    insert_file_command_value(
+                        &mut outputs,
+                        name,
+                        &contents[value_start..value_end],
+                        label,
+                        command_line,
+                    )?;
+                    offset = candidate_next;
+                    line_number = delimiter_line + 1;
+                    break;
+                }
+                delimiter_offset = candidate_next;
+                delimiter_line += 1;
+            }
+            continue;
+        }
+
         let (name, value) = line.split_once('=').ok_or_else(|| {
             crate::error::GitHubRunnerError::ExecutionFailed {
                 command: "workflow output capture".to_string(),
-                reason: format!(
-                    "malformed {label} line {}; expected key=value",
-                    line_index + 1
-                ),
+                reason: format!("malformed {label} line {}; expected key=value", line_number),
             }
         })?;
         if !valid_output_component(name) || value.contains('\0') {
-            return Err(crate::error::GitHubRunnerError::ExecutionFailed {
-                command: "workflow output capture".to_string(),
-                reason: format!("malformed {label} line {}", line_index + 1),
-            });
+            return Err(malformed_file_command(label, line_number, None));
         }
-        outputs.insert(name.to_string(), value.to_string());
+        insert_file_command_value(&mut outputs, name, value, label, line_number)?;
+        offset = next_offset;
+        line_number += 1;
     }
     Ok(outputs)
+}
+
+fn file_command_line(contents: &str, offset: usize) -> (&str, usize) {
+    let remainder = &contents[offset..];
+    let (raw_line, next_offset) = match remainder.find('\n') {
+        Some(end) => (&remainder[..end], offset + end + 1),
+        None => (remainder, contents.len()),
+    };
+    (raw_line.strip_suffix('\r').unwrap_or(raw_line), next_offset)
+}
+
+fn strip_file_command_separator(contents: &str, value_start: usize, value_end: usize) -> usize {
+    if value_end == value_start {
+        return value_end;
+    }
+    if contents[..value_end].ends_with("\r\n") {
+        value_end - 2
+    } else if contents.as_bytes()[value_end - 1] == b'\n' {
+        value_end - 1
+    } else {
+        value_end
+    }
+}
+
+fn insert_file_command_value(
+    outputs: &mut BTreeMap<String, String>,
+    name: &str,
+    value: &str,
+    label: &str,
+    line_number: usize,
+) -> Result<()> {
+    if value.contains('\0') {
+        return Err(malformed_file_command(label, line_number, None));
+    }
+    if outputs.contains_key(name) {
+        return Err(crate::error::GitHubRunnerError::ExecutionFailed {
+            command: "workflow output capture".to_string(),
+            reason: format!("duplicate {label} name at line {line_number}"),
+        });
+    }
+    outputs.insert(name.to_string(), value.to_string());
+    Ok(())
+}
+
+fn malformed_file_command(
+    label: &str,
+    line_number: usize,
+    kind: Option<&str>,
+) -> crate::error::GitHubRunnerError {
+    let reason = match kind {
+        Some("unterminated") => format!("unterminated {label} command at line {line_number}"),
+        _ => format!("malformed {label} line {line_number}"),
+    };
+    crate::error::GitHubRunnerError::ExecutionFailed {
+        command: "workflow output capture".to_string(),
+        reason,
+    }
 }
 
 fn valid_output_component(value: &str) -> bool {
@@ -692,6 +794,7 @@ impl CommandExecutor for HostCommandExecutor {
             if !valid_environment_name(name)
                 || name.starts_with("GITHUB_")
                 || name.starts_with("RUNNER_")
+                || is_internal_action_environment(name)
                 || is_runner_reserved_git_environment(name)
                 || name == "NODE_OPTIONS"
             {
@@ -838,6 +941,7 @@ async fn verify_action_integrity(
     environment: &mut std::collections::HashMap<String, String>,
     is_post: bool,
 ) -> Result<()> {
+    let entrypoint_kind = if is_post { "post" } else { "main" };
     let repository = environment.remove(INTERNAL_ACTION_REPOSITORY_ENV);
     let revision = environment.remove(INTERNAL_ACTION_REVISION_ENV);
     let main_path = environment.remove(INTERNAL_ACTION_MAIN_PATH_ENV);
@@ -896,18 +1000,41 @@ async fn verify_action_integrity(
         .map_err(|_| integrity_error("cannot read action entrypoint"))?;
     let output_value =
         |output: &std::process::Output| String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if !head.status.success()
-        || !pinned.status.success()
-        || !hash.status.success()
-        || !blob.status.success()
-        || !output_value(&head).eq_ignore_ascii_case(&revision)
-        || output_value(&pinned) != object
-        || output_value(&hash) != object
-        || blob.stdout != bytes
-    {
-        return Err(integrity_error(
-            "action checkout or entrypoint differs from its pinned git object",
-        ));
+    if !head.status.success() {
+        return Err(integrity_error("cannot read action checkout HEAD"));
+    }
+    if !pinned.status.success() {
+        return Err(integrity_error(&format!(
+            "cannot resolve {entrypoint_kind} action entrypoint at pinned revision"
+        )));
+    }
+    if !hash.status.success() {
+        return Err(integrity_error(&format!(
+            "cannot hash {entrypoint_kind} action worktree entrypoint"
+        )));
+    }
+    if !blob.status.success() {
+        return Err(integrity_error(&format!(
+            "cannot read {entrypoint_kind} pinned action blob"
+        )));
+    }
+    if !output_value(&head).eq_ignore_ascii_case(&revision) {
+        return Err(integrity_error("action checkout HEAD differs from pin"));
+    }
+    if output_value(&pinned) != object {
+        return Err(integrity_error(&format!(
+            "{entrypoint_kind} action object metadata differs from pinned revision"
+        )));
+    }
+    if output_value(&hash) != object {
+        return Err(integrity_error(&format!(
+            "{entrypoint_kind} action worktree hash differs from pinned object"
+        )));
+    }
+    if blob.stdout != bytes {
+        return Err(integrity_error(&format!(
+            "{entrypoint_kind} action raw blob bytes differ from worktree entrypoint"
+        )));
     }
     Ok(())
 }
@@ -1153,7 +1280,9 @@ impl WorkflowExecutor {
             let Some(post_command) = step.post_command.as_deref() else {
                 continue;
             };
+            require_action_execution_metadata(step, true)?;
             let mut environment = workflow.environment.clone();
+            environment.retain(|name, _| !is_internal_action_environment(name));
             environment.extend(step.environment.clone());
             environment.insert(INTERNAL_ACTION_KEY_ENV.to_string(), format!("step-{index}"));
             environment.insert(INTERNAL_POST_ENV.to_string(), "1".to_string());
@@ -1233,10 +1362,12 @@ impl WorkflowExecutor {
     ) -> Result<ExecutionStep> {
         let timeout = Duration::from_secs(step.timeout_seconds);
         let start_time = std::time::Instant::now();
+        require_action_execution_metadata(step, false)?;
 
         // Step values override workflow and job values, which the parser has
         // already combined in declaration order.
         let mut environment = workflow_environment.clone();
+        environment.retain(|name, _| !is_internal_action_environment(name));
         environment.extend(step.environment.clone());
         environment.remove(INTERNAL_STEP_ID_ENV);
         environment.remove(INTERNAL_ACTION_KEY_ENV);
@@ -1363,6 +1494,60 @@ impl WorkflowExecutor {
     }
 }
 
+fn is_internal_action_environment(name: &str) -> bool {
+    name.starts_with("TERRAPHIM_INTERNAL_")
+}
+
+fn require_action_execution_metadata(step: &WorkflowStep, is_post: bool) -> Result<()> {
+    if step.action_runtime != Some(crate::workflow::parser::ActionRuntime::JavaScript) {
+        return Ok(());
+    }
+    let entrypoint = if is_post {
+        INTERNAL_ACTION_POST_ENTRYPOINT_ENV
+    } else {
+        INTERNAL_ACTION_MAIN_ENTRYPOINT_ENV
+    };
+    for name in [INTERNAL_ACTION_PROGRAM_ENV, entrypoint] {
+        if step
+            .environment
+            .get(name)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(integrity_error(
+                "trusted action execution metadata is incomplete",
+            ));
+        }
+    }
+    let Some(reference) = step.uses.as_deref() else {
+        return Ok(());
+    };
+    if reference.starts_with("./") {
+        return Ok(());
+    }
+    let mut required = vec![INTERNAL_ACTION_REPOSITORY_ENV, INTERNAL_ACTION_REVISION_ENV];
+    if is_post {
+        required.extend([
+            INTERNAL_ACTION_POST_PATH_ENV,
+            INTERNAL_ACTION_POST_OBJECT_ENV,
+        ]);
+    } else {
+        required.extend([
+            INTERNAL_ACTION_MAIN_PATH_ENV,
+            INTERNAL_ACTION_MAIN_OBJECT_ENV,
+        ]);
+    }
+    if required.iter().any(|name| {
+        step.environment
+            .get(*name)
+            .is_none_or(|value| value.is_empty())
+    }) {
+        return Err(integrity_error(
+            "trusted action integrity metadata is incomplete",
+        ));
+    }
+    Ok(())
+}
+
 /// Sanitize a name for use in snapshot identifiers
 fn sanitize_name(name: &str) -> String {
     name.chars()
@@ -1397,6 +1582,101 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    struct PinnedActionFixture {
+        repository: std::path::PathBuf,
+        revision: String,
+        main_path: String,
+        main_object: String,
+        post_path: Option<String>,
+        post_object: Option<String>,
+    }
+
+    fn pinned_action_fixture(
+        root: &std::path::Path,
+        name: &str,
+        main_path: &str,
+        post_path: Option<&str>,
+    ) -> PinnedActionFixture {
+        let repository = root.join(name);
+        std::fs::create_dir_all(repository.join(main_path).parent().unwrap()).unwrap();
+        std::fs::write(repository.join(main_path), "#!/bin/sh\nexit 0\n").unwrap();
+        if let Some(post_path) = post_path {
+            std::fs::create_dir_all(repository.join(post_path).parent().unwrap()).unwrap();
+            std::fs::write(
+                repository.join(post_path),
+                "#!/bin/sh\n# post hook\nexit 0\n",
+            )
+            .unwrap();
+        }
+        let git = |arguments: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repository)
+                .args(arguments)
+                .env("GIT_AUTHOR_NAME", "Integrity Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Integrity Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {arguments:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "fixture",
+        ]);
+        let revision = git(&["rev-parse", "HEAD"]);
+        let main_object = git(&["rev-parse", &format!("{revision}:{main_path}")]);
+        let post_object = post_path.map(|path| git(&["rev-parse", &format!("{revision}:{path}")]));
+        PinnedActionFixture {
+            repository,
+            revision,
+            main_path: main_path.to_string(),
+            main_object,
+            post_path: post_path.map(str::to_string),
+            post_object,
+        }
+    }
+
+    fn pinned_action_environment(
+        fixture: &PinnedActionFixture,
+    ) -> std::collections::HashMap<String, String> {
+        let mut environment = HashMap::from([
+            (
+                INTERNAL_ACTION_REPOSITORY_ENV.to_string(),
+                fixture.repository.display().to_string(),
+            ),
+            (
+                INTERNAL_ACTION_REVISION_ENV.to_string(),
+                fixture.revision.clone(),
+            ),
+            (
+                INTERNAL_ACTION_MAIN_PATH_ENV.to_string(),
+                fixture.main_path.clone(),
+            ),
+            (
+                INTERNAL_ACTION_MAIN_OBJECT_ENV.to_string(),
+                fixture.main_object.clone(),
+            ),
+        ]);
+        if let (Some(path), Some(object)) = (&fixture.post_path, &fixture.post_object) {
+            environment.insert(INTERNAL_ACTION_POST_PATH_ENV.to_string(), path.clone());
+            environment.insert(INTERNAL_ACTION_POST_OBJECT_ENV.to_string(), object.clone());
+        }
+        environment
     }
 
     fn create_test_event() -> GitHubEvent {
@@ -1756,6 +2036,72 @@ mod tests {
         assert!(!failed_result.success());
     }
 
+    #[test]
+    fn github_output_parses_realistic_labeler_multiline_commands() {
+        let contents = include_str!("../../tests/fixtures/actions-labeler-github-output.txt");
+        let outputs = parse_file_command_key_values(contents, "GITHUB_OUTPUT").unwrap();
+
+        assert_eq!(outputs["new-labels"], r#"["area: ci","rust"]"#);
+        assert_eq!(
+            outputs["all-labels"],
+            r#"["area: ci","rust","status: review"]"#
+        );
+    }
+
+    #[test]
+    fn github_output_multiline_preserves_value_bytes() {
+        let outputs = parse_file_command_key_values(
+            "report<<BOUNDARY\nfirst line\n\nthird=line\nBOUNDARY\n",
+            "GITHUB_OUTPUT",
+        )
+        .unwrap();
+
+        assert_eq!(outputs["report"], "first line\n\nthird=line");
+
+        let outputs = parse_file_command_key_values(
+            "report<<BOUNDARY\r\nfirst line\r\n\r\nthird=line\r\nBOUNDARY\r\n",
+            "GITHUB_OUTPUT",
+        )
+        .unwrap();
+        assert_eq!(outputs["report"], "first line\r\n\r\nthird=line");
+    }
+
+    #[test]
+    fn github_output_rejects_duplicate_names_across_command_forms() {
+        for contents in [
+            "result=first\nresult=second\n",
+            "result=first\nresult<<END\nsecond\nEND\n",
+            "result<<END\nfirst\nEND\nresult=second\n",
+        ] {
+            let error = parse_file_command_key_values(contents, "GITHUB_OUTPUT").unwrap_err();
+            assert!(error.to_string().contains("duplicate GITHUB_OUTPUT name"));
+        }
+    }
+
+    #[test]
+    fn github_output_rejects_malformed_and_unterminated_multiline_commands() {
+        for (contents, expected) in [
+            (
+                "bad name<<END\nvalue\nEND\n",
+                "malformed GITHUB_OUTPUT line 1",
+            ),
+            ("result<<\nvalue\n", "malformed GITHUB_OUTPUT line 1"),
+            (
+                "result<<END\nprivate-value-must-not-appear\n",
+                "unterminated GITHUB_OUTPUT command at line 1",
+            ),
+            (
+                "result<<END\ninvalid\0value\nEND\n",
+                "malformed GITHUB_OUTPUT line 1",
+            ),
+        ] {
+            let error = parse_file_command_key_values(contents, "GITHUB_OUTPUT").unwrap_err();
+            let diagnostic = error.to_string();
+            assert!(diagnostic.contains(expected), "{diagnostic}");
+            assert!(!diagnostic.contains("private-value-must-not-appear"));
+        }
+    }
+
     #[tokio::test]
     async fn github_output_is_captured_and_substituted_without_logging_the_value() {
         let temporary = TestDirectory::new();
@@ -1827,6 +2173,34 @@ mod tests {
         let diagnostic = format!("{} {}", result.summary, result.steps[0].stderr);
         assert!(diagnostic.contains("malformed GITHUB_OUTPUT"));
         assert!(!diagnostic.contains("malformed-private-value"));
+    }
+
+    #[tokio::test]
+    async fn github_env_cannot_supply_internal_action_metadata() {
+        let temporary = TestDirectory::new();
+        let session_manager = Arc::new(SessionManager::new(SessionManagerConfig::default()));
+        let executor = WorkflowExecutor::with_executor(
+            Arc::new(HostCommandExecutor::new(temporary.path())),
+            session_manager,
+            WorkflowExecutorConfig {
+                snapshot_on_success: false,
+                auto_rollback: false,
+                ..Default::default()
+            },
+        );
+        let workflow = crate::workflow::parser::parse_single_workflow_yaml(
+            "jobs:\n  j:\n    steps:\n      - name: forge metadata\n        env:\n          PRIVATE_VALUE: private-internal-value\n        run: printf 'TERRAPHIM_INTERNAL_ACTION_REVISION=%s\\n' \"$PRIVATE_VALUE\" >> \"$GITHUB_ENV\"\n",
+        )
+        .unwrap();
+        let result = executor
+            .execute_workflow(&workflow, &WorkflowContext::new(create_test_event()))
+            .await
+            .unwrap();
+
+        assert!(!result.success);
+        let diagnostic = format!("{} {}", result.summary, result.steps[0].stderr);
+        assert!(diagnostic.contains("invalid or reserved"));
+        assert!(!diagnostic.contains("private-internal-value"));
     }
 
     #[tokio::test]
@@ -2236,7 +2610,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("pinned action entrypoint integrity")
+                .contains("main action worktree hash differs from pinned object")
         );
 
         run_git(&["checkout", "--", "index.js"]);
@@ -2275,7 +2649,99 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("pinned action entrypoint integrity")
+                .contains("post action worktree hash differs from pinned object")
+        );
+    }
+
+    #[tokio::test]
+    async fn workflow_environment_cannot_supply_remote_action_integrity_metadata() {
+        let temporary = TestDirectory::new();
+        let fixture =
+            pinned_action_fixture(temporary.path(), "overlay-action", "dist/index.js", None);
+        let mut workflow = crate::workflow::parser::parse_single_workflow_yaml(
+            "jobs:\n  j:\n    steps:\n      - uses: owner/action@0123456789012345678901234567890123456789\n",
+        )
+        .unwrap();
+        workflow.environment = pinned_action_environment(&fixture);
+        let step = &mut workflow.steps[0];
+        step.action_runtime = Some(crate::workflow::parser::ActionRuntime::JavaScript);
+        step.command = "action-placeholder".to_string();
+        step.environment.insert(
+            INTERNAL_ACTION_PROGRAM_ENV.to_string(),
+            "/bin/sh".to_string(),
+        );
+        step.environment.insert(
+            INTERNAL_ACTION_MAIN_ENTRYPOINT_ENV.to_string(),
+            fixture
+                .repository
+                .join(&fixture.main_path)
+                .display()
+                .to_string(),
+        );
+
+        let session_manager = Arc::new(SessionManager::new(SessionManagerConfig::default()));
+        let executor = WorkflowExecutor::with_executor(
+            Arc::new(HostCommandExecutor::new(temporary.path())),
+            session_manager,
+            WorkflowExecutorConfig {
+                snapshot_on_success: false,
+                auto_rollback: false,
+                ..Default::default()
+            },
+        );
+        let result = executor
+            .execute_workflow(&workflow, &WorkflowContext::new(create_test_event()))
+            .await
+            .unwrap();
+
+        assert!(
+            !result.success,
+            "workflow-level metadata must not authorize a step"
+        );
+        assert!(
+            result.steps[0]
+                .stderr
+                .contains("trusted action integrity metadata is incomplete")
+        );
+    }
+
+    #[tokio::test]
+    async fn multiple_pinned_actions_keep_main_and_post_integrity_isolated() {
+        let temporary = TestDirectory::new();
+        let labeler =
+            pinned_action_fixture(temporary.path(), "labeler-action", "dist/index.js", None);
+        let setup_node = pinned_action_fixture(
+            temporary.path(),
+            "setup-node-action",
+            "dist/setup/index.js",
+            Some("dist/cache-save/index.js"),
+        );
+
+        let mut labeler_environment = pinned_action_environment(&labeler);
+        verify_action_integrity(&mut labeler_environment, false)
+            .await
+            .unwrap();
+        let mut setup_main_environment = pinned_action_environment(&setup_node);
+        verify_action_integrity(&mut setup_main_environment, false)
+            .await
+            .unwrap();
+        let mut setup_post_environment = pinned_action_environment(&setup_node);
+        verify_action_integrity(&mut setup_post_environment, true)
+            .await
+            .unwrap();
+
+        let mut collided = pinned_action_environment(&setup_node);
+        collided.insert(
+            INTERNAL_ACTION_MAIN_OBJECT_ENV.to_string(),
+            setup_node.post_object.clone().unwrap(),
+        );
+        let error = verify_action_integrity(&mut collided, false)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("main action object metadata differs from pinned revision")
         );
     }
 
