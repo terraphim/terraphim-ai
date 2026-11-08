@@ -1103,11 +1103,25 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn action_node_preflight_validates_interpreter_major() {
+        use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
+
         let temporary = tempfile::tempdir().unwrap();
         let node = temporary.path().join("node24");
-        std::fs::write(&node, "#!/bin/sh\nprintf 'v24.7.0\\n'\n").unwrap();
-        std::fs::set_permissions(&node, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let staged_node = temporary.path().join(".node24.tmp");
+        let mut staged_file = std::fs::File::create(&staged_node).unwrap();
+        staged_file
+            .write_all(b"#!/bin/sh\nprintf 'v24.7.0\\n'\n")
+            .unwrap();
+        staged_file.sync_all().unwrap();
+        drop(staged_file);
+        std::fs::set_permissions(&staged_node, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::rename(&staged_node, &node).unwrap();
+        std::fs::File::open(temporary.path())
+            .unwrap()
+            .sync_all()
+            .unwrap();
+
         validate_action_node(node.to_str().unwrap(), 24)
             .await
             .unwrap();
