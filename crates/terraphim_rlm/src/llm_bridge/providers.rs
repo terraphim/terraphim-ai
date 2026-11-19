@@ -1,3 +1,11 @@
+//! Provider selection for the RLM CLI.
+//!
+//! Automatic discovery tries Ollama with the selected model in its catalog,
+//! then configured OpenRouter, then the configured proxy. It uses this fixed
+//! order regardless of prompt or `RLM_ROUTER_STRATEGY`. The pinned
+//! `terraphim_service` builder already returned a GenAI client before reaching
+//! the prompt router with the default features and the previous default model.
+//!
 use std::error::Error;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
@@ -81,7 +89,7 @@ async fn discover(
             }
             clients.extend(HttpProvider::openrouter(openrouter_api_key())?.map(Provider::Http));
             if let Some(url) = proxy_url {
-                clients.push(proxy(url)?);
+                clients.push(proxy(url).unwrap_or_else(Provider::ProxyConfigError));
             }
             clients
         }
@@ -129,6 +137,7 @@ fn config_error(message: impl Into<String>) -> RlmError {
 pub(crate) enum Provider {
     Service(Arc<dyn LlmClient>),
     Http(HttpProvider),
+    ProxyConfigError(RlmError),
 }
 
 impl Provider {
@@ -136,12 +145,14 @@ impl Provider {
         match self {
             Self::Service(client) => client.name(),
             Self::Http(client) => client.name,
+            Self::ProxyConfigError(_) => "external_proxy_llm",
         }
     }
 
     async fn attempt(&self, messages: Vec<Value>, opts: ChatOptions) -> Result<String, Failure> {
         match self {
             Self::Http(client) => client.chat_completion(messages, opts).await,
+            Self::ProxyConfigError(error) => Err(Failure::terminal(error.to_string())),
             Self::Service(client) => {
                 // The service trait can erase transport errors. This path has
                 // one selected backend, and its errors are surfaced directly.
@@ -167,7 +178,7 @@ impl Failure {
         }
     }
 
-    fn http(error: reqwest::Error) -> Self {
+    fn http(error: reqwest::Error, awaiting_headers: bool) -> Self {
         let connecting = error.is_connect();
         let mut transport = error.is_timeout();
         let error = error.without_url();
@@ -186,7 +197,11 @@ impl Failure {
                         | ErrorKind::NetworkDown
                         | ErrorKind::BrokenPipe
                 )
-            }) || (connecting && error.to_string() == "dns error");
+            }) || (connecting && error.to_string() == "dns error")
+                || (awaiting_headers
+                    && error
+                        .downcast_ref::<hyper::Error>()
+                        .is_some_and(hyper::Error::is_incomplete_message));
             cause.push_str(&format!(": {error}"));
             source = error.source();
         }
@@ -206,6 +221,13 @@ pub(crate) async fn chat_completion(
     let mut failures = Vec::new();
     for client in clients {
         match client.attempt(messages.clone(), opts.clone()).await {
+            Ok(response) if response.is_empty() => {
+                failures.push(format!(
+                    "{}: response has empty message content",
+                    client.name()
+                ));
+                break;
+            }
             Ok(response) => return Ok(response),
             Err(error) => {
                 failures.push(format!("{}: {}", client.name(), error.cause));
@@ -313,7 +335,13 @@ impl HttpProvider {
         let probe = async {
             let response = self.http.get(url).send().await?.error_for_status()?;
             let body: Value = response.json().await?;
-            Ok::<_, reqwest::Error>(body["models"].is_array())
+            Ok::<_, reqwest::Error>(body["models"].as_array().is_some_and(|models| {
+                models.iter().any(|model| {
+                    ["name", "model"]
+                        .iter()
+                        .any(|field| model.get(field).and_then(Value::as_str) == Some(&self.model))
+                })
+            }))
         };
         matches!(
             tokio::time::timeout(PROBE_DEADLINE, probe).await,
@@ -390,7 +418,10 @@ impl HttpProvider {
         if let Some(key) = &self.key {
             request = request.bearer_auth(key);
         }
-        let response = request.send().await.map_err(Failure::http)?;
+        let response = request
+            .send()
+            .await
+            .map_err(|error| Failure::http(error, true))?;
         let status = response.status();
         if !status.is_success() {
             // Once the provider has rejected the request, a stalled error body
@@ -402,7 +433,10 @@ impl HttpProvider {
                 format!("{status}: {}", self.redact_key(cause))
             }));
         }
-        let response: Value = response.json().await.map_err(Failure::http)?;
+        let response: Value = response
+            .json()
+            .await
+            .map_err(|error| Failure::http(error, false))?;
         if let Some(error) = response.get("error").filter(|error| !error.is_null()) {
             return Err(Failure::terminal(self.redact_key(error.to_string())));
         }

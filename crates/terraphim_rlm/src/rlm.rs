@@ -831,6 +831,12 @@ impl TerraphimRlm {
         Ok(())
     }
 
+    /// Check whether a session can accept a query.
+    pub fn validate_session(&self, session_id: &SessionId) -> RlmResult<()> {
+        self.session_manager.validate_session(session_id)?;
+        Ok(())
+    }
+
     /// Query the LLM directly (without the full query loop).
     ///
     /// This is useful for one-off LLM queries that don't need VM execution.
@@ -848,8 +854,7 @@ impl TerraphimRlm {
         session_id: &SessionId,
         prompt: &str,
     ) -> RlmResult<LlmQueryResult> {
-        // Validate session
-        self.session_manager.validate_session(session_id)?;
+        self.validate_session(session_id)?;
 
         // Make the LLM query via the bridge
         let request = crate::llm_bridge::QueryRequest {

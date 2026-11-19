@@ -24,9 +24,13 @@ fn cli() -> Command {
     cmd
 }
 
-async fn query(mut cmd: Command) -> std::process::Output {
+async fn query(cmd: Command) -> std::process::Output {
+    query_in_session(cmd, "auto").await
+}
+
+async fn query_in_session(mut cmd: Command, session_id: &str) -> std::process::Output {
     let mut child = cmd
-        .args(["query", "--session-id", "auto"])
+        .args(["query", "--session-id", session_id])
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
@@ -47,7 +51,7 @@ async fn serve_chat(
     request_line: &str,
     authorization: Option<&str>,
     model: &str,
-    response: &str,
+    response: Option<&str>,
 ) {
     let (stream, _) = listener.accept().await.unwrap();
     let mut stream = BufReader::new(stream);
@@ -79,6 +83,10 @@ async fn serve_chat(
     assert_eq!(body["model"], model);
     assert_eq!(body["messages"][0]["content"], "fixture prompt");
 
+    let Some(response) = response else {
+        stream.shutdown().await.unwrap();
+        return;
+    };
     stream.write_all(format!(
         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len()
@@ -111,7 +119,7 @@ async fn query_discovers_authenticated_proxy_when_ollama_stalls() {
         "POST /v1/chat/completions HTTP/1.1\r\n",
         Some("Bearer proxy-fixture"),
         "auto",
-        r#"{"choices":[{"message":{"content":"automatic proxy response"}}]}"#,
+        Some(r#"{"choices":[{"message":{"content":"automatic proxy response"}}]}"#),
     ));
 
     let output = query(cmd).await;
@@ -181,7 +189,7 @@ async fn configured_ollama_model_completes_through_legacy_genai_endpoint() {
         "POST http://localhost:11434/api/chat HTTP/1.1\r\n",
         None,
         "gemma3:270m",
-        r#"{"message":{"content":"configured model response"},"done_reason":"stop"}"#,
+        Some(r#"{"message":{"content":"configured model response"},"done_reason":"stop"}"#),
     ));
 
     let output = query(cmd).await;
@@ -210,4 +218,179 @@ async fn non_query_command_skips_provider_configuration() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!String::from_utf8_lossy(&output.stderr).contains("invalid-provider-fixture"));
+}
+
+async fn serve_catalog(listener: &TcpListener, body: &str) {
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut stream = BufReader::new(stream);
+    let mut line = String::new();
+    stream.read_line(&mut line).await.unwrap();
+    assert_eq!(line, "GET /api/tags HTTP/1.1\r\n");
+    loop {
+        line.clear();
+        assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+        if line == "\r\n" {
+            break;
+        }
+    }
+    stream
+        .write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn automatic_query_skips_ollama_without_selected_model() {
+    let ollama = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cmd = cli();
+    cmd.env("RLM_OLLAMA_ADDR", ollama.local_addr().unwrap().to_string())
+        .env(
+            "LLM_PROXY_URL",
+            format!("http://{}", proxy.local_addr().unwrap()),
+        );
+
+    let output = async {
+        tokio::join!(
+            query(cmd),
+            serve_catalog(&ollama, r#"{"models":[{"name":"another:latest"}]}"#),
+            serve_chat(
+                proxy,
+                "POST /v1/chat/completions HTTP/1.1\r\n",
+                None,
+                "auto",
+                Some(r#"{"choices":[{"message":{"content":"proxy response"}}]}"#),
+            ),
+        )
+        .0
+    };
+    let output = tokio::time::timeout(TEST_DEADLINE, output).await.unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), ollama.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn automatic_query_falls_back_after_close_without_headers() {
+    let ollama = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cmd = cli();
+    cmd.env("RLM_OLLAMA_ADDR", ollama.local_addr().unwrap().to_string())
+        .env(
+            "LLM_PROXY_URL",
+            format!("http://{}", proxy.local_addr().unwrap()),
+        );
+
+    let (output, (), ()) = tokio::time::timeout(TEST_DEADLINE, async {
+        tokio::join!(
+            query(cmd),
+            async {
+                serve_catalog(&ollama, r#"{"models":[{"model":"gemma3:270m"}]}"#).await;
+                serve_chat(
+                    ollama,
+                    "POST /api/chat HTTP/1.1\r\n",
+                    None,
+                    "gemma3:270m",
+                    None,
+                )
+                .await;
+            },
+            serve_chat(
+                proxy,
+                "POST /v1/chat/completions HTTP/1.1\r\n",
+                None,
+                "auto",
+                Some(r#"{"choices":[{"message":{"content":"proxy response"}}]}"#),
+            ),
+        )
+    })
+    .await
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["data"]["response"], "proxy response");
+}
+
+#[tokio::test]
+async fn automatic_query_reports_proxy_config_error_only_if_reached() {
+    for response in [
+        Some(r#"{"message":{"content":"Ollama response"}}"#),
+        None,
+        Some(r#"{"message":{"content":""}}"#),
+    ] {
+        let ollama = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut cmd = cli();
+        cmd.env("RLM_OLLAMA_ADDR", ollama.local_addr().unwrap().to_string())
+            .env("LLM_PROXY_URL", "invalid-proxy-url");
+
+        let (output, ()) = tokio::time::timeout(TEST_DEADLINE, async {
+            tokio::join!(query(cmd), async {
+                serve_catalog(&ollama, r#"{"models":[{"name":"gemma3:270m"}]}"#).await;
+                serve_chat(
+                    ollama,
+                    "POST /api/chat HTTP/1.1\r\n",
+                    None,
+                    "gemma3:270m",
+                    response,
+                )
+                .await;
+            })
+        })
+        .await
+        .unwrap();
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        match response {
+            None => assert!(
+                !output.status.success() && stderr.contains("external_proxy_llm: invalid URL"),
+                "{stderr}"
+            ),
+            Some(body) if body.contains("Ollama response") => {
+                assert!(output.status.success(), "{stderr}");
+                let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(result["data"]["response"], "Ollama response");
+            }
+            Some(_) => {
+                assert!(
+                    !output.status.success()
+                        && stderr.contains("ollama: response has empty message content"),
+                    "{stderr}"
+                );
+                assert!(!stderr.contains("invalid URL"), "{stderr}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn invalid_query_sessions_skip_discovery() {
+    for (session_id, expected) in [
+        ("invalid-session", "invalid"),
+        ("01ARZ3NDEKTSV4RRFFQ69G5FAV", "Session not found"),
+    ] {
+        let mut cmd = cli();
+        cmd.env("RLM_PROVIDER", "provider-discovery-fixture");
+        let output = query_in_session(cmd, session_id).await;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(stderr.contains(expected), "{stderr}");
+        assert!(!stderr.contains("provider-discovery-fixture"), "{stderr}");
+    }
 }

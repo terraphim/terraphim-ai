@@ -152,23 +152,27 @@ async fn handle_query(
 ) -> Result<CliResponse, Box<dyn std::error::Error>> {
     let req: QueryRequest = read_stdin_json()?;
 
-    #[cfg(feature = "llm")]
-    let rlm = {
-        let mut rlm = rlm;
-        rlm.auto_configure_llm().await?;
-        rlm
-    };
-
     let (sid, auto_created) = resolve_session(&rlm, session_id).await?;
+    rlm.validate_session(&sid)?;
 
-    info!("Querying LLM in session {}", sid);
-    let result = rlm.query_llm(&sid, &req.prompt).await?;
+    #[cfg(feature = "llm")]
+    let mut rlm = rlm;
+
+    let result = async {
+        #[cfg(feature = "llm")]
+        rlm.auto_configure_llm().await?;
+
+        info!("Querying LLM in session {}", sid);
+        rlm.query_llm(&sid, &req.prompt).await
+    }
+    .await;
 
     // Cleanup auto-created session
     if auto_created {
         let _ = rlm.destroy_session(&sid).await;
     }
 
+    let result = result?;
     let response = QueryResponse {
         response: result.response,
         tokens_used: result.tokens_used,
