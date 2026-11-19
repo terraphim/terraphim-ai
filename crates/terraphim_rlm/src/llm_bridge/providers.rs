@@ -246,9 +246,7 @@ pub(crate) async fn chat_completion(
                 continue;
             }
             Provider::Http(client) => client.chat_completion(messages.clone(), opts.clone()).await,
-            Provider::GenAi(client) => {
-                client.chat_completion(messages.clone(), opts.clone()).await
-            }
+            Provider::GenAi(client) => client.chat_completion(messages.clone(), opts.clone()).await,
             Provider::Service(client) => {
                 // The service trait can erase transport errors. This path has
                 // one selected backend, and its errors are surfaced directly.
@@ -349,7 +347,8 @@ impl GenAiProvider {
             genai::Error::WebModelCall {
                 webc_error: WebError::ResponseFailedStatus { status, .. },
                 ..
-            } | genai::Error::HttpError { status, .. } => {
+            }
+            | genai::Error::HttpError { status, .. } => {
                 Failure::terminal(format!("{status}: provider rejected the request"))
             }
             genai::Error::ChatResponseGeneration { response_body, .. }
@@ -359,8 +358,8 @@ impl GenAiProvider {
             }
             genai::Error::ChatResponseGeneration { .. }
             | genai::Error::WebModelCall {
-                webc_error: WebError::ResponseFailedInvalidJson { .. }
-                    | WebError::ResponseFailedNotJson { .. },
+                webc_error:
+                    WebError::ResponseFailedInvalidJson { .. } | WebError::ResponseFailedNotJson { .. },
                 ..
             } => Failure::terminal(
                 "provider returned a malformed response (exact status unavailable)",

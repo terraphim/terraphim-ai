@@ -234,7 +234,11 @@ async fn provider_errors_keep_query_content_out_of_cli_output() {
     for service_builder in [false, true] {
         for (status, cause, include_content) in [
             ("400 Bad Request", "provider rejected the request", false),
-            ("503 Service Unavailable", "provider rejected the request", false),
+            (
+                "503 Service Unavailable",
+                "provider rejected the request",
+                false,
+            ),
             ("200 OK", "provider returned an error", false),
             ("200 OK", "provider returned an error", true),
             ("201 Created", "provider returned an error", false),
