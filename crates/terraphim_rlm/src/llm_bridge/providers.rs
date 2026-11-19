@@ -291,6 +291,9 @@ pub(crate) struct GenAiProvider {
 }
 
 impl GenAiProvider {
+    const ERROR_BODY_CAUSE: &str =
+        "provider returned a successful response carrying an error body (exact status unavailable)";
+
     async fn chat_completion(
         &self,
         messages: Vec<Value>,
@@ -328,11 +331,13 @@ impl GenAiProvider {
             .as_ref()
             .is_some_and(|body| body.get("error").is_some())
         {
-            return Err(Failure::terminal("200 OK: provider returned an error"));
+            return Err(Failure::terminal(Self::ERROR_BODY_CAUSE));
         }
         let content = response.content.joined_texts().unwrap_or_default();
         if content.is_empty() {
-            return Err(Failure::terminal("200 OK: response has empty message content"));
+            return Err(Failure::terminal(
+                "response has empty message content (exact status unavailable)",
+            ));
         }
         Ok(content)
     }
@@ -350,14 +355,16 @@ impl GenAiProvider {
             genai::Error::ChatResponseGeneration { response_body, .. }
                 if response_body.get("error").is_some() =>
             {
-                Failure::terminal("200 OK: provider returned an error")
+                Failure::terminal(Self::ERROR_BODY_CAUSE)
             }
             genai::Error::ChatResponseGeneration { .. }
             | genai::Error::WebModelCall {
                 webc_error: WebError::ResponseFailedInvalidJson { .. }
                     | WebError::ResponseFailedNotJson { .. },
                 ..
-            } => Failure::terminal("2xx: provider returned a malformed response"),
+            } => Failure::terminal(
+                "provider returned a malformed response (exact status unavailable)",
+            ),
             _ => Failure::terminal("provider request failed"),
         }
     }

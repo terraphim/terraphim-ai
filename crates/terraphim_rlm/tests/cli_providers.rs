@@ -237,6 +237,8 @@ async fn provider_errors_keep_query_content_out_of_cli_output() {
             ("503 Service Unavailable", "provider rejected the request", false),
             ("200 OK", "provider returned an error", false),
             ("200 OK", "provider returned an error", true),
+            ("201 Created", "provider returned an error", false),
+            ("201 Created", "provider returned an error", true),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
@@ -290,7 +292,15 @@ async fn provider_errors_keep_query_content_out_of_cli_output() {
             assert!(!output.status.success());
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(stderr.contains(&format!("{name}: {status}: {cause}")));
+            if service_builder && status.starts_with('2') {
+                assert!(stderr.contains(
+                    "genai: provider returned a successful response carrying an error body (exact status unavailable)"
+                ));
+                assert!(!stderr.contains("200 OK"));
+                assert!(!stderr.contains("201 Created"));
+            } else {
+                assert!(stderr.contains(&format!("{name}: {status}: {cause}")));
+            }
             for marker in ["fixture prompt", ANSWER_MARKER, "proxy-fixture"] {
                 assert!(!stderr.contains(marker));
                 assert!(!stdout.contains(marker));
