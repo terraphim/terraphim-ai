@@ -8558,6 +8558,7 @@ dependencies = [
  "dashmap 6.2.1",
  "env_logger",
  "futures",
+ "genai",
  "hyper",
  "hyper-util",
  "jiff",
@@ -8582,6 +8583,7 @@ dependencies = [
  "tokio",
  "tokio-test",
  "tokio-util",
+ "tracing",
  "ulid",
  "wait-timeout",
 ]

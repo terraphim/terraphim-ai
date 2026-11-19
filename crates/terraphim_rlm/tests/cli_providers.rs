@@ -57,6 +57,25 @@ async fn serve_chat(
     model: &str,
     response: Option<&str>,
 ) {
+    serve_chat_response(
+        listener,
+        request_line,
+        authorization,
+        model,
+        "200 OK",
+        response,
+    )
+    .await;
+}
+
+async fn serve_chat_response(
+    listener: TcpListener,
+    request_line: &str,
+    authorization: Option<&str>,
+    model: &str,
+    status: &str,
+    response: Option<&str>,
+) {
     let (stream, _) = listener.accept().await.unwrap();
     let mut stream = BufReader::new(stream);
     let mut request = String::new();
@@ -92,7 +111,7 @@ async fn serve_chat(
         return;
     };
     stream.write_all(format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
         response.len()
     ).as_bytes()).await.unwrap();
 }
@@ -207,6 +226,78 @@ async fn configured_ollama_model_completes_through_legacy_genai_endpoint() {
     let response: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(response["data"]["response"], "configured model response");
     proxy.await.unwrap();
+}
+
+#[tokio::test]
+async fn provider_errors_keep_query_content_out_of_cli_output() {
+    const ANSWER_MARKER: &str = "fixture private answer";
+    for service_builder in [false, true] {
+        for (status, cause, include_content) in [
+            ("400 Bad Request", "provider rejected the request", false),
+            ("503 Service Unavailable", "provider rejected the request", false),
+            ("200 OK", "provider returned an error", false),
+            ("200 OK", "provider returned an error", true),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let mut cmd = cli();
+            cmd.env("RUST_LOG", "trace");
+            let (name, request_line, authorization, model) = if service_builder {
+                cmd.env("RLM_MODEL", "ollama::gemma3:270m")
+                    .env("HTTP_PROXY", url)
+                    .env_remove("http_proxy")
+                    .env_remove("no_proxy")
+                    .env_remove("NO_PROXY");
+                (
+                    "genai",
+                    "POST http://localhost:11434/api/chat HTTP/1.1\r\n",
+                    None,
+                    "gemma3:270m",
+                )
+            } else {
+                cmd.env("RLM_PROVIDER", "proxy")
+                    .env("LLM_PROXY_URL", url)
+                    .env("LLM_PROXY_API_KEY", "proxy-fixture");
+                (
+                    "external_proxy_llm",
+                    "POST /v1/chat/completions HTTP/1.1\r\n",
+                    Some("Bearer proxy-fixture"),
+                    "auto",
+                )
+            };
+            let mut body = serde_json::json!({
+                "error": format!("fixture prompt {ANSWER_MARKER} proxy-fixture")
+            });
+            if include_content {
+                let message = serde_json::json!({"content": ANSWER_MARKER});
+                body["message"] = message.clone();
+                body["done_reason"] = "stop".into();
+                body["choices"] = serde_json::json!([{"message": message}]);
+            }
+            let server = tokio::spawn(async move {
+                serve_chat_response(
+                    listener,
+                    request_line,
+                    authorization,
+                    model,
+                    status,
+                    Some(&body.to_string()),
+                )
+                .await;
+            });
+
+            let output = query(cmd).await;
+            assert!(!output.status.success());
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(stderr.contains(&format!("{name}: {status}: {cause}")));
+            for marker in ["fixture prompt", ANSWER_MARKER, "proxy-fixture"] {
+                assert!(!stderr.contains(marker));
+                assert!(!stdout.contains(marker));
+            }
+            server.await.unwrap();
+        }
+    }
 }
 
 #[tokio::test]
@@ -388,7 +479,7 @@ async fn check_deferred_config_error(url_var: &str, provider: &str) {
             Some(_) => {
                 assert!(
                     !output.status.success()
-                        && stderr.contains("ollama: response has empty message content"),
+                        && stderr.contains("ollama: 200 OK: response has empty message content"),
                     "{stderr}"
                 );
                 assert!(!stderr.contains("invalid URL"), "{stderr}");

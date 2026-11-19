@@ -12,12 +12,14 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use genai::chat::{ChatMessage, ChatRequest};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use terraphim_config::Role;
 use terraphim_config::llm_router::{LlmRouterConfig, RouterMode, RouterStrategy};
 use terraphim_service::llm::{ChatOptions, LlmClient, build_llm_from_role};
+use tracing::instrument::WithSubscriber;
 
 use crate::error::{RlmError, RlmResult};
 
@@ -114,7 +116,7 @@ fn service_provider(model: Option<String>, explicit: bool) -> Option<Provider> {
     if explicit {
         role.extra.insert("llm_provider".into(), json!("genai"));
     }
-    if let Some(model) = model {
+    if let Some(model) = &model {
         role.extra.insert("llm_model".into(), json!(model));
     }
     let strategy = match std::env::var("RLM_ROUTER_STRATEGY").as_deref() {
@@ -130,7 +132,17 @@ fn service_provider(model: Option<String>, explicit: bool) -> Option<Provider> {
         mode: RouterMode::Library,
         ..Default::default()
     });
-    build_llm_from_role(&role).map(Provider::Service)
+    let client = build_llm_from_role(&role)?;
+    // The service trait returns only text and flattens GenAI errors. Keep
+    // the builder's selection, but inspect the GenAI response before it is erased.
+    if client.name() == "genai" {
+        Some(Provider::GenAi(GenAiProvider {
+            client: genai::Client::default(),
+            model: model.unwrap_or_else(|| "ollama/gemma3:270m".into()),
+        }))
+    } else {
+        Some(Provider::Service(client))
+    }
 }
 
 fn config_error(message: impl Into<String>) -> RlmError {
@@ -141,6 +153,7 @@ fn config_error(message: impl Into<String>) -> RlmError {
 
 pub(crate) enum Provider {
     Service(Arc<dyn LlmClient>),
+    GenAi(GenAiProvider),
     Http(HttpProvider),
     ConfigError(&'static str, RlmError),
 }
@@ -149,6 +162,7 @@ impl Provider {
     fn name(&self) -> &'static str {
         match self {
             Self::Service(client) => client.name(),
+            Self::GenAi(_) => "genai",
             Self::Http(client) => client.name,
             Self::ConfigError(name, _) => name,
         }
@@ -170,13 +184,14 @@ impl Failure {
 
     fn http(error: reqwest::Error, awaiting_headers: bool) -> Self {
         let connecting = error.is_connect();
-        let mut transport = error.is_timeout();
-        let error = error.without_url();
-        let mut cause = error.to_string();
+        let timed_out = error.is_timeout();
+        let mut transport = timed_out;
+        let mut refused = false;
         let mut source = error.source();
         while let Some(error) = source {
-            transport |= error.downcast_ref::<std::io::Error>().is_some_and(|error| {
-                matches!(
+            if let Some(error) = error.downcast_ref::<std::io::Error>() {
+                refused |= error.kind() == ErrorKind::ConnectionRefused;
+                transport |= matches!(
                     error.kind(),
                     ErrorKind::ConnectionRefused
                         | ErrorKind::ConnectionReset
@@ -186,16 +201,30 @@ impl Failure {
                         | ErrorKind::NetworkUnreachable
                         | ErrorKind::NetworkDown
                         | ErrorKind::BrokenPipe
-                )
-            }) || (connecting && error.to_string() == "dns error")
+                );
+            }
+            transport |= (connecting && error.to_string() == "dns error")
                 || (awaiting_headers
                     && error
                         .downcast_ref::<hyper::Error>()
                         .is_some_and(hyper::Error::is_incomplete_message));
-            cause.push_str(&format!(": {error}"));
             source = error.source();
         }
-        Self { transport, cause }
+        let cause = if timed_out {
+            "provider deadline exceeded"
+        } else if refused {
+            "Connection refused"
+        } else if error.is_decode() {
+            "provider returned a malformed response"
+        } else if transport {
+            "provider connection failed"
+        } else {
+            "provider request failed"
+        };
+        Self {
+            transport,
+            cause: cause.into(),
+        }
     }
 }
 
@@ -217,6 +246,9 @@ pub(crate) async fn chat_completion(
                 continue;
             }
             Provider::Http(client) => client.chat_completion(messages.clone(), opts.clone()).await,
+            Provider::GenAi(client) => {
+                client.chat_completion(messages.clone(), opts.clone()).await
+            }
             Provider::Service(client) => {
                 // The service trait can erase transport errors. This path has
                 // one selected backend, and its errors are surfaced directly.
@@ -226,7 +258,7 @@ pub(crate) async fn chat_completion(
                 )
                 .await
                 {
-                    Ok(result) => result.map_err(|error| Failure::terminal(error.to_string())),
+                    Ok(result) => result.map_err(|_| Failure::terminal("provider request failed")),
                     Err(_) => Err(Failure::terminal("provider deadline exceeded")),
                 }
             }
@@ -251,6 +283,84 @@ pub(crate) async fn chat_completion(
     Err(RlmError::LlmCallFailed {
         message: failures.join("; "),
     })
+}
+
+pub(crate) struct GenAiProvider {
+    client: genai::Client,
+    model: String,
+}
+
+impl GenAiProvider {
+    async fn chat_completion(
+        &self,
+        messages: Vec<Value>,
+        opts: ChatOptions,
+    ) -> Result<String, Failure> {
+        let messages = messages
+            .iter()
+            .filter_map(|message| {
+                let content = message.get("content")?.as_str()?;
+                Some(match message.get("role")?.as_str()? {
+                    "system" => ChatMessage::system(content),
+                    "assistant" => ChatMessage::assistant(content),
+                    _ => ChatMessage::user(content),
+                })
+            })
+            .collect();
+        let mut options = genai::chat::ChatOptions::default().with_capture_raw_body(true);
+        if let Some(max_tokens) = opts.max_tokens {
+            options = options.with_max_tokens(max_tokens);
+        }
+        if let Some(temperature) = opts.temperature {
+            options = options.with_temperature(f64::from(temperature));
+        }
+        // GenAI traces raw provider bodies. Disable its tracing for this request.
+        let request = self
+            .client
+            .exec_chat(&self.model, ChatRequest::new(messages), Some(&options))
+            .with_subscriber(tracing::Dispatch::none());
+        let response = tokio::time::timeout(ATTEMPT_DEADLINE, request)
+            .await
+            .map_err(|_| Failure::terminal("provider deadline exceeded"))?
+            .map_err(Self::failure)?;
+        if response
+            .captured_raw_body
+            .as_ref()
+            .is_some_and(|body| body.get("error").is_some())
+        {
+            return Err(Failure::terminal("200 OK: provider returned an error"));
+        }
+        let content = response.content.joined_texts().unwrap_or_default();
+        if content.is_empty() {
+            return Err(Failure::terminal("200 OK: response has empty message content"));
+        }
+        Ok(content)
+    }
+
+    fn failure(error: genai::Error) -> Failure {
+        use genai::webc::Error as WebError;
+
+        match error {
+            genai::Error::WebModelCall {
+                webc_error: WebError::ResponseFailedStatus { status, .. },
+                ..
+            } | genai::Error::HttpError { status, .. } => {
+                Failure::terminal(format!("{status}: provider rejected the request"))
+            }
+            genai::Error::ChatResponseGeneration { response_body, .. }
+                if response_body.get("error").is_some() =>
+            {
+                Failure::terminal("200 OK: provider returned an error")
+            }
+            genai::Error::ChatResponseGeneration { .. }
+            | genai::Error::WebModelCall {
+                webc_error: WebError::ResponseFailedInvalidJson { .. }
+                    | WebError::ResponseFailedNotJson { .. },
+                ..
+            } => Failure::terminal("2xx: provider returned a malformed response"),
+            _ => Failure::terminal("provider request failed"),
+        }
+    }
 }
 
 pub(crate) struct HttpProvider {
@@ -431,33 +541,42 @@ impl HttpProvider {
         if let Some(key) = &self.key {
             request = request.bearer_auth(key);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|error| Failure::http(error, true))?;
-        let status = response.status();
-        if !status.is_success() {
-            // Once the provider has rejected the request, a stalled error body
-            // must not turn that rejection into a transport failure.
-            let cause = response.text().await.unwrap_or_default();
-            return Err(Failure::terminal(if cause.is_empty() {
-                status.to_string()
-            } else {
-                format!("{status}: {}", self.redact_key(cause))
-            }));
+        let result = async {
+            let response = request
+                .send()
+                .await
+                .map_err(|error| Failure::http(error, true))?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(Failure::terminal(format!(
+                    "{status}: provider rejected the request"
+                )));
+            }
+            let response: Value = response.json().await.map_err(|error| {
+                let mut failure = Failure::http(error, false);
+                failure.cause = format!("{status}: {}", failure.cause);
+                failure
+            })?;
+            if response.get("error").is_some() {
+                return Err(Failure::terminal(format!(
+                    "{status}: provider returned an error"
+                )));
+            }
+            match response.pointer(content_path).and_then(Value::as_str) {
+                Some("") => Err(Failure::terminal(format!(
+                    "{status}: response has empty message content"
+                ))),
+                Some(content) => Ok(content.to_owned()),
+                None => Err(Failure::terminal(format!(
+                    "{status}: response is missing message content"
+                ))),
+            }
         }
-        let response: Value = response
-            .json()
-            .await
-            .map_err(|error| Failure::http(error, false))?;
-        if let Some(error) = response.get("error").filter(|error| !error.is_null()) {
-            return Err(Failure::terminal(self.redact_key(error.to_string())));
-        }
-        response
-            .pointer(content_path)
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| Failure::terminal("response is missing message content"))
+        .await;
+        result.map_err(|mut failure| {
+            failure.cause = self.redact_key(failure.cause);
+            failure
+        })
     }
 
     fn redact_key(&self, cause: String) -> String {
@@ -615,7 +734,7 @@ mod tests {
             "{error}"
         );
         assert!(
-            error.contains("openrouter: 401 Unauthorized: bad auth"),
+            error.contains("openrouter: 401 Unauthorized: provider rejected the request"),
             "{error}"
         );
         server.await.unwrap();
