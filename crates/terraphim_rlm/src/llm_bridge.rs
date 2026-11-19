@@ -29,6 +29,9 @@ use crate::error::{RlmError, RlmResult};
 use crate::session::SessionManager;
 use crate::types::{LlmQuery, SessionId};
 
+#[cfg(feature = "llm")]
+pub(crate) mod providers;
+
 /// Request body for single LLM query.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryRequest {
@@ -123,10 +126,9 @@ pub struct LlmBridge {
     session_manager: Arc<SessionManager>,
     /// Budget trackers per session.
     budget_trackers: dashmap::DashMap<SessionId, Arc<BudgetTracker>>,
-    /// Optional real LLM client.  When `None`, `query()` returns
-    /// `LlmNotConfigured` instead of a silent stub.
+    /// LLM clients in the order queries should try them.
     #[cfg(feature = "llm")]
-    llm_client: Option<Arc<dyn terraphim_service::llm::LlmClient>>,
+    llm_clients: Vec<providers::Provider>,
 }
 
 impl LlmBridge {
@@ -138,7 +140,7 @@ impl LlmBridge {
             session_manager,
             budget_trackers: dashmap::DashMap::new(),
             #[cfg(feature = "llm")]
-            llm_client: None,
+            llm_clients: Vec::new(),
         }
     }
 
@@ -149,11 +151,24 @@ impl LlmBridge {
         session_manager: Arc<SessionManager>,
         client: Arc<dyn terraphim_service::llm::LlmClient>,
     ) -> Self {
+        Self::with_llm_clients(
+            config,
+            session_manager,
+            vec![providers::Provider::Service(client)],
+        )
+    }
+
+    #[cfg(feature = "llm")]
+    pub(crate) fn with_llm_clients(
+        config: LlmBridgeConfig,
+        session_manager: Arc<SessionManager>,
+        llm_clients: Vec<providers::Provider>,
+    ) -> Self {
         Self {
             config,
             session_manager,
             budget_trackers: dashmap::DashMap::new(),
-            llm_client: Some(client),
+            llm_clients,
         }
     }
 
@@ -212,33 +227,24 @@ impl LlmBridge {
         let start = std::time::Instant::now();
 
         #[cfg(feature = "llm")]
-        let response_text = match &self.llm_client {
-            Some(client) => {
-                let chat_opts = terraphim_service::llm::ChatOptions {
-                    max_tokens: request.max_tokens,
-                    temperature: request.temperature,
-                };
-                let messages = vec![serde_json::json!({
-                    "role": "user",
-                    "content": request.prompt
-                })];
-                client
-                    .chat_completion(messages, chat_opts)
-                    .await
-                    .map_err(|e| RlmError::LlmCallFailed {
-                        message: e.to_string(),
-                    })?
-            }
-            None => {
-                return Err(RlmError::LlmNotConfigured);
-            }
-        };
+        let response = providers::chat_completion(
+            &self.llm_clients,
+            vec![serde_json::json!({
+                "role": "user",
+                "content": request.prompt
+            })],
+            terraphim_service::llm::ChatOptions {
+                max_tokens: request.max_tokens,
+                temperature: request.temperature,
+            },
+        )
+        .await;
 
         #[cfg(not(feature = "llm"))]
-        {
-            let _request = request;
-            return Err(RlmError::LlmNotConfigured);
-        }
+        let response: RlmResult<String> = Err(RlmError::LlmNotConfigured);
+
+        budget.pop_recursion();
+        let response_text = response?;
 
         // Estimate tokens (1 token ~= 4 chars for English text)
         let estimated_tokens = (request.prompt.len() / 4 + response_text.len() / 4) as u64;
@@ -247,9 +253,6 @@ impl LlmBridge {
         budget.add_tokens(estimated_tokens)?;
 
         let time_ms = start.elapsed().as_millis() as u64;
-
-        // Pop recursion depth
-        budget.pop_recursion();
 
         Ok(QueryResponse {
             response: response_text,

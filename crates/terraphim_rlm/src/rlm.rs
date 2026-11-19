@@ -831,6 +831,12 @@ impl TerraphimRlm {
         Ok(())
     }
 
+    /// Check whether a session can accept a query.
+    pub fn validate_session(&self, session_id: &SessionId) -> RlmResult<()> {
+        self.session_manager.validate_session(session_id)?;
+        Ok(())
+    }
+
     /// Query the LLM directly (without the full query loop).
     ///
     /// This is useful for one-off LLM queries that don't need VM execution.
@@ -848,8 +854,7 @@ impl TerraphimRlm {
         session_id: &SessionId,
         prompt: &str,
     ) -> RlmResult<LlmQueryResult> {
-        // Validate session
-        self.session_manager.validate_session(session_id)?;
+        self.validate_session(session_id)?;
 
         // Make the LLM query via the bridge
         let request = crate::llm_bridge::QueryRequest {
@@ -918,41 +923,35 @@ impl TerraphimRlm {
         ));
     }
 
-    /// Auto-detect and configure the best available LLM provider(s).
+    /// Configure LLM providers for RLM queries.
     ///
-    /// Three-tier provider discovery:
-    /// 1. Env vars: `RLM_PROVIDER`, `RLM_MODEL`, `RLM_OPENROUTER_MODEL`
-    /// 2. Ollama (localhost:11434) -- local, free, fast
-    /// 3. OpenRouter (cloud) -- free tier, capability routing fallback
+    /// Set `RLM_PROVIDER` to use only `ollama`, `openrouter`, `genai`, or `proxy`.
+    /// `RLM_MODEL` sets the Ollama or GenAI model, and
+    /// `RLM_OPENROUTER_MODEL` sets the OpenRouter model.
+    /// The proxy uses `LLM_PROXY_URL` (default `http://127.0.0.1:3456`)
+    /// and authenticates with `LLM_PROXY_API_KEY`. Authenticated remote proxy
+    /// URLs require HTTPS.
     ///
-    /// When both providers are available, wraps them in a capability-based
-    /// router (`RouterBridgeLlmClient`) so simple tasks hit Ollama and
-    /// complex tasks (security audit, architecture review) hit OpenRouter.
-    ///
-    /// Requires the `llm` feature.
+    /// Without a provider override, an explicit `RLM_MODEL` uses the existing
+    /// service model selection. With neither set, queries try ready local Ollama,
+    /// configured OpenRouter, then an explicitly configured `LLM_PROXY_URL`.
+    /// Only transport failures advance that discovery list.
+    /// `RLM_OLLAMA_ADDR` overrides the default socket address (127.0.0.1:11434)
+    /// for discovery and explicit `RLM_PROVIDER=ollama`.
     #[cfg(feature = "llm")]
     pub async fn auto_configure_llm(&mut self) -> RlmResult<()> {
-        use terraphim_config::llm_router::{LlmRouterConfig, RouterMode, RouterStrategy};
+        let clients =
+            crate::llm_bridge::providers::from_environment(Self::openrouter_api_key).await?;
+        self.llm_bridge = Arc::new(LlmBridge::with_llm_clients(
+            LlmBridgeConfig::default(),
+            self.session_manager.clone(),
+            clients,
+        ));
+        Ok(())
+    }
 
-        let mut role = terraphim_config::Role::new("rlm-auto".to_string());
-        role.llm_enabled = true;
-
-        // Ollama: cheapest local chat model.
-        // NOTE: we deliberately do NOT set `extra["llm_provider"] = "ollama"`.
-        // Setting it makes `build_llm_from_role` hit an early-return arm
-        // (`build_ollama_from_role(...).or_else(build_openrouter_from_role)`)
-        // where the ollama constructor never fails (no connectivity check), so
-        // the OpenRouter fallback and the `llm_router_enabled` RouterBridge
-        // block are never reached at runtime — see #2894. By leaving the
-        // provider unset, the role falls through to the router path that
-        // honours `llm_router_enabled` and registers both providers.
-        let ollama_model = std::env::var("RLM_MODEL").unwrap_or_else(|_| "gemma3:270m".to_string());
-        role.extra.insert(
-            "llm_model".to_string(),
-            serde_json::Value::String(ollama_model.clone()),
-        );
-        log::info!("RLM auto-configure: ollama model={}", ollama_model);
-
+    #[cfg(feature = "llm")]
+    fn openrouter_api_key() -> Option<String> {
         // OpenRouter: API key from env or 1Password, free tier model.
         //
         // Two-stage guard against the 1Password-hang trap that affected non-tty
@@ -965,7 +964,7 @@ impl TerraphimRlm {
         //
         // Set `RLM_OP_TIMEOUT_SECS=0` to disable the timeout (debugging only).
         // Set `RLM_SKIP_OP=1` to force-skip the 1Password lookup.
-        let or_api_key = std::env::var("OPENROUTER_API_KEY").ok().or_else(|| {
+        std::env::var("OPENROUTER_API_KEY").ok().or_else(|| {
             if std::env::var("RLM_SKIP_OP").ok().as_deref() == Some("1") {
                 log::debug!("RLM auto-configure: RLM_SKIP_OP=1 set, skipping 1Password");
                 return None;
@@ -1063,62 +1062,7 @@ impl TerraphimRlm {
                     None
                 }
             }
-        });
-
-        if let Some(ref key) = or_api_key {
-            let or_model = std::env::var("RLM_OPENROUTER_MODEL")
-                .unwrap_or_else(|_| "meta-llama/llama-3.2-3b-instruct:free".to_string());
-            role.llm_api_key = Some(key.clone());
-            role.llm_model = Some(or_model.clone());
-            // Cache for child processes and build_llm_from_role.
-            //
-            // SAFETY: `set_var` is only unsafe in Rust 2024 because env vars are
-            // process-global and mutating one can race concurrent readers. This
-            // runs once during `auto_configure_llm` (RLM startup initialisation),
-            // before any worker tasks or child processes are spawned, so there are
-            // no concurrent readers of `OPENROUTER_API_KEY` at this point. The
-            // value is propagated to spawned processes intentionally (see comment
-            // above) and the key originates from a trusted source (env var or
-            // 1Password), not untrusted input.
-            unsafe {
-                std::env::set_var("OPENROUTER_API_KEY", key);
-            }
-            log::info!("RLM auto-configure: openrouter model={}", or_model);
-        }
-
-        // Routing: QualityFirst (= CapabilityFirst) for deterministic-rlm-review
-        // Override with RLM_ROUTER_STRATEGY env var
-        let strategy = match std::env::var("RLM_ROUTER_STRATEGY").as_deref() {
-            Ok("cost_first") => RouterStrategy::CostFirst,
-            Ok("balanced") => RouterStrategy::Balanced,
-            Ok("static") => RouterStrategy::Static,
-            _ => RouterStrategy::QualityFirst,
-        };
-        role.llm_router_enabled = true;
-        role.llm_router_config = Some(LlmRouterConfig {
-            enabled: true,
-            strategy,
-            mode: RouterMode::Library,
-            ..Default::default()
-        });
-
-        let client = terraphim_service::llm::build_llm_from_role(&role).ok_or_else(|| {
-            log::warn!("RLM auto-configure: no LLM provider available");
-            RlmError::LlmNotConfigured
-        })?;
-
-        log::info!(
-            "RLM LLM bridge configured: providers={} strategy={:?}",
-            if role.llm_api_key.is_some() {
-                "ollama+openrouter"
-            } else {
-                "ollama"
-            },
-            role.llm_router_config.as_ref().map(|c| &c.strategy)
-        );
-
-        self.set_llm_client(client);
-        Ok(())
+        })
     }
 }
 
@@ -1555,39 +1499,6 @@ mod tests {
     fn test_version() {
         let version = TerraphimRlm::version();
         assert!(!version.is_empty());
-    }
-
-    /// Regression test for #2894: `auto_configure_llm` must NOT set
-    /// `extra["llm_provider"] = "ollama"`. Setting it made
-    /// `build_llm_from_role` hit an early-return arm whose ollama constructor
-    /// never fails (no connectivity check), so the OpenRouter fallback and the
-    /// `llm_router_enabled` RouterBridge block were unreachable at runtime.
-    ///
-    /// This test constructs the same role shape that `auto_configure_llm`
-    /// builds after the fix and asserts the early-return trigger is absent.
-    #[test]
-    fn auto_configure_role_does_not_pin_ollama_provider_extra() {
-        let mut role = terraphim_config::Role::new("rlm-auto".to_string());
-        role.llm_enabled = true;
-        // The fix removed this insert; if it ever returns, the runtime
-        // fallback contract breaks. Mirror the legitimate config here and
-        // prove the provider key is absent.
-        let ollama_model = "gemma3:270m".to_string();
-        role.extra.insert(
-            "llm_model".to_string(),
-            serde_json::Value::String(ollama_model),
-        );
-        assert!(
-            !role.extra.contains_key("llm_provider"),
-            "role.extra must NOT carry llm_provider=ollama; that triggers \
-             build_llm_from_role's early-return arm and bypasses the \
-             llm_router_enabled RouterBridge (see #2894)"
-        );
-        // Sanity: the model config we rely on for the ollama hint is present.
-        assert_eq!(
-            role.extra.get("llm_model").and_then(|v| v.as_str()),
-            Some("gemma3:270m")
-        );
     }
 
     #[cfg(feature = "kg-validation")]
