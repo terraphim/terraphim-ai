@@ -15,6 +15,10 @@ fn cli() -> Command {
     cmd.env_remove("RLM_PROVIDER")
         .env_remove("RLM_MODEL")
         .env_remove("OPENROUTER_API_KEY")
+        .env_remove("OPENROUTER_BASE_URL")
+        .env_remove("RLM_OPENROUTER_MODEL")
+        .env_remove("ANTHROPIC_BASE_URL")
+        .env_remove("ANTHROPIC_AUTH_TOKEN")
         .env_remove("LLM_PROXY_URL")
         .env_remove("LLM_PROXY_API_KEY")
         .env("RLM_SKIP_OP", "1")
@@ -94,11 +98,13 @@ async fn serve_chat(
 }
 
 #[tokio::test]
-async fn query_discovers_authenticated_proxy_when_ollama_stalls() {
+async fn query_uses_authenticated_proxy_when_ollama_stalls_and_openrouter_is_invalid() {
     let ollama = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut cmd = cli();
     cmd.env("RLM_OLLAMA_ADDR", ollama.local_addr().unwrap().to_string())
+        .env("OPENROUTER_API_KEY", "openrouter-fixture")
+        .env("OPENROUTER_BASE_URL", "invalid-openrouter-url")
         .env(
             "LLM_PROXY_URL",
             format!("http://{}", proxy.local_addr().unwrap()),
@@ -330,6 +336,15 @@ async fn automatic_query_falls_back_after_close_without_headers() {
 
 #[tokio::test]
 async fn automatic_query_reports_proxy_config_error_only_if_reached() {
+    check_deferred_config_error("LLM_PROXY_URL", "external_proxy_llm").await;
+}
+
+#[tokio::test]
+async fn automatic_query_reports_openrouter_config_error_only_if_reached() {
+    check_deferred_config_error("OPENROUTER_BASE_URL", "openrouter").await;
+}
+
+async fn check_deferred_config_error(url_var: &str, provider: &str) {
     for response in [
         Some(r#"{"message":{"content":"Ollama response"}}"#),
         None,
@@ -338,7 +353,10 @@ async fn automatic_query_reports_proxy_config_error_only_if_reached() {
         let ollama = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut cmd = cli();
         cmd.env("RLM_OLLAMA_ADDR", ollama.local_addr().unwrap().to_string())
-            .env("LLM_PROXY_URL", "invalid-proxy-url");
+            .env(url_var, "invalid-provider-url");
+        if provider == "openrouter" {
+            cmd.env("OPENROUTER_API_KEY", "openrouter-fixture");
+        }
 
         let (output, ()) = tokio::time::timeout(TEST_DEADLINE, async {
             tokio::join!(query(cmd), async {
@@ -359,7 +377,7 @@ async fn automatic_query_reports_proxy_config_error_only_if_reached() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         match response {
             None => assert!(
-                !output.status.success() && stderr.contains("external_proxy_llm: invalid URL"),
+                !output.status.success() && stderr.contains(&format!("{provider}: invalid URL")),
                 "{stderr}"
             ),
             Some(body) if body.contains("Ollama response") => {
@@ -376,6 +394,48 @@ async fn automatic_query_reports_proxy_config_error_only_if_reached() {
                 assert!(!stderr.contains("invalid URL"), "{stderr}");
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn authenticated_remote_overrides_require_https() {
+    for (provider, url_var, model, host) in [
+        (
+            "openrouter",
+            "OPENROUTER_BASE_URL",
+            "fixture-model",
+            "192.0.2.1",
+        ),
+        (
+            "openrouter",
+            "ANTHROPIC_BASE_URL",
+            "anthropic/claude-fixture",
+            "192.0.2.1",
+        ),
+        (
+            "openrouter",
+            "ANTHROPIC_BASE_URL",
+            "anthropic/claude-fixture",
+            "z.ai.invalid",
+        ),
+        ("proxy", "LLM_PROXY_URL", "fixture-model", "192.0.2.1"),
+    ] {
+        let mut cmd = cli();
+        cmd.env("RLM_PROVIDER", provider)
+            .env(url_var, format!("http://{host}"))
+            .env("RLM_OPENROUTER_MODEL", model)
+            .env("OPENROUTER_API_KEY", "openrouter-fixture")
+            .env("ANTHROPIC_AUTH_TOKEN", "anthropic-fixture")
+            .env("LLM_PROXY_API_KEY", "proxy-fixture");
+
+        let output = query(cmd).await;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success()
+                && stderr.contains("must use HTTPS")
+                && stderr.contains("outside loopback"),
+            "{url_var} ({host}): {stderr}"
+        );
     }
 }
 

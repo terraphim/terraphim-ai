@@ -1,10 +1,10 @@
 //! Provider selection for the RLM CLI.
 //!
-//! Automatic discovery tries Ollama with the selected model in its catalog,
-//! then configured OpenRouter, then the configured proxy. It uses this fixed
-//! order regardless of prompt or `RLM_ROUTER_STRATEGY`. The pinned
-//! `terraphim_service` builder already returned a GenAI client before reaching
-//! the prompt router with the default features and the previous default model.
+//! Automatic discovery tries Ollama when its catalog contains the selected
+//! model, followed by configured OpenRouter and the configured proxy. Prompt
+//! content and `RLM_ROUTER_STRATEGY` do not affect this order. With the default
+//! features and previous default model, the pinned `terraphim_service` builder
+//! on `main` already returned a GenAI client before prompt routing.
 //!
 use std::error::Error;
 use std::io::ErrorKind;
@@ -87,9 +87,14 @@ async fn discover(
             if local.ollama_ready().await {
                 clients.push(Provider::Http(local));
             }
-            clients.extend(HttpProvider::openrouter(openrouter_api_key())?.map(Provider::Http));
+            match HttpProvider::openrouter(openrouter_api_key()) {
+                Ok(client) => clients.extend(client.map(Provider::Http)),
+                Err(error) => clients.push(Provider::ConfigError("openrouter", error)),
+            }
             if let Some(url) = proxy_url {
-                clients.push(proxy(url).unwrap_or_else(Provider::ProxyConfigError));
+                let client = proxy(url)
+                    .unwrap_or_else(|error| Provider::ConfigError("external_proxy_llm", error));
+                clients.push(client);
             }
             clients
         }
@@ -137,7 +142,7 @@ fn config_error(message: impl Into<String>) -> RlmError {
 pub(crate) enum Provider {
     Service(Arc<dyn LlmClient>),
     Http(HttpProvider),
-    ProxyConfigError(RlmError),
+    ConfigError(&'static str, RlmError),
 }
 
 impl Provider {
@@ -145,22 +150,7 @@ impl Provider {
         match self {
             Self::Service(client) => client.name(),
             Self::Http(client) => client.name,
-            Self::ProxyConfigError(_) => "external_proxy_llm",
-        }
-    }
-
-    async fn attempt(&self, messages: Vec<Value>, opts: ChatOptions) -> Result<String, Failure> {
-        match self {
-            Self::Http(client) => client.chat_completion(messages, opts).await,
-            Self::ProxyConfigError(error) => Err(Failure::terminal(error.to_string())),
-            Self::Service(client) => {
-                // The service trait can erase transport errors. This path has
-                // one selected backend, and its errors are surfaced directly.
-                tokio::time::timeout(ATTEMPT_DEADLINE, client.chat_completion(messages, opts))
-                    .await
-                    .map_err(|_| Failure::terminal("provider deadline exceeded"))?
-                    .map_err(|error| Failure::terminal(error.to_string()))
-            }
+            Self::ConfigError(name, _) => name,
         }
     }
 }
@@ -220,7 +210,28 @@ pub(crate) async fn chat_completion(
 
     let mut failures = Vec::new();
     for client in clients {
-        match client.attempt(messages.clone(), opts.clone()).await {
+        let result = match client {
+            Provider::ConfigError(name, error) => {
+                // Keep the cause for an exhausted chain without attempting a request.
+                failures.push(format!("{name}: {error}"));
+                continue;
+            }
+            Provider::Http(client) => client.chat_completion(messages.clone(), opts.clone()).await,
+            Provider::Service(client) => {
+                // The service trait can erase transport errors. This path has
+                // one selected backend, and its errors are surfaced directly.
+                match tokio::time::timeout(
+                    ATTEMPT_DEADLINE,
+                    client.chat_completion(messages.clone(), opts.clone()),
+                )
+                .await
+                {
+                    Ok(result) => result.map_err(|error| Failure::terminal(error.to_string())),
+                    Err(_) => Err(Failure::terminal("provider deadline exceeded")),
+                }
+            }
+        };
+        match result {
             Ok(response) if response.is_empty() => {
                 failures.push(format!(
                     "{}: response has empty message content",
@@ -277,10 +288,12 @@ impl HttpProvider {
                     .parse::<IpAddr>()
                     .is_ok_and(|ip| ip.is_loopback())
         });
-        if name == "external_proxy_llm" && key.is_some() && url.scheme() != "https" && !loopback {
-            return Err(config_error(
-                "LLM_PROXY_URL must use HTTPS with LLM_PROXY_API_KEY outside loopback",
-            ));
+        if key.is_some() && url.scheme() != "https" && !loopback {
+            return Err(config_error(if name == "external_proxy_llm" {
+                "LLM_PROXY_URL must use HTTPS with LLM_PROXY_API_KEY outside loopback".into()
+            } else {
+                format!("{name}: authenticated endpoints must use HTTPS outside loopback")
+            }));
         }
         url.set_path(&format!("{}{path}", url.path().trim_end_matches('/')));
         let mut http = Client::builder().redirect(reqwest::redirect::Policy::none());
