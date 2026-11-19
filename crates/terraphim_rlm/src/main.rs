@@ -43,23 +43,13 @@ async fn main() {
 
 async fn run(cli: Cli) -> Result<CliResponse, Box<dyn std::error::Error>> {
     let config = RlmConfig::default();
-    let mut rlm = TerraphimRlm::new(config).await?;
-
-    #[cfg(feature = "llm")]
-    {
-        if let Err(e) = rlm.auto_configure_llm().await {
-            log::warn!(
-                "LLM auto-configuration failed: {}. rlm_query will be unavailable.",
-                e
-            );
-        }
-    }
+    let rlm = TerraphimRlm::new(config).await?;
 
     match cli.command {
         Commands::Session { action } => handle_session(&rlm, action).await,
         Commands::Code { session_id } => handle_code(&rlm, &session_id).await,
         Commands::Bash { session_id } => handle_bash(&rlm, &session_id).await,
-        Commands::Query { session_id } => handle_query(&rlm, &session_id).await,
+        Commands::Query { session_id } => handle_query(rlm, &session_id).await,
         Commands::Context { session_id } => handle_context(&rlm, &session_id).await,
         Commands::Snapshot { session_id } => handle_snapshot(&rlm, &session_id).await,
         Commands::Status { session_id } => handle_status(&rlm, &session_id).await,
@@ -157,11 +147,19 @@ async fn handle_bash(
 }
 
 async fn handle_query(
-    rlm: &TerraphimRlm,
+    rlm: TerraphimRlm,
     session_id: &str,
 ) -> Result<CliResponse, Box<dyn std::error::Error>> {
     let req: QueryRequest = read_stdin_json()?;
-    let (sid, auto_created) = resolve_session(rlm, session_id).await?;
+
+    #[cfg(feature = "llm")]
+    let rlm = {
+        let mut rlm = rlm;
+        rlm.auto_configure_llm().await?;
+        rlm
+    };
+
+    let (sid, auto_created) = resolve_session(&rlm, session_id).await?;
 
     info!("Querying LLM in session {}", sid);
     let result = rlm.query_llm(&sid, &req.prompt).await?;

@@ -128,7 +128,7 @@ pub struct LlmBridge {
     budget_trackers: dashmap::DashMap<SessionId, Arc<BudgetTracker>>,
     /// LLM clients in the order queries should try them.
     #[cfg(feature = "llm")]
-    llm_clients: Vec<Arc<dyn terraphim_service::llm::LlmClient>>,
+    llm_clients: Vec<providers::Provider>,
 }
 
 impl LlmBridge {
@@ -151,14 +151,18 @@ impl LlmBridge {
         session_manager: Arc<SessionManager>,
         client: Arc<dyn terraphim_service::llm::LlmClient>,
     ) -> Self {
-        Self::with_llm_clients(config, session_manager, vec![client])
+        Self::with_llm_clients(
+            config,
+            session_manager,
+            vec![providers::Provider::Service(client)],
+        )
     }
 
     #[cfg(feature = "llm")]
     pub(crate) fn with_llm_clients(
         config: LlmBridgeConfig,
         session_manager: Arc<SessionManager>,
-        llm_clients: Vec<Arc<dyn terraphim_service::llm::LlmClient>>,
+        llm_clients: Vec<providers::Provider>,
     ) -> Self {
         Self {
             config,

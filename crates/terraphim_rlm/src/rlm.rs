@@ -924,10 +924,15 @@ impl TerraphimRlm {
     /// `RLM_MODEL` sets the Ollama or GenAI model, and
     /// `RLM_OPENROUTER_MODEL` sets the OpenRouter model.
     /// The proxy uses `LLM_PROXY_URL` (default `http://127.0.0.1:3456`)
-    /// and authenticates with `OPENROUTER_API_KEY`.
+    /// and authenticates with `LLM_PROXY_API_KEY`. Authenticated remote proxy
+    /// URLs require HTTPS.
     ///
-    /// Without an override, queries try reachable local Ollama, configured
-    /// OpenRouter, then an explicitly configured `LLM_PROXY_URL`.
+    /// Without a provider override, an explicit `RLM_MODEL` uses the existing
+    /// service model selection. With neither set, queries try ready local Ollama,
+    /// configured OpenRouter, then an explicitly configured `LLM_PROXY_URL`.
+    /// Only transport failures advance that discovery list.
+    /// `RLM_OLLAMA_ADDR` overrides the default socket address (127.0.0.1:11434)
+    /// for discovery and explicit `RLM_PROVIDER=ollama`.
     #[cfg(feature = "llm")]
     pub async fn auto_configure_llm(&mut self) -> RlmResult<()> {
         let clients =
