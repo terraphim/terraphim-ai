@@ -57,8 +57,18 @@ async fn discover(
     proxy_url: Option<String>,
     openrouter_api_key: impl FnOnce() -> Option<String>,
 ) -> RlmResult<Vec<Provider>> {
-    let proxy =
-        |url| HttpProvider::proxy(url, std::env::var("LLM_PROXY_API_KEY").ok()).map(Provider::Http);
+    // The requested model reaches the proxy provider too: a caller that asks
+    // for `fastest` (or any other model the proxy understands, including its
+    // own dynamic aliases) must not have it silently replaced by `auto`.
+    let requested_model = model.clone();
+    let proxy = |url| {
+        HttpProvider::proxy(
+            url,
+            std::env::var("LLM_PROXY_API_KEY").ok(),
+            requested_model.as_deref(),
+        )
+        .map(Provider::Http)
+    };
     let ollama = || {
         HttpProvider::ollama(
             ollama_addr,
@@ -501,12 +511,26 @@ impl HttpProvider {
         Self::new("openrouter", &url, "/chat/completions", &model, Some(key)).map(Some)
     }
 
-    fn proxy(url: String, key: Option<String>) -> RlmResult<Self> {
+    /// The proxy provider addresses the local `terraphim-llm-proxy`.
+    ///
+    /// `url` is the **base** of the proxy: the provider appends
+    /// `/v1/chat/completions` itself, so a URL that already ends in `/v1`
+    /// produces `/v1/v1/chat/completions` and the proxy answers 404.
+    ///
+    /// `model` is the model the caller asked for. It defaults to `auto`, the
+    /// proxy's own dynamic alias, and may equally be one of the proxy's other
+    /// aliases (`fastest`, `cheapest`) or a concrete model id — the proxy
+    /// resolves aliases per request from its measured latency.
+    fn proxy(url: String, key: Option<String>, model: Option<&str>) -> RlmResult<Self> {
+        let model = model
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .unwrap_or("auto");
         Self::new(
             "external_proxy_llm",
             &url,
             "/v1/chat/completions",
-            "auto",
+            model,
             key.filter(|key| !key.is_empty()),
         )
     }
@@ -596,7 +620,7 @@ impl HttpProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpSocket};
     use tokio::task::JoinHandle;
 
@@ -646,6 +670,125 @@ mod tests {
         (url, server)
     }
 
+    /// A fixture that reports the model the client asked for in the request body.
+    async fn serve_completion_capturing_model() -> (String, JoinHandle<Option<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "POST /v1/chat/completions HTTP/1.1\r\n");
+
+            let mut content_length = 0usize;
+            loop {
+                line.clear();
+                assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let (name, value) = line.split_once(':').unwrap();
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = value.trim().parse().unwrap();
+                }
+            }
+
+            let mut body = vec![0u8; content_length];
+            stream.read_exact(&mut body).await.unwrap();
+            let body = String::from_utf8(body).unwrap();
+            let model = serde_json::from_str::<Value>(&body).ok().and_then(|value| {
+                value
+                    .get("model")
+                    .and_then(|model| model.as_str())
+                    .map(str::to_owned)
+            });
+
+            let payload = r#"{"choices":[{"message":{"content":"working provider"}}]}"#;
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                        payload.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            stream.shutdown().await.unwrap();
+            model
+        });
+        (url, server)
+    }
+
+    /// The model a caller asks for must reach the proxy verbatim: the proxy
+    /// resolves its own dynamic aliases (`fastest`, `auto`, `cheapest`) per
+    /// request, so a hard-coded `auto` silently overrides the caller's choice.
+    #[tokio::test]
+    async fn proxy_provider_sends_the_requested_model() {
+        const CHILD: &str = "RLM_PROXY_MODEL_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let clients =
+                from_environment(|| panic!("explicit proxy must skip OpenRouter discovery"))
+                    .await
+                    .unwrap();
+            assert_eq!(clients.len(), 1);
+            assert_eq!(clients[0].name(), "external_proxy_llm");
+            let response = chat_completion(&clients, vec![], chat_options())
+                .await
+                .unwrap();
+            assert_eq!(response, "working provider");
+            return;
+        }
+
+        async fn observed_model(requested: Option<&str>) -> Option<String> {
+            let (url, server) = serve_completion_capturing_model().await;
+            let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .arg("--exact")
+                .arg(
+                    concat!(module_path!(), "::proxy_provider_sends_the_requested_model")
+                        .trim_start_matches("terraphim_rlm::"),
+                )
+                .env(CHILD, "1")
+                .env("RLM_PROVIDER", "proxy")
+                .env("LLM_PROXY_URL", url)
+                .env("OPENROUTER_API_KEY", "upstream-fixture")
+                .env("LLM_PROXY_API_KEY", "test-fixture")
+                .kill_on_drop(true);
+            match requested {
+                Some(model) => {
+                    command.env("RLM_MODEL", model);
+                }
+                None => {
+                    command.env_remove("RLM_MODEL");
+                }
+            }
+            let status = command.status().await.unwrap();
+            assert!(status.success());
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+
+        assert_eq!(
+            observed_model(Some("fastest")).await.as_deref(),
+            Some("fastest"),
+            "the requested model must reach the proxy"
+        );
+        assert_eq!(
+            observed_model(None).await.as_deref(),
+            Some("auto"),
+            "without a requested model the proxy keeps its own alias"
+        );
+        assert_eq!(
+            observed_model(Some("   ")).await.as_deref(),
+            Some("auto"),
+            "a blank model falls back to the proxy's own alias"
+        );
+    }
+
     fn chat_options() -> ChatOptions {
         ChatOptions {
             max_tokens: Some(32),
@@ -688,7 +831,7 @@ mod tests {
             Provider::Http(
                 HttpProvider::ollama(socket.local_addr().unwrap(), DEFAULT_OLLAMA_MODEL).unwrap(),
             ),
-            Provider::Http(HttpProvider::proxy(url, None).unwrap()),
+            Provider::Http(HttpProvider::proxy(url, None, None).unwrap()),
         ];
         let response = chat_completion(&clients, vec![], chat_options())
             .await
@@ -727,8 +870,12 @@ mod tests {
                     .unwrap(),
             ),
             Provider::Http(
-                HttpProvider::proxy(format!("http://{}", proxy.local_addr().unwrap()), None)
-                    .unwrap(),
+                HttpProvider::proxy(
+                    format!("http://{}", proxy.local_addr().unwrap()),
+                    None,
+                    None,
+                )
+                .unwrap(),
             ),
         ];
         let error = chat_completion(&clients, vec![], chat_options())
@@ -757,7 +904,7 @@ mod tests {
         let addr = socket.local_addr().unwrap();
         let clients = [
             Provider::Http(HttpProvider::ollama(addr, DEFAULT_OLLAMA_MODEL).unwrap()),
-            Provider::Http(HttpProvider::proxy(format!("http://{addr}"), None).unwrap()),
+            Provider::Http(HttpProvider::proxy(format!("http://{addr}"), None, None).unwrap()),
         ];
         let error = chat_completion(&clients, vec![], chat_options())
             .await
@@ -773,10 +920,11 @@ mod tests {
     #[test]
     fn proxy_credentials_require_tls_outside_loopback() {
         let key = || Some("test-fixture".into());
-        assert!(HttpProvider::proxy("http://192.0.2.1".into(), key()).is_err());
-        assert!(HttpProvider::proxy("https://192.0.2.1".into(), key()).is_ok());
-        assert!(HttpProvider::proxy("http://[::1]:3456".into(), key()).is_ok());
-        assert!(HttpProvider::proxy("http://192.0.2.1".into(), None).is_ok());
+        assert!(HttpProvider::proxy("http://192.0.2.1".into(), key(), None).is_err());
+        assert!(HttpProvider::proxy("https://192.0.2.1".into(), key(), None).is_ok());
+        assert!(HttpProvider::proxy("http://[::1]:3456".into(), key(), None).is_ok());
+        assert!(HttpProvider::proxy("http://192.0.2.1".into(), None, None).is_ok());
+        assert!(HttpProvider::proxy("http://[::1]:3456".into(), key(), Some("fastest")).is_ok());
     }
 
     #[tokio::test]

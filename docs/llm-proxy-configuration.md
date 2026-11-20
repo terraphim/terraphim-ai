@@ -48,6 +48,53 @@ OLLAMA_BASE_URL=http://your-ollama-server:11434
 OLLAMA_MODEL_NAME=llama3.1
 ```
 
+### terraphim-llm-proxy (the local proxy provider)
+
+The standalone `terraphim_rlm` CLI can send its completions through a local
+`terraphim-llm-proxy`. The proxy provider is selected explicitly:
+
+```bash
+# Select the proxy provider (skips Ollama and OpenRouter discovery)
+export RLM_PROVIDER=proxy
+
+# The proxy's BASE url -- the provider appends /v1/chat/completions itself
+export LLM_PROXY_URL=http://127.0.0.1:3456
+
+# The proxy's own bearer credential (separate from any provider key)
+export LLM_PROXY_API_KEY=<proxy credential>
+```
+
+**`LLM_PROXY_URL` is the base url.** The provider appends
+`/v1/chat/completions` itself, so a url that already ends in `/v1` produces
+`/v1/v1/chat/completions` and the proxy answers `404 Not Found`.
+
+**The model the caller asks for is forwarded to the proxy.** The proxy resolves
+its own dynamic aliases per request, from measured latency, so the fastest
+model is the one the proxy already measures -- there is nothing to benchmark by
+hand and no model id to hard-code:
+
+```bash
+RLM_PROVIDER=proxy RLM_MODEL=fastest terraphim_rlm query --session-id auto
+```
+
+asks the proxy for whichever pool member measured fastest. Without `RLM_MODEL`
+the provider sends `auto`, the proxy's own default alias.
+
+A credential on a non-loopback url requires HTTPS: the provider refuses plain
+HTTP rather than sending the credential in the clear.
+
+| Variable | Meaning |
+|----------|---------|
+| `RLM_PROVIDER=proxy` | select the proxy provider |
+| `LLM_PROXY_URL` | proxy **base** url; the provider appends `/v1/chat/completions` |
+| `LLM_PROXY_API_KEY` | the proxy's bearer credential; HTTPS required outside loopback |
+| `RLM_MODEL` | under `RLM_PROVIDER=proxy`, the model to ask the proxy for (`fastest`, `auto`, `cheapest`, or a concrete id) |
+
+`RLM_MODEL` reaches the proxy only when the proxy provider is selected. With
+`RLM_PROVIDER` unset, an explicit `RLM_MODEL` selects the service (GenAI)
+model instead, and the proxy is not consulted; with neither variable set the
+discovery order is ready local Ollama, configured OpenRouter, then the proxy.
+
 ## Configuration Methods
 
 ### Method 1: Environment Variables (Recommended)
