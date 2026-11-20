@@ -88,7 +88,12 @@ HTTP rather than sending the credential in the clear.
 | `RLM_PROVIDER=proxy` | select the proxy provider |
 | `LLM_PROXY_URL` | proxy **base** url; the provider appends `/v1/chat/completions` |
 | `LLM_PROXY_API_KEY` | the proxy's bearer credential; HTTPS required outside loopback |
-| `RLM_MODEL` | the model to ask the proxy for (`fastest`, `auto`, `cheapest`, or a concrete id) |
+| `RLM_MODEL` | under `RLM_PROVIDER=proxy`, the model to ask the proxy for (`fastest`, `auto`, `cheapest`, or a concrete id) |
+
+`RLM_MODEL` reaches the proxy only when the proxy provider is selected. With
+`RLM_PROVIDER` unset, an explicit `RLM_MODEL` selects the service (GenAI)
+model instead, and the proxy is not consulted; with neither variable set the
+discovery order is ready local Ollama, configured OpenRouter, then the proxy.
 
 ## Configuration Methods
 

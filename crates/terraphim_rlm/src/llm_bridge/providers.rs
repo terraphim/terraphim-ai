@@ -782,6 +782,11 @@ mod tests {
             Some("auto"),
             "without a requested model the proxy keeps its own alias"
         );
+        assert_eq!(
+            observed_model(Some("   ")).await.as_deref(),
+            Some("auto"),
+            "a blank model falls back to the proxy's own alias"
+        );
     }
 
     fn chat_options() -> ChatOptions {

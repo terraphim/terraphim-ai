@@ -926,16 +926,22 @@ impl TerraphimRlm {
     /// Configure LLM providers for RLM queries.
     ///
     /// Set `RLM_PROVIDER` to use only `ollama`, `openrouter`, `genai`, or `proxy`.
-    /// `RLM_MODEL` sets the Ollama or GenAI model, and
+    /// `RLM_MODEL` sets the Ollama or GenAI model, and under
+    /// `RLM_PROVIDER=proxy` it sets the model asked of the proxy — which may be
+    /// one of the proxy's own dynamic aliases (`fastest`, `cheapest`, `auto`),
+    /// resolved per request from the proxy's measured latency.
     /// `RLM_OPENROUTER_MODEL` sets the OpenRouter model.
     /// The proxy uses `LLM_PROXY_URL` (default `http://127.0.0.1:3456`)
     /// and authenticates with `LLM_PROXY_API_KEY`. Authenticated remote proxy
-    /// URLs require HTTPS.
+    /// URLs require HTTPS. `LLM_PROXY_URL` is the proxy's **base** url: the
+    /// provider appends `/v1/chat/completions` itself.
     ///
     /// Without a provider override, an explicit `RLM_MODEL` uses the existing
-    /// service model selection. With neither set, queries try ready local Ollama,
-    /// configured OpenRouter, then an explicitly configured `LLM_PROXY_URL`.
-    /// Only transport failures advance that discovery list.
+    /// service model selection, so the proxy is consulted only when it is
+    /// selected explicitly or when neither variable is set. With neither set,
+    /// queries try ready local Ollama, configured OpenRouter, then an
+    /// explicitly configured `LLM_PROXY_URL`. Only transport failures advance
+    /// that discovery list.
     /// `RLM_OLLAMA_ADDR` overrides the default socket address (127.0.0.1:11434)
     /// for discovery and explicit `RLM_PROVIDER=ollama`.
     #[cfg(feature = "llm")]
