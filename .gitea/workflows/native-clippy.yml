@@ -51,4 +51,13 @@ jobs:
     steps:
       # No TinyClaw hermeticity preflight here -- that preflight only matters
       # for the full build/test lane. Clippy is a pure source-level analysis.
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Environment-prefixed, exactly as the native-ci lane writes its cargo
+      # steps. The runner's command policy routes a BARE `cargo build | check |
+      # clippy | doc` step to the remote farm (`route_to:: rch, cargo, build
+      # check clippy doc`), and the farm refuses the shell-wrapped invocation
+      # the runner produces -- RCH-E301 -- so the step fails before any
+      # compilation. That is why this lane is red on main while native-ci is
+      # green: its cargo steps are environment-prefixed and therefore stay on
+      # the host. Refs #3598, where the runner-side fix that keeps the
+      # offload is tracked.
+      - run: CARGO_HTTP_TIMEOUT=600 cargo clippy --workspace --all-targets -- -D warnings
