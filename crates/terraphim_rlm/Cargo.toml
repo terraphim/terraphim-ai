@@ -55,6 +55,8 @@ fcctl-core = { version = "0.1.0", registry = "terraphim", optional = true }
 # `default`, and without `registry` it searches crates.io and fails. Note that
 # terraphim-firecracker is AGPL-3.0-or-later while this crate is MIT; it is an
 # optional dep and `firecracker` is not in `default`/`full`.
+# Pinned behind the in-tree workspace member (1.22.0): bump this pin when the
+# firecracker executor needs an API newer than 1.21.3 ships.
 terraphim-firecracker = { version = "1.21.3", registry = "terraphim", optional = true }
 
 # Async utilities

@@ -25,8 +25,8 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Compile the firecracker feature
-        run: CARGO_HTTP_TIMEOUT=600 cargo build -p terraphim_rlm --features firecracker
+        run: CARGO_HTTP_TIMEOUT=600 cargo build -p terraphim_rlm --features firecracker --locked
       - name: Unit tests with the firecracker feature enabled
-        run: CARGO_HTTP_TIMEOUT=600 cargo test -p terraphim_rlm --features firecracker --lib
+        run: CARGO_HTTP_TIMEOUT=600 cargo test -p terraphim_rlm --features firecracker --lib --locked
       - name: Clippy with the firecracker feature enabled
-        run: CARGO_HTTP_TIMEOUT=600 cargo clippy -p terraphim_rlm --features firecracker --all-targets -- -D warnings
+        run: CARGO_HTTP_TIMEOUT=600 cargo clippy -p terraphim_rlm --features firecracker --all-targets -- -D warnings --locked
