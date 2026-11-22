@@ -1,0 +1,38 @@
+# Compile lane for the optional `firecracker` feature of terraphim_rlm.
+#
+# The feature is deliberately not in `default` or `full`, so the main lanes
+# (native-ci, native-clippy) never compile `executor/firecracker.rs` — which is
+# how the feature rotted to a non-compiling state unnoticed
+# (terraphim-ai#3601). This lane compiles exactly what the main lanes skip, so
+# the feature cannot silently rot again.
+#
+# The lane is cheaper than a full workspace build: the feature pulls
+# fcctl-core + terraphim-firecracker from the private `terraphim` registry,
+# both declared registry-only in crates/terraphim_rlm/Cargo.toml.
+#
+# Command policy: the step's first token must not be a bare `cargo` — the
+# runner routes bare cargo commands to the remote farm and refuses shell-wrapped
+# invocation there with `[RCH-E301]` (terraphim/terraphim-ai#3598), so every
+# step is env-prefixed, matching native-ci.yml's convention.
+name: native-firecracker
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: terraphim-native
+    timeout-minutes: 90
+    steps:
+      # Top up the cache from Cargo.lock first: --locked fails rather than
+      # rewriting the lockfile. The runner's cargo shim rejects --locked on
+      # cargo clippy specifically (Unrecognized option), so clippy stays
+      # unlocked, exactly like native-ci.yml's clippy step.
+      - name: Fetch the locked dependency set
+        run: CARGO_HTTP_TIMEOUT=600 cargo fetch --locked
+      - name: Compile the firecracker feature
+        run: CARGO_HTTP_TIMEOUT=600 cargo build -p terraphim_rlm --features firecracker --locked
+      - name: Unit tests with the firecracker feature enabled
+        run: CARGO_HTTP_TIMEOUT=600 cargo test -p terraphim_rlm --features firecracker --lib --locked
+      - name: Clippy with the firecracker feature enabled
+        run: CARGO_HTTP_TIMEOUT=600 cargo clippy -p terraphim_rlm --features firecracker --all-targets -- -D warnings
