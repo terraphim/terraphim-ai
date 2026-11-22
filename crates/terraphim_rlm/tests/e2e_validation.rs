@@ -78,7 +78,7 @@ async fn test_rlm_creation_with_executor() {
     }
 
     let config = test_config();
-    let executor = FirecrackerExecutor::new(config.clone())
+    let executor = FirecrackerExecutor::new(config.clone(), None)
         .expect("Failed to create FirecrackerExecutor (KVM should be available)");
 
     let rlm = TerraphimRlm::with_executor(config, executor)
@@ -106,8 +106,8 @@ async fn test_session_lifecycle_real() {
     }
 
     let config = test_config();
-    let executor =
-        FirecrackerExecutor::new(config.clone()).expect("Failed to create FirecrackerExecutor");
+    let executor = FirecrackerExecutor::new(config.clone(), None)
+        .expect("Failed to create FirecrackerExecutor");
 
     // Initialize the executor (creates VmManager and SnapshotManager)
     executor
@@ -155,8 +155,8 @@ async fn test_execute_code_real() {
     }
 
     let config = test_config();
-    let executor =
-        FirecrackerExecutor::new(config.clone()).expect("Failed to create FirecrackerExecutor");
+    let executor = FirecrackerExecutor::new(config.clone(), None)
+        .expect("Failed to create FirecrackerExecutor");
 
     // Initialize the executor (creates VmManager and SnapshotManager)
     executor
@@ -206,8 +206,8 @@ async fn test_execute_command_real() {
     }
 
     let config = test_config();
-    let executor =
-        FirecrackerExecutor::new(config.clone()).expect("Failed to create FirecrackerExecutor");
+    let executor = FirecrackerExecutor::new(config.clone(), None)
+        .expect("Failed to create FirecrackerExecutor");
 
     let rlm = TerraphimRlm::with_executor(config, executor).expect("Failed to create TerraphimRlm");
 
@@ -240,8 +240,8 @@ async fn test_snapshots_real() {
     }
 
     let config = test_config();
-    let executor =
-        FirecrackerExecutor::new(config.clone()).expect("Failed to create FirecrackerExecutor");
+    let executor = FirecrackerExecutor::new(config.clone(), None)
+        .expect("Failed to create FirecrackerExecutor");
 
     let rlm = TerraphimRlm::with_executor(config, executor).expect("Failed to create TerraphimRlm");
 
@@ -289,8 +289,8 @@ async fn test_health_check_real() {
     }
 
     let config = test_config();
-    let executor =
-        FirecrackerExecutor::new(config.clone()).expect("Failed to create FirecrackerExecutor");
+    let executor = FirecrackerExecutor::new(config.clone(), None)
+        .expect("Failed to create FirecrackerExecutor");
 
     let rlm = TerraphimRlm::with_executor(config, executor).expect("Failed to create TerraphimRlm");
 
@@ -312,8 +312,8 @@ async fn test_session_extension_real() {
     }
 
     let config = test_config();
-    let executor =
-        FirecrackerExecutor::new(config.clone()).expect("Failed to create FirecrackerExecutor");
+    let executor = FirecrackerExecutor::new(config.clone(), None)
+        .expect("Failed to create FirecrackerExecutor");
 
     let rlm = TerraphimRlm::with_executor(config, executor).expect("Failed to create TerraphimRlm");
 
@@ -345,8 +345,8 @@ async fn test_executor_capabilities_real() {
     }
 
     let config = test_config();
-    let executor =
-        FirecrackerExecutor::new(config.clone()).expect("Failed to create FirecrackerExecutor");
+    let executor = FirecrackerExecutor::new(config.clone(), None)
+        .expect("Failed to create FirecrackerExecutor");
 
     assert!(executor.has_capability(Capability::VmIsolation));
     assert!(executor.has_capability(Capability::Snapshots));
@@ -378,8 +378,8 @@ async fn test_query_llm_real() {
     }
 
     let config = test_config();
-    let executor =
-        FirecrackerExecutor::new(config.clone()).expect("Failed to create FirecrackerExecutor");
+    let executor = FirecrackerExecutor::new(config.clone(), None)
+        .expect("Failed to create FirecrackerExecutor");
 
     let rlm = TerraphimRlm::with_executor(config, executor).expect("Failed to create TerraphimRlm");
 
@@ -433,8 +433,8 @@ async fn test_full_query_loop_real() {
     }
 
     let config = test_config();
-    let executor =
-        FirecrackerExecutor::new(config.clone()).expect("Failed to create FirecrackerExecutor");
+    let executor = FirecrackerExecutor::new(config.clone(), None)
+        .expect("Failed to create FirecrackerExecutor");
 
     let rlm = TerraphimRlm::with_executor(config, executor).expect("Failed to create TerraphimRlm");
 
@@ -501,8 +501,8 @@ async fn test_doc_examples_real() {
     }
 
     let config = RlmConfig::default();
-    let executor =
-        FirecrackerExecutor::new(config.clone()).expect("Failed to create FirecrackerExecutor");
+    let executor = FirecrackerExecutor::new(config.clone(), None)
+        .expect("Failed to create FirecrackerExecutor");
 
     let rlm = TerraphimRlm::with_executor(config, executor).expect("Failed to create TerraphimRlm");
 
@@ -539,8 +539,8 @@ async fn test_cleanup_real() {
     }
 
     let config = test_config();
-    let executor =
-        FirecrackerExecutor::new(config.clone()).expect("Failed to create FirecrackerExecutor");
+    let executor = FirecrackerExecutor::new(config.clone(), None)
+        .expect("Failed to create FirecrackerExecutor");
 
     let rlm = TerraphimRlm::with_executor(config, executor).expect("Failed to create TerraphimRlm");
 
