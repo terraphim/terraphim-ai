@@ -24,9 +24,15 @@ jobs:
     runs-on: terraphim-native
     timeout-minutes: 90
     steps:
+      # Top up the cache from Cargo.lock first: --locked fails rather than
+      # rewriting the lockfile. The runner's cargo shim rejects --locked on
+      # cargo clippy specifically (Unrecognized option), so clippy stays
+      # unlocked, exactly like native-ci.yml's clippy step.
+      - name: Fetch the locked dependency set
+        run: CARGO_HTTP_TIMEOUT=600 cargo fetch --locked
       - name: Compile the firecracker feature
         run: CARGO_HTTP_TIMEOUT=600 cargo build -p terraphim_rlm --features firecracker --locked
       - name: Unit tests with the firecracker feature enabled
         run: CARGO_HTTP_TIMEOUT=600 cargo test -p terraphim_rlm --features firecracker --lib --locked
       - name: Clippy with the firecracker feature enabled
-        run: CARGO_HTTP_TIMEOUT=600 cargo clippy -p terraphim_rlm --features firecracker --all-targets -- -D warnings --locked
+        run: CARGO_HTTP_TIMEOUT=600 cargo clippy -p terraphim_rlm --features firecracker --all-targets -- -D warnings
