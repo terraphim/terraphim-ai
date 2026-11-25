@@ -507,6 +507,33 @@ fn validate_working_directory(working_dir: &str) -> Result<()> {
     Ok(())
 }
 
+/// Shell invocation `apply_shell` puts in front of a quoted `sh` run step.
+const SH_WRAPPER_PREFIX: &str = "sh -e -c ";
+/// Shell invocation `apply_shell` puts in front of a quoted `bash` run step.
+const BASH_WRAPPER_PREFIX: &str = "bash --noprofile --norc -eo pipefail -c ";
+
+/// Route a step through `rch` by putting `rch exec --` INSIDE its shell wrapper.
+///
+/// `rch` refuses (RCH-E301) a command whose program is a shell with cargo
+/// hidden inside it, so `rch exec -- sh -e -c 'cargo ...'` fails while
+/// `sh -e -c 'rch exec -- cargo ...'` runs. `command` is the step command as
+/// `apply_shell` left it and `policy_command` the original it wrapped. The
+/// wrapper is rebuilt with the same prefix and `shell_quote`, so the step keeps
+/// its shell semantics (`-e`, or `pipefail` for bash). `apply_shell` runs in
+/// `prepare_workflow_steps`, strictly before the planner's `compile`, so
+/// `command` is normally already wrapped here. Returns `None` for a command
+/// that is neither unwrapped nor a known wrapper around `policy_command`.
+pub(crate) fn route_through_rch(command: &str, policy_command: &str) -> Option<String> {
+    let routed = format!("rch exec -- {}", policy_command.trim());
+    if command == policy_command {
+        return Some(routed);
+    }
+    [SH_WRAPPER_PREFIX, BASH_WRAPPER_PREFIX]
+        .into_iter()
+        .find(|prefix| command == format!("{prefix}{}", shell_quote(policy_command)))
+        .map(|prefix| format!("{prefix}{}", shell_quote(&routed)))
+}
+
 fn apply_shell(step: &mut WorkflowStep) -> Result<()> {
     if step.uses.is_some() && step.shell.is_none() {
         return Ok(());
@@ -527,14 +554,11 @@ fn apply_shell(step: &mut WorkflowStep) -> Result<()> {
     }
     match shell.as_str() {
         "sh" => {
-            step.command = format!("sh -e -c {}", shell_quote(&step.command));
+            step.command = format!("{SH_WRAPPER_PREFIX}{}", shell_quote(&step.command));
             Ok(())
         }
         "bash" => {
-            step.command = format!(
-                "bash --noprofile --norc -eo pipefail -c {}",
-                shell_quote(&step.command)
-            );
+            step.command = format!("{BASH_WRAPPER_PREFIX}{}", shell_quote(&step.command));
             Ok(())
         }
         _ => Err(RunnerError::Compile(format!(
@@ -1054,7 +1078,7 @@ fn validate_component(value: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
