@@ -225,11 +225,13 @@ impl PolicyPlanner for TaxonomyPlanner {
             }
             let (route, rewritten) = if let Some(subcmds) = self.policy.rch_routing.get(prog) {
                 let sub = policy_command.split_whitespace().nth(1).unwrap_or("");
-                if self.rch_available && subcmds.iter().any(|s| s == sub) {
-                    (
-                        crate::policy::CommandRoute::Rch,
-                        format!("rch exec -- {}", step.command.trim()),
-                    )
+                let routed = if self.rch_available && subcmds.iter().any(|s| s == sub) {
+                    crate::actions::route_through_rch(&step.command, policy_command)
+                } else {
+                    None
+                };
+                if let Some(routed) = routed {
+                    (crate::policy::CommandRoute::Rch, routed)
                 } else {
                     (crate::policy::CommandRoute::Host, step.command.clone())
                 }
@@ -623,5 +625,133 @@ mod tests {
         // Should fall back to embedded default (file not found triggers the warn path)
         assert!(planner.policy.allowed.contains("cargo"));
         assert!(planner.policy.denied.contains("docker"));
+    }
+
+    // -- rch inside the step shell (Refs #3614) --
+
+    const CLIPPY: &str = "cargo clippy --locked --workspace --all-targets -- -D warnings";
+
+    /// Plan a real workflow through the production order: `apply_shell` in
+    /// `prepare_workflow_steps`, then the planner's `compile`.
+    async fn plan_run_step(shell: Option<&str>, rch_available: bool) -> ExecutionPlan {
+        let shell_line = shell
+            .map(|s| format!("        shell: {s}\n"))
+            .unwrap_or_default();
+        let yaml = format!("jobs:\n  lint:\n    steps:\n      - run: {CLIPPY}\n{shell_line}");
+        let workflow = terraphim_github_runner::parse_single_workflow_yaml(&yaml).unwrap();
+        let prepared =
+            crate::actions::prepare_workflow_steps(workflow, &crate::types::Task::default())
+                .unwrap();
+        TaxonomyPlanner::default_policy(rch_available)
+            .compile(prepared)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rch_goes_inside_the_sh_wrapper() {
+        let plan = plan_run_step(None, true).await;
+        assert_eq!(plan.routes[0], crate::policy::CommandRoute::Rch);
+        assert_eq!(
+            plan.workflow.steps[0].command,
+            "sh -e -c 'rch exec -- cargo clippy --locked --workspace --all-targets -- -D warnings'"
+        );
+    }
+
+    #[tokio::test]
+    async fn rch_goes_inside_the_bash_wrapper() {
+        let plan = plan_run_step(Some("bash"), true).await;
+        assert_eq!(plan.routes[0], crate::policy::CommandRoute::Rch);
+        assert_eq!(
+            plan.workflow.steps[0].command,
+            "bash --noprofile --norc -eo pipefail -c 'rch exec -- cargo clippy --locked --workspace --all-targets -- -D warnings'"
+        );
+    }
+
+    #[tokio::test]
+    async fn host_routed_wrapped_step_is_unchanged() {
+        let plan = plan_run_step(None, false).await;
+        assert_eq!(plan.routes[0], crate::policy::CommandRoute::Host);
+        assert_eq!(
+            plan.workflow.steps[0].command,
+            format!("sh -e -c '{CLIPPY}'")
+        );
+    }
+
+    #[tokio::test]
+    async fn wrapped_step_already_calling_rch_is_unchanged() {
+        let yaml = "jobs:\n  lint:\n    steps:\n      - run: rch exec -- cargo clippy\n";
+        let workflow = terraphim_github_runner::parse_single_workflow_yaml(yaml).unwrap();
+        let prepared =
+            crate::actions::prepare_workflow_steps(workflow, &crate::types::Task::default())
+                .unwrap();
+        let plan = TaxonomyPlanner::default_policy(true)
+            .compile(prepared)
+            .await
+            .unwrap();
+        assert_eq!(plan.routes[0], crate::policy::CommandRoute::Rch);
+        assert_eq!(
+            plan.workflow.steps[0].command,
+            "sh -e -c 'rch exec -- cargo clippy'"
+        );
+    }
+
+    /// Process-level check. The stand-in `rch` below is NOT a fake service: it
+    /// only records its argv and reproduces rch's documented refusal rule
+    /// (RCH-E301 when the program after `--` is a shell). The planned command
+    /// string runs through the same `sh -e -c <command>` the runner executor
+    /// uses.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn planned_command_is_accepted_by_rch_refusal_rule() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("argv.log");
+        let rch = dir.path().join("rch");
+        std::fs::write(
+            &rch,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\nif [ \"$1\" = exec ] && [ \"$2\" = -- ]; then\n  case \"$3\" in sh|bash) echo 'RCH-E301: cargo hidden inside a shell' >&2; exit 1;; esac\nfi\nexit 0\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&rch, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        for shell in [None, Some("bash")] {
+            let plan = plan_run_step(shell, true).await;
+            let output = tokio::process::Command::new("sh")
+                .args(["-e", "-c"])
+                .arg(&plan.workflow.steps[0].command)
+                .env("PATH", &path)
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{shell:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                std::fs::read_to_string(&log).unwrap().trim(),
+                format!("exec -- {CLIPPY}")
+            );
+        }
+
+        // The refusal rule itself: the old outer form is rejected.
+        let old = tokio::process::Command::new("sh")
+            .args(["-e", "-c"])
+            .arg(format!("rch exec -- sh -e -c '{CLIPPY}'"))
+            .env("PATH", &path)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(old.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&old.stderr).contains("RCH-E301"));
     }
 }
