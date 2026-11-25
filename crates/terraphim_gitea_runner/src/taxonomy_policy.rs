@@ -223,21 +223,18 @@ impl PolicyPlanner for TaxonomyPlanner {
                 routes.push(crate::policy::CommandRoute::Rch);
                 continue;
             }
-            let (route, rewritten) = if let Some(subcmds) = self.policy.rch_routing.get(prog) {
-                let sub = policy_command.split_whitespace().nth(1).unwrap_or("");
-                let routed = if self.rch_available && subcmds.iter().any(|s| s == sub) {
-                    crate::actions::route_through_rch(&step.command, policy_command)
-                } else {
-                    None
-                };
-                if let Some(routed) = routed {
-                    (crate::policy::CommandRoute::Rch, routed)
-                } else {
-                    (crate::policy::CommandRoute::Host, step.command.clone())
-                }
-            } else {
-                (crate::policy::CommandRoute::Host, step.command.clone())
-            };
+            let decision = self.route_step(prog, &step.command, policy_command);
+            if let HostReason::RchRewriteFailed {
+                program,
+                subcommand,
+            } = &decision.reason
+            {
+                // Program and subcommand only: the command contents may carry secrets.
+                log::warn!(
+                    "rch routing selected `{program} {subcommand}` but the step command could not be rewritten; running on the host"
+                );
+            }
+            let (route, rewritten) = (decision.route, decision.command);
             step.command = rewritten;
             routes.push(route);
         }
@@ -246,6 +243,53 @@ impl PolicyPlanner for TaxonomyPlanner {
             routes,
             trust_level: TrustLevel::Trusted,
         })
+    }
+}
+
+/// Why a step was routed the way it was; separates a deliberate host route
+/// from the silent fallback when rch was selected but the rewrite failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HostReason {
+    /// Routed through rch.
+    NotHost,
+    /// Host by policy: no rch routing entry, rch unavailable, or subcommand not selected.
+    Policy,
+    /// rch was selected for the step but `route_through_rch` returned `None`.
+    RchRewriteFailed { program: String, subcommand: String },
+}
+
+#[derive(Debug)]
+struct RouteDecision {
+    route: crate::policy::CommandRoute,
+    command: String,
+    reason: HostReason,
+}
+
+impl TaxonomyPlanner {
+    fn route_step(&self, prog: &str, command: &str, policy_command: &str) -> RouteDecision {
+        let host = |reason| RouteDecision {
+            route: crate::policy::CommandRoute::Host,
+            command: command.to_string(),
+            reason,
+        };
+        let Some(subcmds) = self.policy.rch_routing.get(prog) else {
+            return host(HostReason::Policy);
+        };
+        let sub = policy_command.split_whitespace().nth(1).unwrap_or("");
+        if !(self.rch_available && subcmds.iter().any(|s| s == sub)) {
+            return host(HostReason::Policy);
+        }
+        match crate::actions::route_through_rch(command, policy_command) {
+            Some(routed) => RouteDecision {
+                route: crate::policy::CommandRoute::Rch,
+                command: routed,
+                reason: HostReason::NotHost,
+            },
+            None => host(HostReason::RchRewriteFailed {
+                program: prog.to_string(),
+                subcommand: sub.to_string(),
+            }),
+        }
     }
 }
 
@@ -648,6 +692,18 @@ mod tests {
             .unwrap()
     }
 
+    async fn plan_command(command: &str) -> ExecutionPlan {
+        let yaml = format!("jobs:\n  lint:\n    steps:\n      - run: |-\n          {command}\n");
+        let workflow = terraphim_github_runner::parse_single_workflow_yaml(&yaml).unwrap();
+        let prepared =
+            crate::actions::prepare_workflow_steps(workflow, &crate::types::Task::default())
+                .unwrap();
+        TaxonomyPlanner::default_policy(true)
+            .compile(prepared)
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn rch_goes_inside_the_sh_wrapper() {
         let plan = plan_run_step(None, true).await;
@@ -711,7 +767,7 @@ mod tests {
         std::fs::write(
             &rch,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\nif [ \"$1\" = exec ] && [ \"$2\" = -- ]; then\n  case \"$3\" in sh|bash) echo 'RCH-E301: cargo hidden inside a shell' >&2; exit 1;; esac\nfi\nexit 0\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nif [ \"$1\" = exec ] && [ \"$2\" = -- ]; then\n  case \"$3\" in sh|bash) echo 'RCH-E301: cargo hidden inside a shell' >&2; exit 1;; esac\nfi\nexit 0\n",
                 log.display()
             ),
         )
@@ -737,9 +793,27 @@ mod tests {
                 "{shell:?}: {}",
                 String::from_utf8_lossy(&output.stderr)
             );
+            let argv: Vec<String> = std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            // One argv element per line: the clippy double dash and `-D warnings`
+            // must arrive as separate arguments, not be merged or re-split.
             assert_eq!(
-                std::fs::read_to_string(&log).unwrap().trim(),
-                format!("exec -- {CLIPPY}")
+                argv,
+                [
+                    "exec",
+                    "--",
+                    "cargo",
+                    "clippy",
+                    "--locked",
+                    "--workspace",
+                    "--all-targets",
+                    "--",
+                    "-D",
+                    "warnings"
+                ]
             );
         }
 
@@ -753,5 +827,127 @@ mod tests {
             .unwrap();
         assert_eq!(old.status.code(), Some(1));
         assert!(String::from_utf8_lossy(&old.stderr).contains("RCH-E301"));
+    }
+
+    #[tokio::test]
+    async fn planned_string_for_single_quote_command() {
+        let plan = plan_command(r#"cargo check --locked -- "it's""#).await;
+        assert_eq!(plan.routes[0], crate::policy::CommandRoute::Rch);
+        assert_eq!(
+            plan.workflow.steps[0].command,
+            r#"sh -e -c 'rch exec -- cargo check --locked -- "it'\''s"'"#
+        );
+    }
+
+    #[tokio::test]
+    async fn planned_string_for_dollar_command() {
+        let plan = plan_command("cargo check --locked -- '$HOME'").await;
+        assert_eq!(plan.routes[0], crate::policy::CommandRoute::Rch);
+        assert_eq!(
+            plan.workflow.steps[0].command,
+            r#"sh -e -c 'rch exec -- cargo check --locked -- '\''$HOME'\'''"#
+        );
+    }
+
+    #[tokio::test]
+    async fn planned_string_for_pipe_command() {
+        let plan = plan_command("cargo build --locked | tail -n 1").await;
+        assert_eq!(plan.routes[0], crate::policy::CommandRoute::Rch);
+        assert_eq!(
+            plan.workflow.steps[0].command,
+            "sh -e -c 'rch exec -- cargo build --locked | tail -n 1'"
+        );
+    }
+
+    #[tokio::test]
+    async fn planned_string_for_clippy_double_dash() {
+        let plan = plan_command("cargo clippy --locked -- -D warnings").await;
+        assert_eq!(
+            plan.workflow.steps[0].command,
+            "sh -e -c 'rch exec -- cargo clippy --locked -- -D warnings'"
+        );
+    }
+
+    /// Runs planned commands through the real `sh` with an argv-recording
+    /// stand-in `rch` (one element per line) to prove the quoting round-trips.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn quoting_round_trips_through_real_sh() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("argv.log");
+        let rch = dir.path().join("rch");
+        std::fs::write(
+            &rch,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&rch, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let cases: [(&str, &[&str]); 2] = [
+            (
+                r#"cargo check --locked -- "it's""#,
+                &["exec", "--", "cargo", "check", "--locked", "--", "it's"],
+            ),
+            (
+                "cargo check --locked -- '$HOME'",
+                &["exec", "--", "cargo", "check", "--locked", "--", "$HOME"],
+            ),
+        ];
+        for (command, expected) in cases {
+            let plan = plan_command(command).await;
+            let output = tokio::process::Command::new("sh")
+                .args(["-e", "-c"])
+                .arg(&plan.workflow.steps[0].command)
+                .env("PATH", &path)
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{command}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let argv: Vec<String> = std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            assert_eq!(argv, expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn rch_rewrite_failure_is_distinguishable_from_host_policy() {
+        let planner = TaxonomyPlanner::default_policy(true);
+        // Neither unwrapped nor a known wrapper around the policy command.
+        let failed = planner.route_step("cargo", "zsh -c 'something else'", "cargo check --locked");
+        assert_eq!(failed.route, crate::policy::CommandRoute::Host);
+        assert_eq!(failed.command, "zsh -c 'something else'");
+        assert_eq!(
+            failed.reason,
+            HostReason::RchRewriteFailed {
+                program: "cargo".to_string(),
+                subcommand: "check".to_string()
+            }
+        );
+        // Unselected subcommand: host by policy, no warning.
+        let policy = planner.route_step("cargo", "cargo fmt", "cargo fmt");
+        assert_eq!(policy.reason, HostReason::Policy);
+        // rch unavailable: host by policy.
+        let off = TaxonomyPlanner::default_policy(false).route_step(
+            "cargo",
+            "cargo check",
+            "cargo check",
+        );
+        assert_eq!(off.reason, HostReason::Policy);
+        // Success.
+        let ok = planner.route_step("cargo", "cargo check", "cargo check");
+        assert_eq!(ok.reason, HostReason::NotHost);
+        assert_eq!(ok.route, crate::policy::CommandRoute::Rch);
     }
 }
