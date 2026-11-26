@@ -508,9 +508,58 @@ fn validate_working_directory(working_dir: &str) -> Result<()> {
 }
 
 /// Shell invocation `apply_shell` puts in front of a quoted `sh` run step.
-const SH_WRAPPER_PREFIX: &str = "sh -e -c ";
+pub(crate) const SH_WRAPPER_PREFIX: &str = "sh -e -c ";
 /// Shell invocation `apply_shell` puts in front of a quoted `bash` run step.
-const BASH_WRAPPER_PREFIX: &str = "bash --noprofile --norc -eo pipefail -c ";
+pub(crate) const BASH_WRAPPER_PREFIX: &str = "bash --noprofile --norc -eo pipefail -c ";
+
+/// Backoff delays between rch 103 retries.
+///
+/// rchd polls worker telemetry every 60 s, so the final 60 s delay covers one
+/// full poll cycle; total worst-case wait is about 2 minutes.
+pub(crate) const RCH_REFUSAL_RETRY_DELAYS_SECS: [u32; 3] = [20, 40, 60];
+
+/// Build a POSIX sh fragment that runs `script` repeatedly, retrying only when
+/// an attempt exits 103.
+///
+/// The returned fragment:
+/// - runs `script` up to `delays_secs.len() + 1` times;
+/// - retries only when an attempt exits exactly 103, sleeping
+///   `delays_secs[i]` seconds before retry `i + 1`;
+/// - writes exactly one line to stderr per retry;
+/// - exits immediately with any other code, including 0;
+/// - exits 103 when every attempt exits 103.
+///
+/// Shell semantics are preserved by running each attempt inside a subshell
+/// with `set -e` (or the caller's equivalent, such as bash `pipefail`) while
+/// the surrounding fragment temporarily disables `-e` only to capture the
+/// attempt's exit code.
+pub(crate) fn retry_on_rch_refusal(script: &str, delays_secs: &[u32]) -> String {
+    let mut fragment = String::from("{\n");
+    for attempt in 0..=delays_secs.len() {
+        if attempt > 0 {
+            let delay = delays_secs[attempt - 1];
+            let retry_number = attempt;
+            let total_retries = delays_secs.len();
+            fragment.push_str(&format!(
+                "echo '[terraphim-runner] rch refused with exit 103 (retryable); retry {retry_number}/{total_retries} in {delay}s' >&2\n"
+            ));
+            fragment.push_str(&format!("sleep {delay}\n"));
+        }
+        fragment.push_str("set +e\n");
+        fragment.push_str("( set -e\n");
+        for line in script.lines() {
+            fragment.push_str(line);
+            fragment.push('\n');
+        }
+        fragment.push_str(")\n");
+        fragment.push_str("_rch_rc=$?\n");
+        fragment.push_str("set -e\n");
+        fragment.push_str("if [ $_rch_rc -ne 103 ]; then exit $_rch_rc; fi\n");
+    }
+    fragment.push_str("exit 103\n");
+    fragment.push_str("}\n");
+    fragment
+}
 
 /// Route a step through `rch` by putting `rch exec --` INSIDE its shell wrapper.
 ///
@@ -524,7 +573,10 @@ const BASH_WRAPPER_PREFIX: &str = "bash --noprofile --norc -eo pipefail -c ";
 /// `command` is normally already wrapped here. Returns `None` for a command
 /// that is neither unwrapped nor a known wrapper around `policy_command`.
 pub(crate) fn route_through_rch(command: &str, policy_command: &str) -> Option<String> {
-    let routed = format!("rch exec -- {}", policy_command.trim());
+    let routed = retry_on_rch_refusal(
+        &format!("rch exec -- {}", policy_command.trim()),
+        &RCH_REFUSAL_RETRY_DELAYS_SECS,
+    );
     if command == policy_command {
         return Some(routed);
     }
