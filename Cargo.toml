@@ -10,7 +10,7 @@ exclude = [
     #
     # terraphim_orchestrator was also extracted to terraphim-agents in #1910 and
     # has been fully removed from this repo (Gitea #3090); see
-    # crates/RELOCATED.md. The deployed binary is built from
+    # docs/crates-relocated.md. The deployed binary is built from
     # /home/alex/projects/terraphim/terraphim-agents (AGENTS.md rule #3).
     #
     # Empty / residual directories left after polyrepo extraction. They no
