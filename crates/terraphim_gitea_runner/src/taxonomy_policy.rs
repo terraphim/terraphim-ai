@@ -296,7 +296,27 @@ impl TaxonomyPlanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::actions::{
+        BASH_WRAPPER_PREFIX, RCH_REFUSAL_RETRY_DELAYS_SECS, SH_WRAPPER_PREFIX,
+        retry_on_rch_refusal, shell_quote,
+    };
     use terraphim_github_runner::WorkflowStep;
+
+    /// Expected unwrapped rch-routed command produced by `route_through_rch`.
+    fn expected_rch_command(policy_command: &str) -> String {
+        retry_on_rch_refusal(
+            &format!("rch exec -- {}", policy_command.trim()),
+            &RCH_REFUSAL_RETRY_DELAYS_SECS,
+        )
+    }
+
+    /// Expected shell-wrapped rch-routed command produced by `route_through_rch`.
+    fn expected_rch_wrapped(policy_command: &str, prefix: &str) -> String {
+        format!(
+            "{prefix}{}",
+            shell_quote(&expected_rch_command(policy_command))
+        )
+    }
 
     fn wf(cmds: &[&str]) -> ParsedWorkflow {
         ParsedWorkflow {
@@ -449,7 +469,7 @@ mod tests {
         assert_eq!(plan.routes[1], crate::policy::CommandRoute::Rch);
         assert_eq!(
             plan.workflow.steps[1].command,
-            "rch exec -- cargo build --workspace"
+            expected_rch_command("cargo build --workspace")
         );
     }
 
@@ -710,7 +730,7 @@ mod tests {
         assert_eq!(plan.routes[0], crate::policy::CommandRoute::Rch);
         assert_eq!(
             plan.workflow.steps[0].command,
-            "sh -e -c 'rch exec -- cargo clippy --locked --workspace --all-targets -- -D warnings'"
+            expected_rch_wrapped(CLIPPY, SH_WRAPPER_PREFIX)
         );
     }
 
@@ -720,7 +740,7 @@ mod tests {
         assert_eq!(plan.routes[0], crate::policy::CommandRoute::Rch);
         assert_eq!(
             plan.workflow.steps[0].command,
-            "bash --noprofile --norc -eo pipefail -c 'rch exec -- cargo clippy --locked --workspace --all-targets -- -D warnings'"
+            expected_rch_wrapped(CLIPPY, BASH_WRAPPER_PREFIX)
         );
     }
 
@@ -835,7 +855,7 @@ mod tests {
         assert_eq!(plan.routes[0], crate::policy::CommandRoute::Rch);
         assert_eq!(
             plan.workflow.steps[0].command,
-            r#"sh -e -c 'rch exec -- cargo check --locked -- "it'\''s"'"#
+            expected_rch_wrapped(r#"cargo check --locked -- "it's""#, SH_WRAPPER_PREFIX)
         );
     }
 
@@ -845,7 +865,7 @@ mod tests {
         assert_eq!(plan.routes[0], crate::policy::CommandRoute::Rch);
         assert_eq!(
             plan.workflow.steps[0].command,
-            r#"sh -e -c 'rch exec -- cargo check --locked -- '\''$HOME'\'''"#
+            expected_rch_wrapped("cargo check --locked -- '$HOME'", SH_WRAPPER_PREFIX)
         );
     }
 
@@ -855,7 +875,7 @@ mod tests {
         assert_eq!(plan.routes[0], crate::policy::CommandRoute::Rch);
         assert_eq!(
             plan.workflow.steps[0].command,
-            "sh -e -c 'rch exec -- cargo build --locked | tail -n 1'"
+            expected_rch_wrapped("cargo build --locked | tail -n 1", SH_WRAPPER_PREFIX)
         );
     }
 
@@ -864,7 +884,7 @@ mod tests {
         let plan = plan_command("cargo clippy --locked -- -D warnings").await;
         assert_eq!(
             plan.workflow.steps[0].command,
-            "sh -e -c 'rch exec -- cargo clippy --locked -- -D warnings'"
+            expected_rch_wrapped("cargo clippy --locked -- -D warnings", SH_WRAPPER_PREFIX)
         );
     }
 
@@ -919,6 +939,275 @@ mod tests {
                 .collect();
             assert_eq!(argv, expected, "{command}");
         }
+    }
+
+    #[test]
+    fn retry_builder_literal_format() {
+        let fragment = retry_on_rch_refusal("echo hi", &[0, 0]);
+        assert_eq!(
+            fragment,
+            "{\n\
+             set +e\n\
+             ( set -e\n\
+             echo hi\n\
+             )\n\
+             _rch_rc=$?\n\
+             set -e\n\
+             if [ $_rch_rc -ne 103 ]; then exit $_rch_rc; fi\n\
+             echo '[terraphim-runner] rch refused with exit 103 (retryable); retry 1/2 in 0s' >&2\n\
+             sleep 0\n\
+             set +e\n\
+             ( set -e\n\
+             echo hi\n\
+             )\n\
+             _rch_rc=$?\n\
+             set -e\n\
+             if [ $_rch_rc -ne 103 ]; then exit $_rch_rc; fi\n\
+             echo '[terraphim-runner] rch refused with exit 103 (retryable); retry 2/2 in 0s' >&2\n\
+             sleep 0\n\
+             set +e\n\
+             ( set -e\n\
+             echo hi\n\
+             )\n\
+             _rch_rc=$?\n\
+             set -e\n\
+             if [ $_rch_rc -ne 103 ]; then exit $_rch_rc; fi\n\
+             exit 103\n\
+             }\n"
+        );
+    }
+
+    /// Retry then success: a script that exits 103 twice and then 0, using a
+    /// counter in a real temp file. The overall exit is 0, the script ran
+    /// exactly 3 times, and there are exactly 2 retry lines on stderr.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retry_on_rch_refusal_then_success() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let counter = dir.path().join("counter");
+        let script = dir.path().join("step.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 n=$(cat '{}' 2>/dev/null || echo 0)\n\
+                 n=$((n + 1))\n\
+                 echo \"$n\" > '{}'\n\
+                 if [ \"$n\" -lt 3 ]; then exit 103; fi\n\
+                 exit 0\n",
+                counter.display(),
+                counter.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fragment = retry_on_rch_refusal(
+            &format!("sh {}", shell_quote(&script.to_string_lossy())),
+            &[0, 0],
+        );
+        let output = tokio::process::Command::new("sh")
+            .args(["-e", "-c"])
+            .arg(&fragment)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "3");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let retry_lines: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains("rch refused with exit 103"))
+            .collect();
+        assert_eq!(retry_lines.len(), 2);
+    }
+
+    /// Exhaustion: always 103 with 3 delays gives 4 attempts and exit 103.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retry_on_rch_refusal_exhaustion() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let counter = dir.path().join("counter");
+        let script = dir.path().join("step.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\n\
+                 n=$(cat '{}' 2>/dev/null || echo 0)\n\
+                 n=$((n + 1))\n\
+                 echo \"$n\" > '{}'\n\
+                 exit 103\n",
+                counter.display(),
+                counter.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let fragment = retry_on_rch_refusal(
+            &format!("sh {}", shell_quote(&script.to_string_lossy())),
+            &[0, 0, 0],
+        );
+        let output = tokio::process::Command::new("sh")
+            .args(["-e", "-c"])
+            .arg(&fragment)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(103));
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().trim(), "4");
+    }
+
+    /// Pass-through: an attempt exiting 1, and one exiting 101, each run once
+    /// and give the same exit code.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retry_on_rch_refusal_passthrough_non_103() {
+        for code in [1, 101] {
+            let fragment = retry_on_rch_refusal(&format!("exit {code}"), &[0, 0]);
+            let output = tokio::process::Command::new("sh")
+                .args(["-e", "-c"])
+                .arg(&fragment)
+                .output()
+                .await
+                .unwrap();
+            assert_eq!(output.status.code(), Some(code));
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !stderr.contains("rch refused"),
+                "exit {code} must not be retried"
+            );
+        }
+    }
+
+    /// A multi-command step must still stop at its first failing command under
+    /// `-e`, and must not be retried.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retry_on_rch_refusal_preserves_sh_exit_on_error() {
+        let fragment = retry_on_rch_refusal("false; echo SHOULD_NOT_PRINT", &[0, 0]);
+        let output = tokio::process::Command::new("sh")
+            .args(["-e", "-c"])
+            .arg(&fragment)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!stdout.contains("SHOULD_NOT_PRINT"));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("rch refused"));
+    }
+
+    /// `pipefail` must still apply in the bash case.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retry_on_rch_refusal_preserves_bash_pipefail() {
+        let fragment = retry_on_rch_refusal("false | true", &[0, 0]);
+        let output = tokio::process::Command::new("bash")
+            .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
+            .arg(&fragment)
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+    }
+
+    /// End to end: the full `route_through_rch` output executed through real sh,
+    /// with a stand-in `rch` on PATH in a temp dir. The stand-in exits 103 once,
+    /// then records argv. A fake `sleep` on PATH keeps the test fast.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn route_through_rch_retries_and_preserves_argv_boundaries() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let count = dir.path().join("count");
+        let log = dir.path().join("argv.log");
+        let rch = dir.path().join("rch");
+        let sleep = dir.path().join("sleep");
+        std::fs::write(
+            &rch,
+            format!(
+                "#!/bin/sh\n\
+                 c=$(cat '{}' 2>/dev/null || echo 0)\n\
+                 c=$((c + 1))\n\
+                 echo \"$c\" > '{}'\n\
+                 if [ \"$c\" -eq 1 ]; then exit 103; fi\n\
+                 printf '%s\\n' \"$@\" > '{}'\n\
+                 exit 0\n",
+                count.display(),
+                count.display(),
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(&sleep, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&rch, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&sleep, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+
+        let command = crate::actions::route_through_rch(
+            &format!("{}'cargo check --locked -- -D warnings'", SH_WRAPPER_PREFIX),
+            "cargo check --locked -- -D warnings",
+        )
+        .unwrap();
+
+        assert!(
+            command.contains("sleep 20"),
+            "planned command must delay 20 s before first retry"
+        );
+        assert!(
+            command.contains("sleep 40"),
+            "planned command must delay 40 s before second retry"
+        );
+        assert!(
+            command.contains("sleep 60"),
+            "planned command must delay 60 s before third retry"
+        );
+
+        let output = tokio::process::Command::new("sh")
+            .args(["-e", "-c"])
+            .arg(&command)
+            .env("PATH", &path)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let argv: Vec<String> = std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(
+            argv,
+            [
+                "exec", "--", "cargo", "check", "--locked", "--", "-D", "warnings"
+            ]
+        );
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            stderr
+                .lines()
+                .filter(|line| line.contains("rch refused with exit 103"))
+                .count(),
+            1
+        );
     }
 
     #[test]
