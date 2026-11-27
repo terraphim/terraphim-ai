@@ -15,7 +15,7 @@ Run from the repository root:
 ```bash
 F=$(mktemp -d /tmp/verify-tai-XXXXXX)
 export CARGO_TARGET_DIR="$F/target" CARGO_BUILD_BUILD_DIR="$F/build"
-unset RUSTC_WRAPPER
+export RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER=
 export RUSTUP_TOOLCHAIN="$(rustup show active-toolchain | cut -d' ' -f1)"
 export PATH="$(dirname "$(rustup which cargo)"):$PATH"
 CARGO="$(rustup which cargo)"
@@ -40,8 +40,11 @@ CARGO="$(rustup which cargo)"
 - `rustup which cargo` names the toolchain's own cargo. On a Mac where `cargo`
   is the huacnlee fork, the fork ignores `CARGO_TARGET_DIR`. A stale shared
   target has produced a passing run of a failing test.
-- Unset `RUSTC_WRAPPER`, so that no compiler cache serves an artefact built
-  from other sources.
+- Set both `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` to empty, so that
+  no compiler cache or wrapper takes part in the build. Unsetting
+  `RUSTC_WRAPPER` alone leaves an inherited `RUSTC_WORKSPACE_WRAPPER` active:
+  in a test, a logging wrapper was still called 4 times. With both variables
+  empty, it was called 0 times.
 - Check free space with `df -h /tmp` first. A cold build of a large crate needs
   several GB.
 
