@@ -29,6 +29,9 @@ pub enum EditError {
     /// The value holds no token with that id.
     #[error("the value holds no token with id {0:?}")]
     UnknownToken(String),
+    /// More than one token would carry that id.
+    #[error("more than one token carries id {0:?}")]
+    DuplicateTokenId(String),
 }
 
 /// What an edit did.
@@ -124,9 +127,19 @@ pub fn remove(value: &Value, range: Utf16Range) -> Result<EditOutcome, EditError
 }
 
 /// Replace everything `range` covers with a pinned token.
+///
+/// The token's id must not be carried by any token left outside the range,
+/// because an id names exactly one token of a value. The empty id is exempt:
+/// tokens decoded from the wire form carry it, and it names no token.
 pub fn pin(value: &Value, range: Utf16Range, token: Token) -> Result<EditOutcome, EditError> {
     let token_id = token.id.clone();
     let new_value = replace_range(value, range, &[Segment::Token(token)])?;
+    // A token the range covered is gone, so its id may be reused; any other
+    // token with the same id would make the id ambiguous. The empty id claims
+    // no identity: it is what the wire form decodes to.
+    if !token_id.is_empty() && tokens_with_id(&new_value, &token_id) > 1 {
+        return Err(EditError::DuplicateTokenId(token_id));
+    }
     Ok(EditOutcome {
         value: new_value,
         change: Change::Pin {
@@ -137,19 +150,19 @@ pub fn pin(value: &Value, range: Utf16Range, token: Token) -> Result<EditOutcome
 }
 
 /// Change the fields of the token with the given id.
+///
+/// The id must name exactly one token; an id carried by more than one token
+/// is reported rather than resolved by position.
 pub fn update_token(
     value: &Value,
     id: &str,
     update: &TokenUpdate,
 ) -> Result<EditOutcome, EditError> {
+    let (index, _) = locate_token(value, id)?;
     let mut segments = value.clone();
-    let token = segments
-        .iter_mut()
-        .find_map(|segment| match segment {
-            Segment::Token(token) if token.id == id => Some(token),
-            _ => None,
-        })
-        .ok_or_else(|| EditError::UnknownToken(id.to_string()))?;
+    let Segment::Token(token) = &mut segments[index] else {
+        unreachable!("locate_token returns the index of a token");
+    };
     if let Some(kind) = &update.kind {
         token.kind = kind.clone();
     }
@@ -177,22 +190,16 @@ pub fn update_token(
 }
 
 /// Turn the token with the given id back into its label as plain text.
+///
+/// The id must name exactly one token, as for [`update_token`].
 pub fn revert_token(value: &Value, id: &str) -> Result<EditOutcome, EditError> {
-    let ranges = segment_ranges(value);
-    let mut segments: Vec<Segment> = Vec::with_capacity(value.len());
-    let mut reverted = None;
-    for (segment, range) in value.iter().zip(ranges.iter()) {
-        match segment {
-            Segment::Token(token) if token.id == id => {
-                reverted = Some((token.label.clone(), *range));
-                segments.push(Segment::Text(token.label.clone()));
-            }
-            other => segments.push(other.clone()),
-        }
-    }
-    let Some((text, range)) = reverted else {
-        return Err(EditError::UnknownToken(id.to_string()));
+    let (index, range) = locate_token(value, id)?;
+    let mut segments = value.clone();
+    let text = match &segments[index] {
+        Segment::Token(token) => token.label.clone(),
+        Segment::Text(_) => unreachable!("locate_token returns the index of a token"),
     };
+    segments[index] = Segment::Text(text.clone());
     let segments = merge_text(segments);
     let new_range = Utf16Range::new(range.start, range.start + utf16_len(&text));
     Ok(EditOutcome {
@@ -203,6 +210,32 @@ pub fn revert_token(value: &Value, id: &str) -> Result<EditOutcome, EditError> {
             text,
         },
     })
+}
+
+/// The index and the range of the one token with the given id.
+///
+/// An id that no token carries, or that more than one token carries, is an
+/// error: an edit by id must not pick a token by position.
+pub(crate) fn locate_token(value: &Value, id: &str) -> Result<(usize, Utf16Range), EditError> {
+    let mut found = None;
+    for (index, (segment, range)) in value.iter().zip(segment_ranges(value)).enumerate() {
+        if segment.token().is_some_and(|token| token.id == id) {
+            if found.is_some() {
+                return Err(EditError::DuplicateTokenId(id.to_string()));
+            }
+            found = Some((index, range));
+        }
+    }
+    found.ok_or_else(|| EditError::UnknownToken(id.to_string()))
+}
+
+/// How many tokens of `value` carry the given id.
+fn tokens_with_id(value: &Value, id: &str) -> usize {
+    value
+        .iter()
+        .filter_map(Segment::token)
+        .filter(|token| token.id == id)
+        .count()
 }
 
 /// Replace the content of `range` with `replacement`, keeping the rest.
@@ -449,6 +482,63 @@ mod tests {
             }
         );
         assert_eq!(outcome.value[0], value[0]);
+    }
+
+    #[test]
+    fn pin_rejects_an_id_already_in_the_value() {
+        let outcome = pin(
+            &value(),
+            Utf16Range::new(0, 5),
+            Token::new("t1", "concept", "greeting", "Hello"),
+        );
+        assert_eq!(
+            outcome.unwrap_err(),
+            EditError::DuplicateTokenId("t1".to_string())
+        );
+    }
+
+    #[test]
+    fn pin_may_reuse_the_id_of_a_token_it_replaces() {
+        let outcome = pin(
+            &value(),
+            Utf16Range::new(6, 7),
+            Token::new("t1", "concept", "choice", "Choice"),
+        )
+        .unwrap();
+        assert_eq!(
+            outcome.value[1],
+            Segment::Token(Token::new("t1", "concept", "choice", "Choice"))
+        );
+    }
+
+    #[test]
+    fn pin_accepts_the_empty_id_of_decoded_tokens() {
+        let value = vec![
+            Segment::Token(Token::new("", "concept", "first", "First")),
+            Segment::Text(" and more".to_string()),
+        ];
+        let outcome = pin(
+            &value,
+            Utf16Range::new(6, 10),
+            Token::new("", "concept", "more", "more"),
+        )
+        .unwrap();
+        assert_eq!(outcome.value.len(), 3);
+    }
+
+    #[test]
+    fn an_ambiguous_id_is_reported() {
+        let value = vec![
+            Segment::Token(Token::new("t1", "concept", "first", "First")),
+            Segment::Text(" ".to_string()),
+            Segment::Token(Token::new("t1", "concept", "second", "Second")),
+        ];
+        let duplicate = EditError::DuplicateTokenId("t1".to_string());
+        assert_eq!(revert_token(&value, "t1").unwrap_err(), duplicate);
+        assert_eq!(
+            update_token(&value, "t1", &TokenUpdate::default()).unwrap_err(),
+            duplicate
+        );
     }
 
     #[test]
