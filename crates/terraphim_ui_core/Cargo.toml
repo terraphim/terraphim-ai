@@ -2,6 +2,7 @@
 name = "terraphim_ui_core"
 # Its own version: the crate is new and has not been released yet.
 version = "0.1.0"
+publish = ["terraphim"]
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -17,7 +18,7 @@ categories = ["wasm", "text-processing"]
 # Keep this crate free of any DOM, browser or async runtime dependency: it
 # must build for wasm32-unknown-unknown.
 [dependencies]
-terraphim_lsp_core = { path = "../terraphim_lsp_core" }
+terraphim_lsp_core = { version = "2.0.0", path = "../terraphim_lsp_core", registry = "terraphim" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
