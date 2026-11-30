@@ -36,19 +36,47 @@
 //! - [`pin`]: the auto-pin policy, a pure state machine over the value, the
 //!   caret, the last character typed, the composing flag and the clock.
 //!
+//! # Example
+//!
+//! ```
+//! use terraphim_ui_core::{PinInput, Segment, AutoPinPolicy, Value};
+//!
+//! let thesaurus = r#"{"name": "demo", "data": {
+//!     "decision": {"id": 1, "nterm": "decision"},
+//!     "choice": {"id": 1, "nterm": "decision"}
+//! }}"#;
+//! let engine = terraphim_lsp_core::KgEngine::from_json(thesaurus)?;
+//!
+//! let value: Value = vec![Segment::Text("a decision ".to_string())];
+//! let mut policy = AutoPinPolicy::new(&engine);
+//! let action = policy.on_input(PinInput {
+//!     value: &value,
+//!     caret: 11,
+//!     last_char: Some(' '),
+//!     composing: false,
+//!     now_ms: 0,
+//! });
+//! assert!(action.is_some());
+//! # Ok::<(), terraphim_lsp_core::CoreError>(())
+//! ```
+
 #![forbid(unsafe_code)]
 
 pub mod codec;
+pub mod detect;
 pub mod edit;
 pub mod offset;
+pub mod pin;
 pub mod value;
 
 pub use codec::{CodecError, decode_token, decode_value, encode_token, encode_value};
+pub use detect::{Decoration, Detection, Hit, TokenCandidate, detect, hits};
 pub use edit::{
     Change, EditError, EditOutcome, TokenUpdate, pin as pin_token, remove, revert_token,
     update_token,
 };
 pub use offset::{Utf16Range, utf16_len, utf16_to_byte};
+pub use pin::{AutoPinPolicy, DEFAULT_REVERT_WINDOW_MS, PinAction, PinInput};
 pub use value::{
     Segment, Token, TypedSpan, TypedView, Value, plain_text, segment_ranges, token_by_id,
     typed_view, utf16_len_of,
