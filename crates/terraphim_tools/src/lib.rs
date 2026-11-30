@@ -7,16 +7,20 @@
 //!
 //! The built-in tools are the 26 hand-written tools of terraphim-clients'
 //! `terraphim_mcp_server`, ported with their names, input schemas and result
-//! shapes unchanged. [`ToolOutput`] serialises to the same JSON as an MCP
+//! shapes unchanged, followed by three tools over newer crates:
+//! `kg_analyse` (`terraphim_lsp_core::KgEngine`), `sessions_search`
+//! (`terraphim_sessions`) and `mcp_tool_search` (`terraphim_mcp_search`). [`ToolOutput`] serialises to the same JSON as an MCP
 //! `CallToolResult`. This crate holds no MCP or ACP types: the protocol edge
 //! crates project these types onto their wire formats.
 //!
 //! # Features
 //!
-//! - `pure`: autocomplete over a supplied index, thesaurus parsing from JSON
-//!   and Logseq JSON decoding. Builds for `wasm32-unknown-unknown`.
+//! - `pure`: autocomplete over a supplied index, thesaurus parsing from JSON,
+//!   Logseq JSON decoding, `kg_analyse` over a thesaurus passed as JSON and
+//!   `mcp_tool_search`. Builds for `wasm32-unknown-unknown`.
 //! - `native` (default): adds the role and configuration tools over
-//!   `terraphim_service`, file search over `fff-search`, and the `rlm_*` tools.
+//!   `terraphim_service` (and `kg_analyse` over a role's thesaurus), file
+//!   search over `fff-search`, the `rlm_*` tools and `sessions_search`.
 //!
 //! ```
 //! # tokio_test_block_on(async {

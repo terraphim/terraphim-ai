@@ -56,6 +56,10 @@ pub mod capability {
     pub const FS_READ: &str = "terraphim.fs.read";
     /// Read a local file or fetch a remote URL.
     pub const NET_FETCH: &str = "terraphim.net.fetch";
+    /// Search a catalogue of MCP tools.
+    pub const TOOLS_SEARCH: &str = "terraphim.tools.search";
+    /// Read the history of AI coding sessions (Claude Code and others).
+    pub const SESSIONS_READ: &str = "terraphim.sessions.read";
     /// Run code or commands in the terraphim_rlm execution environment.
     pub const RLM_EXECUTE: &str = "terraphim.rlm.execute";
 }

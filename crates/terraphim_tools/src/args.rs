@@ -24,7 +24,6 @@ impl Args {
         self.0
     }
 
-    #[cfg(feature = "native")]
     pub(crate) fn get(&self, name: &str) -> Option<&Value> {
         self.0.get(name)
     }

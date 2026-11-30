@@ -258,6 +258,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ctx = ctx.with_kg_scorer(scorer);
     }
     let registry = ToolRegistry::with_builtin_tools();
+    // `mcp_tool_search` searches this server's own tools by default.
+    let ctx = ctx.with_tool_catalogue(registry.catalogue("terraphim_tools_mcp_harness"));
 
     // `init_autocomplete_default` (lib.rs:553-563): build the selected role's
     // index, ignoring a role that cannot have one.

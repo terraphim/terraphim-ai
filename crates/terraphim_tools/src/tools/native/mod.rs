@@ -14,6 +14,7 @@ use crate::result::ToolError;
 pub(crate) mod files;
 pub(crate) mod rlm;
 pub(crate) mod role;
+pub(crate) mod sessions;
 
 /// A protocol error raised inside a role or thesaurus tool, with the text the
 /// MCP server sent for it.
@@ -36,6 +37,7 @@ pub(crate) struct NativeContext {
     config_state: Option<Arc<ConfigState>>,
     kg_scorer: Option<Arc<KgPathScorer>>,
     rlm_binary: Option<PathBuf>,
+    sessions_path: Option<PathBuf>,
 }
 
 impl ToolContext {

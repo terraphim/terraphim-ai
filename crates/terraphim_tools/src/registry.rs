@@ -32,6 +32,7 @@ pub trait Tool: Send + Sync {
 #[derive(Clone, Default)]
 pub struct ToolContext {
     pub(crate) autocomplete: Arc<RwLock<AutocompleteState>>,
+    pub(crate) catalogue: Arc<Vec<terraphim_types::McpToolEntry>>,
     #[cfg(feature = "native")]
     pub(crate) native: crate::tools::native::NativeContext,
 }

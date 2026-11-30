@@ -308,6 +308,62 @@ async fn find_matches_lists_terms_with_optional_positions() {
     );
 }
 
+/// `kg_analyse` with a role reference: the role's thesaurus, built from this
+/// repo's `docs/src/kg`, through terraphim_lsp_core's engine.
+#[tokio::test]
+async fn kg_analyse_uses_the_role_thesaurus() {
+    let registry = ToolRegistry::with_builtin_tools();
+    let ctx = context().await;
+    let selected = call(&registry, &ctx, "kg_analyse", json!({"text": KG_TEXT})).await;
+    assert!(!selected.is_error(), "{:?}", selected.texts());
+    let named = call(
+        &registry,
+        &ctx,
+        "kg_analyse",
+        json!({"text": KG_TEXT, "role": ENGINEER}),
+    )
+    .await;
+    assert_eq!(selected.texts(), named.texts());
+
+    let analysis: Value = serde_json::from_str(named.texts()[1]).unwrap();
+    let matches = analysis["matches"].as_array().unwrap();
+    assert!(matches.len() >= 3, "{matches:?}");
+    assert_eq!(
+        named.texts()[0],
+        format!("Found {} KG terms in text", matches.len())
+    );
+    for found in matches {
+        let start = found["range"]["start"]["byte"].as_u64().unwrap() as usize;
+        let end = found["range"]["end"]["byte"].as_u64().unwrap() as usize;
+        assert_eq!(&KG_TEXT[start..end], found["text"].as_str().unwrap());
+        // ASCII text: UTF-16 offsets equal byte offsets.
+        assert_eq!(found["range"]["start"]["utf16"], start);
+        assert!(found["concept_id"].as_u64().is_some());
+        assert!(!found["nterm"].as_str().unwrap().is_empty());
+    }
+    let terms: Vec<&str> = matches
+        .iter()
+        .map(|m| m["term"].as_str().unwrap())
+        .collect();
+    assert!(terms.contains(&"knowledge graph"), "{terms:?}");
+
+    // A role without a knowledge graph has no thesaurus to analyse with.
+    let output = registry
+        .call(
+            "kg_analyse",
+            json!({"text": KG_TEXT, "role": TITLE_ROLE}),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(output.is_error());
+    assert!(
+        output.texts()[0].contains(&format!("role '{TITLE_ROLE}'")),
+        "{:?}",
+        output.texts()
+    );
+}
+
 #[tokio::test]
 async fn replace_matches_links_terms() {
     let registry = ToolRegistry::with_builtin_tools();

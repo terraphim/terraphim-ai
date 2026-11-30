@@ -539,11 +539,14 @@ async fn every_failure_path_matches_the_server_kind_and_text() {
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 
-    // Every one of the 26 tools has at least one failure row.
+    // Every one of the 26 tools has at least one failure row. The tools over
+    // the newer crates have no server counterpart; their failure paths are
+    // tested in tests/crate_tools.rs.
     let all: std::collections::BTreeSet<_> = registry
         .list()
         .into_iter()
         .map(|spec| spec.name.as_str())
+        .filter(|name| !["kg_analyse", "sessions_search", "mcp_tool_search"].contains(name))
         .collect();
     let uncovered: Vec<_> = all.difference(&covered).collect();
     assert!(uncovered.is_empty(), "no failure row for {uncovered:?}");

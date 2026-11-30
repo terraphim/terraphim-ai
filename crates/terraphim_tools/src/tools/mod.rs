@@ -1,18 +1,24 @@
-//! The built-in tools, ported from terraphim-clients' `terraphim_mcp_server`.
+//! The built-in tools: the 26 ported from terraphim-clients'
+//! `terraphim_mcp_server`, then `kg_analyse` (terraphim_lsp_core),
+//! `sessions_search` (terraphim_sessions) and `mcp_tool_search`
+//! (terraphim_mcp_search).
 
 use std::sync::Arc;
 
 use crate::registry::Tool;
 
 pub(crate) mod autocomplete;
+pub(crate) mod catalogue;
+pub(crate) mod kg;
 #[cfg(feature = "native")]
 pub(crate) mod native;
 pub(crate) mod thesaurus;
 
-/// Every built-in tool this build supports, in the MCP server's `tools/list` order.
+/// Every built-in tool this build supports: the MCP server's tools in its
+/// `tools/list` order, then the tools over the newer crates.
 pub(crate) fn builtin_tools() -> Vec<Arc<dyn Tool>> {
     #[cfg(feature = "native")]
-    use native::{files, rlm, role};
+    use native::{files, rlm, role, sessions};
 
     let tools: Vec<Arc<dyn Tool>> = vec![
         #[cfg(feature = "native")]
@@ -60,6 +66,10 @@ pub(crate) fn builtin_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(rlm::rlm_snapshot_tool()),
         #[cfg(feature = "native")]
         Arc::new(rlm::rlm_status_tool()),
+        Arc::new(kg::kg_analyse_tool()),
+        #[cfg(feature = "native")]
+        Arc::new(sessions::sessions_search_tool()),
+        Arc::new(catalogue::mcp_tool_search_tool()),
     ];
     tools
 }

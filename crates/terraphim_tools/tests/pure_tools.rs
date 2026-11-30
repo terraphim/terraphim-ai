@@ -54,7 +54,17 @@ fn registry_lists_the_mcp_server_tools_in_order_with_identical_specs() {
         })
         .collect();
     let listed = registry.list();
-    assert_eq!(listed.len(), expected.len());
+    // The 26 legacy tools come first; the tools over terraphim_lsp_core,
+    // terraphim_sessions and terraphim_mcp_search follow (tests/crate_tools.rs).
+    let added: Vec<&str> = listed[expected.len()..]
+        .iter()
+        .map(|spec| spec.name.as_str())
+        .collect();
+    if cfg!(feature = "native") {
+        assert_eq!(added, ["kg_analyse", "sessions_search", "mcp_tool_search"]);
+    } else {
+        assert_eq!(added, ["kg_analyse", "mcp_tool_search"]);
+    }
     for (spec, golden) in listed.iter().zip(expected) {
         assert_eq!(spec.name, golden["name"].as_str().unwrap());
         assert_eq!(spec.title.as_deref(), golden["title"].as_str());
