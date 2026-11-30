@@ -9128,6 +9128,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "terraphim_tools"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "fff-search",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "terraphim_automata 1.21.0",
+ "terraphim_config",
+ "terraphim_file_search",
+ "terraphim_hooks",
+ "terraphim_persistence",
+ "terraphim_rolegraph 1.20.2",
+ "terraphim_service",
+ "terraphim_types",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "terraphim_tracker"
 version = "1.20.2"
 source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
