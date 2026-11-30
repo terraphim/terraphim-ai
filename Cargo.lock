@@ -8625,9 +8625,10 @@ dependencies = [
 name = "terraphim_engine_events"
 version = "0.2.0"
 dependencies = [
- "protocol-core",
  "protocol-engine-events",
+ "serde",
  "serde_json",
+ "terraphim_types",
 ]
 
 [[package]]

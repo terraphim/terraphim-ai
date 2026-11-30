@@ -62,6 +62,14 @@ fn assert_matches_golden(event: &EngineEvent, name: &str, golden: &str) {
     // The fixture must also deserialise back to the same event.
     let parsed: EngineEvent = serde_json::from_str(golden).expect("parse golden fixture");
     assert_eq!(&parsed, event, "golden vector {name} does not round-trip");
+
+    let canonical: protocol_engine_events::EngineEvent = parsed.clone().into();
+    let restored: EngineEvent = canonical.into();
+    assert_eq!(
+        serde_json::to_string_pretty(&restored).expect("serialise restored event"),
+        golden.trim_end(),
+        "shim to protocol to shim changed golden vector {name}"
+    );
 }
 
 #[test]
