@@ -258,7 +258,7 @@ fn split_at(value: &Value, offset: usize) -> Result<Vec<Segment>, EditError> {
         if offset > at && offset < end {
             match segment {
                 Segment::Text(text) => {
-                    let (left, right) = split_text(text, offset - at)?;
+                    let (left, right) = split_text(text, offset - at, at)?;
                     segments.push(Segment::Text(left));
                     segments.push(Segment::Text(right));
                 }
@@ -275,7 +275,10 @@ fn split_at(value: &Value, offset: usize) -> Result<Vec<Segment>, EditError> {
 }
 
 /// Split text at a UTF-16 offset, which must fall on a character boundary.
-fn split_text(text: &str, offset: usize) -> Result<(String, String), EditError> {
+///
+/// `base` is the offset of the text inside the value, so that an error names
+/// the range the caller gave.
+fn split_text(text: &str, offset: usize, base: usize) -> Result<(String, String), EditError> {
     let mut units = 0;
     for (byte, ch) in text.char_indices() {
         if units == offset {
@@ -283,13 +286,19 @@ fn split_text(text: &str, offset: usize) -> Result<(String, String), EditError> 
         }
         units += ch.len_utf16();
         if units > offset {
-            return Err(EditError::NotOnBoundary(Utf16Range::new(0, offset)));
+            return Err(EditError::NotOnBoundary(Utf16Range::new(
+                base,
+                base + offset,
+            )));
         }
     }
     if units == offset {
         return Ok((text.to_string(), String::new()));
     }
-    Err(EditError::NotOnBoundary(Utf16Range::new(0, offset)))
+    Err(EditError::NotOnBoundary(Utf16Range::new(
+        base,
+        base + offset,
+    )))
 }
 
 /// Join neighbouring text segments.
