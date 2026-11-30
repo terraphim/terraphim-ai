@@ -1,0 +1,81 @@
+[package]
+name = "terraphim_mcp"
+# Fresh crate, semver 0.x while the MCP edge settles (terraphim-ai#3633).
+version = "0.1.0"
+publish = ["terraphim"]
+edition.workspace = true
+rust-version.workspace = true
+authors = ["Terraphim Team <team@terraphim.ai>"]
+description = "The MCP edge of Terraphim: an rmcp server over a terraphim_tools registry, and an rmcp client that imports external MCP tools into one"
+documentation = "https://terraphim.ai"
+homepage = "https://terraphim.ai"
+repository = "https://github.com/terraphim/terraphim-ai"
+keywords = ["mcp", "rmcp", "tools", "knowledge-graph"]
+license = "Apache-2.0"
+
+[features]
+default = ["native", "http-server", "http-client"]
+# The built-in native tools of terraphim_tools and the startup helpers of
+# `server::startup` (profile configuration, project `.terraphim/` merge,
+# knowledge-graph path scorer), as terraphim_mcp_server uses them.
+native = [
+    "terraphim_tools/native",
+    "dep:terraphim_config",
+    "dep:terraphim_file_search",
+    "dep:terraphim_automata",
+    "dep:terraphim_types",
+    "dep:tracing-subscriber",
+]
+# The streamable HTTP server transport, served by axum.
+http-server = [
+    "rmcp/transport-streamable-http-server",
+    "dep:axum",
+    "dep:tokio-util",
+    "tokio/net",
+]
+# The streamable HTTP client transport (reqwest with rustls).
+http-client = [
+    "rmcp/transport-streamable-http-client-reqwest",
+    "rmcp/reqwest",
+]
+
+[[bin]]
+# The terraphim_mcp_server stand-in that replays terraphim-clients'
+# integration tests over real stdio (tests/mcp_stdio_replay) and serves as the
+# real external MCP server of the client tests.
+name = "terraphim_tools_mcp_harness"
+path = "src/bin/terraphim_tools_mcp_harness.rs"
+required-features = ["native"]
+
+[dependencies]
+# rmcp 3.9 is the floor (RUSTSEC-2026-0462); default features are off so
+# chrono stays out of the graph. The target is that this is the only crate
+# importing rmcp; terraphim_rlm (rmcp 0.9) migrates onto it next (#3633).
+rmcp = { version = "3.12", default-features = false, features = [
+    "server",
+    "client",
+    "transport-io",
+    "transport-child-process",
+] }
+terraphim_tools = { version = "0.2.0", path = "../terraphim_tools", default-features = false, features = ["pure"], registry = "terraphim" }
+async-trait = { workspace = true }
+schemars = "1.2"
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { version = "1", default-features = false, features = ["process", "rt", "macros", "rt-multi-thread", "io-std"] }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", optional = true, default-features = false, features = ["fmt", "env-filter", "ansi"] }
+
+terraphim_config = { version = "1.20.2", optional = true, registry = "terraphim" }
+terraphim_file_search = { version = "1.21.0", optional = true, registry = "terraphim" }
+terraphim_automata = { version = "1.21.0", optional = true, default-features = false, registry = "terraphim" }
+terraphim_types = { version = "1.21.0", optional = true, default-features = false, registry = "terraphim" }
+
+axum = { version = "0.8", optional = true, default-features = false, features = ["tokio", "http1"] }
+tokio-util = { version = "0.7", optional = true, default-features = false }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+tempfile = { workspace = true }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
+terraphim_persistence = { version = "1.20.2", default-features = false, features = ["memory"], registry = "terraphim" }

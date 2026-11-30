@@ -118,7 +118,7 @@ impl ToolOutput {
 /// A protocol-level failure: the call could not be made at all.
 ///
 /// The MCP edge maps these to JSON-RPC errors: `InvalidParams` to -32602,
-/// `NotFound` to -32601 and `Internal` to -32603.
+/// `NotFound` to -32601, `PermissionDenied` to -32600 and `Internal` to -32603.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ToolError {
     /// The arguments were missing or malformed.
@@ -130,6 +130,15 @@ pub enum ToolError {
     /// The tool could not run, for example its service failed to start.
     #[error("{0}")]
     Internal(String),
+    /// The caller's [`crate::ToolContext`] does not grant the capability the
+    /// tool needs, so the tool did not run.
+    #[error("permission denied: tool `{tool}` needs capability `{capability}`")]
+    PermissionDenied {
+        /// The tool's registry name.
+        tool: String,
+        /// The capability it needs.
+        capability: String,
+    },
 }
 
 /// The result of [`crate::Tool::call`].

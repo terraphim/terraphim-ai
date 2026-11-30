@@ -216,8 +216,8 @@ async fn test_autocomplete_terms_tool() {
 ///
 /// One `autocomplete_with_snippets` call searches the whole of `docs/src`
 /// once per suggestion and takes about two minutes on a debug build, so the
-/// test is opt-in: `TERRAPHIM_TOOLS_REPLAY_SLOW=1 cargo test -p terraphim_tools
-/// --features mcp-harness --test mcp_stdio_replay -- --ignored
+/// test is opt-in: `TERRAPHIM_TOOLS_REPLAY_SLOW=1 cargo test -p terraphim_mcp
+/// --test mcp_stdio_replay -- --ignored
 /// test_autocomplete_with_snippets_tool`. Without the variable it fails.
 #[tokio::test]
 #[ignore = "slow: set TERRAPHIM_TOOLS_REPLAY_SLOW=1"]

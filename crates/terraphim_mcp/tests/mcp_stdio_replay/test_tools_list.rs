@@ -40,7 +40,7 @@ fn tools_list_includes_the_tools_over_the_newer_crates() {
     assert_eq!(names.len(), 26 + added.len());
     for name in added {
         let listed = tools.iter().find(|t| t["name"] == name).unwrap();
-        let spec = registry.get(name).unwrap().spec();
+        let spec = registry.spec(name).unwrap();
         assert_eq!(listed["description"], spec.description.as_str());
         assert_eq!(&listed["inputSchema"], spec.input_schema_json(), "{name}");
     }
