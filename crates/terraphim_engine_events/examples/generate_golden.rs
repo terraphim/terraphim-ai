@@ -4,8 +4,6 @@
 //! Only run this when a wire-format change is intentional; the fixtures are
 //! the pinned contract for consumer compatibility jobs.
 
-#![allow(deprecated)]
-
 use terraphim_engine_events::{
     Disposition, EngineEvent, EvolutionApplied, EvolutionApprove, EvolutionPropose,
     EvolutionReject, TargetKind, TrustLevel,

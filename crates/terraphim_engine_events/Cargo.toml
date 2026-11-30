@@ -15,9 +15,7 @@ categories = ["data-structures", "parser-implementations"]
 
 [dependencies]
 protocol-engine-events = { version = "1.0.0", registry = "terraphim" }
-serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
-# Preserve the legacy public `TrustLevel` identity for one compatibility release.
-terraphim_types = { version = "1.20.2", registry = "terraphim", features = ["kg-integration"] }
 
 [dev-dependencies]
+protocol-core = { version = "1.0.0", registry = "terraphim" }
+serde_json = { workspace = true }

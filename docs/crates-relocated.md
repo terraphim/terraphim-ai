@@ -103,7 +103,7 @@ deps):
 
 | Crate | Version | Note |
 |---|---|---|
-| `terraphim_engine_events` | 0.2.0 | deprecated compatibility shim; use `protocol-engine-events` |
+| `terraphim_engine_events` | 0.2.0 | deprecated pure re-export shim; use `protocol-engine-events`. Breaks from 0.1.0: `TrustLevel` is now `protocol_engine_events::TrustLevel`; `EngineEvent::message_type()` returns `protocol_core::MessageType`; exhaustive `EngineEvent` matches need new variants or a wildcard; `EVO_*_TYPE` constants are deprecated. |
 | `terraphim_rlm` | 1.21.3 | newly published |
 | `terraphim-firecracker` | 1.21.3 | newly published; required because cargo resolves optional deps at package time |
 | `terraphim_spawner` | 1.22.0 | already published |
