@@ -70,6 +70,11 @@ Totals: 49 replayed (46 run by default, 3 ignored), 10 not replayed.
 | test_working_advanced_functions.rs | test_advanced_functions_with_explicit_terraphim_engineer_role | replayed | |
 | test_working_advanced_functions.rs | test_advanced_functions_realistic_scenarios | replayed | |
 
+One test in `test_tools_list.rs` is not a replay and is not counted above:
+`tools_list_includes_the_tools_over_the_newer_crates` checks that
+`kg_analyse`, `sessions_search` and `mcp_tool_search` (which the server never
+had) follow its 26 tools in `tools/list` and answer `tools/call` over stdio.
+
 ## Environmental differences (inputs and expectations unchanged)
 
 - Every server runs in a hermetic root: its own `HOME`, `XDG_CONFIG_HOME`,
