@@ -64,6 +64,7 @@ pub struct Server {
     responses: Receiver<Value>,
     pending: HashMap<u64, Value>,
     next_id: u64,
+    timeout: Duration,
     pub initialize_result: Value,
 }
 
@@ -134,6 +135,7 @@ impl Server {
             responses,
             pending: HashMap::new(),
             next_id: 1,
+            timeout: REQUEST_TIMEOUT,
             initialize_result: Value::Null,
         };
         let response = server.request("initialize", initialize_params);
@@ -143,6 +145,12 @@ impl Server {
             .unwrap_or_else(|| panic!("initialize failed: {response}"));
         server.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         server
+    }
+
+    /// Allow each request up to `timeout`, for a test gated as slow.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
     }
 
     fn send(&mut self, message: &Value) {
@@ -164,7 +172,7 @@ impl Server {
     }
 
     fn wait_for(&mut self, id: u64) -> Value {
-        let deadline = Instant::now() + REQUEST_TIMEOUT;
+        let deadline = Instant::now() + self.timeout;
         loop {
             if let Some(response) = self.pending.remove(&id) {
                 return response;

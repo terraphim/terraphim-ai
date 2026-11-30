@@ -16,6 +16,7 @@
 
 mod support;
 
+mod mcp_autocomplete_e2e_test;
 mod test_all_mcp_tools;
 mod test_mcp_role_contract;
 mod test_tools_list;
