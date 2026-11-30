@@ -17,7 +17,7 @@
 //! token's fields, and the result keeps no copy of it. Pinning is not
 //! destructive: the token keeps the matched text as its label, and
 //! reverting the token gives that text back. Reverting is destructive,
-//! because the token's kind, value and payload are dropped.
+//! because the token's type, value and payload are dropped.
 
 use serde::Serialize;
 
@@ -53,7 +53,7 @@ pub const PIN: ActionSpec = ActionSpec {
 /// Turn a token back into its label as plain text.
 pub const REVERT: ActionSpec = ActionSpec {
     name: "revert",
-    description: "Turn a token back into its label as plain text, dropping its kind, value and payload",
+    description: "Turn a token back into its label as plain text, dropping its type, value and payload",
     capability: "terraphim.ui.token.revert",
     destructive: true,
 };
@@ -61,7 +61,7 @@ pub const REVERT: ActionSpec = ActionSpec {
 /// Change the fields of a token.
 pub const UPDATE: ActionSpec = ActionSpec {
     name: "update",
-    description: "Change the kind, value, label or payload of a token, replacing the old fields",
+    description: "Change the type, value, label or payload of a token, replacing the old fields",
     capability: "terraphim.ui.token.update",
     destructive: true,
 };

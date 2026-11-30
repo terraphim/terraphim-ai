@@ -29,7 +29,7 @@
 //! - [`edit`]: insert at a range, update a token, revert a token to its label
 //!   text, remove, and pin a token over a range. Each edit returns the new
 //!   value and a [`Change`](edit::Change) record.
-//! - [`codec`]: the `[@label](kind:value)` wire format, with the escaping
+//! - [`codec`]: the `[@label](type:value)` wire format, with the escaping
 //!   rules that keep it lossless.
 //! - [`detect`]: the knowledge-graph hits of a value, split into token
 //!   candidates and decorations.

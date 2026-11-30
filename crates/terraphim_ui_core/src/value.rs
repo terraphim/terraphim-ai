@@ -49,19 +49,27 @@ impl Segment {
 }
 
 /// A pinned token: a span of the value that stands for a concept.
+///
+/// The serde form is the issue #3630 contract `{type, value, label, data}`
+/// plus the session id: `{"id", "type", "value", "label", "data"}`. The
+/// fields `type`, `value` and `label` are required and an unknown field is
+/// an error, so a misspelt or renamed field (for example `kind`) is
+/// rejected rather than read as an empty string. Only `id` (a decoded wire
+/// form carries none) and `data` (no payload) may be absent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Token {
-    /// The token's identifier, unique within one value.
+    /// The token's identifier, unique within one value. Empty for a token
+    /// decoded from the wire form.
     #[serde(default)]
     pub id: String,
-    /// What the token stands for, for example `concept`.
-    #[serde(default)]
-    pub kind: String,
+    /// What the token stands for, for example `concept`. Serialised as
+    /// `type`, which Rust reserves as a keyword.
+    #[serde(rename = "type")]
+    pub token_type: String,
     /// The concept value the token carries.
-    #[serde(default)]
     pub value: String,
     /// The text shown for the token.
-    #[serde(default)]
     pub label: String,
     /// Free-form payload, for example the concept id and its display name.
     #[serde(default)]
@@ -72,13 +80,13 @@ impl Token {
     /// A token with the given identity and no payload.
     pub fn new(
         id: impl Into<String>,
-        kind: impl Into<String>,
+        token_type: impl Into<String>,
         value: impl Into<String>,
         label: impl Into<String>,
     ) -> Self {
         Self {
             id: id.into(),
-            kind: kind.into(),
+            token_type: token_type.into(),
             value: value.into(),
             label: label.into(),
             data: serde_json::Value::Null,
@@ -389,5 +397,69 @@ mod tests {
         assert_eq!(view.value_offset(0), 2);
         assert_eq!(view.value_offset(1), 4);
         assert_eq!(view.value_offset(2), 5);
+    }
+
+    #[test]
+    fn a_token_in_the_issue_schema_deserialises_with_its_type() {
+        let json = r#"{"type": "concept", "value": "decision", "label": "Decision", "data": {"concept_id": 7}}"#;
+        let token: Token = serde_json::from_str(json).unwrap();
+        assert_eq!(token.token_type, "concept");
+        assert_eq!(token.value, "decision");
+        assert_eq!(token.label, "Decision");
+        assert_eq!(token.data, serde_json::json!({"concept_id": 7}));
+        assert_eq!(token.id, "");
+    }
+
+    #[test]
+    fn a_token_serialises_its_type_as_type_and_never_as_kind() {
+        let token = Token::new("t1", "concept", "decision", "Decision");
+        let json = serde_json::to_value(&token).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "id": "t1",
+                "type": "concept",
+                "value": "decision",
+                "label": "Decision",
+                "data": null,
+            })
+        );
+        assert!(json.get("kind").is_none());
+        let read: Token = serde_json::from_value(json).unwrap();
+        assert_eq!(read, token);
+    }
+
+    #[test]
+    fn a_token_with_kind_instead_of_type_is_rejected() {
+        let json = r#"{"kind": "concept", "value": "decision", "label": "Decision"}"#;
+        let error = serde_json::from_str::<Token>(json).unwrap_err().to_string();
+        assert!(error.contains("kind"), "{error}");
+    }
+
+    #[test]
+    fn a_token_without_its_type_value_or_label_is_rejected() {
+        for missing in ["type", "value", "label"] {
+            let mut json = serde_json::json!({
+                "type": "concept",
+                "value": "decision",
+                "label": "Decision",
+            });
+            json.as_object_mut().unwrap().remove(missing);
+            let error = serde_json::from_value::<Token>(json)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(missing), "{missing}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_value_with_a_token_round_trips_through_serde() {
+        let value: Value = vec![
+            Segment::Text("ask about ".to_string()),
+            Segment::Token(Token::new("t1", "concept", "decision", "Decision")),
+        ];
+        let json = serde_json::to_string(&value).unwrap();
+        assert!(json.contains(r#""type":"concept""#), "{json}");
+        assert_eq!(serde_json::from_str::<Value>(&json).unwrap(), value);
     }
 }

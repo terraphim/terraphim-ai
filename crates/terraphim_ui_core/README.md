@@ -24,12 +24,27 @@ let value: Value = vec![
 assert_eq!(terraphim_ui_core::utf16_len_of(&value), 12);
 ```
 
+A token is `{type, value, label, data}` plus a session `id`. In Rust the
+type is the field `token_type`, because `type` is a keyword; its serde form
+is `type`, as is the `type` of a `TokenUpdate` and of the `update_token`
+change record:
+
+```json
+{"id": "t1", "type": "concept", "value": "decision", "label": "decision", "data": null}
+```
+
+`type`, `value` and `label` are required; `id` and `data` may be absent. An
+unknown field is an error on `Token`, `TokenUpdate` and `Change`, so a
+misspelt or renamed field (`kind`, say) is rejected rather than read as an
+empty string. The old name `kind` is not accepted as an alias: nothing has
+shipped with it.
+
 ## The pieces
 
 - `edit`: insert at a range, update a token, revert a token to its label text,
   remove, and pin a token over a range. Each edit returns the new value and a
   `Change` record.
-- `codec`: the `[@label](kind:value)` wire format.
+- `codec`: the `[@label](type:value)` wire format.
 - `detect`: the knowledge-graph hits of a value, split into token candidates
   and decorations, over `terraphim_lsp_core::KgEngine`.
 - `pin`: the auto-pin policy, a pure state machine over the value, the caret,
@@ -45,13 +60,13 @@ so no hit crosses one, and a hit after a token is placed past it.
 
 ## The wire format
 
-A token is written as `[@label](kind:value)`. Each field escapes the
+A token is written as `[@label](type:value)`. Each field escapes the
 delimiter that would otherwise end it, and the backslash itself:
 
 | Field | Escaped |
 |---|---|
 | label | `\` and `]` |
-| kind | `\` and `:` |
+| type | `\` and `:` |
 | value | `\` and `)` |
 | text outside a token | `\` and `[` |
 

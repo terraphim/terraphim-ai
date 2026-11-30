@@ -35,8 +35,12 @@ pub enum EditError {
 }
 
 /// What an edit did.
+///
+/// The serde form is tagged by `op`; an unknown field is an error, so a
+/// record written with another field name (for example `kind` for `type`)
+/// is rejected rather than misread.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     /// Text was inserted. The range is where the text sits in the new value.
     Insert {
@@ -62,8 +66,9 @@ pub enum Change {
     UpdateToken {
         /// The id of the token.
         token_id: String,
-        /// The token's kind.
-        kind: String,
+        /// The token's type, serialised as `type`.
+        #[serde(rename = "type")]
+        token_type: String,
         /// The token's value.
         value: String,
         /// The token's label.
@@ -91,16 +96,38 @@ pub struct EditOutcome {
 }
 
 /// The fields of a token that an edit may change.
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// The serde form uses the token's field names, `type` included. An absent
+/// field leaves the token's field as it is; an unknown field is an error, so
+/// a misspelt field cannot turn into a silent no-op.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TokenUpdate {
-    /// A new kind, when set.
-    pub kind: Option<String>,
+    /// A new type, when set. Serialised as `type`.
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub token_type: Option<String>,
     /// A new value, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     /// A new label, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// A new payload, when set.
+    /// A new payload, when set. A present `"data": null` sets the payload to
+    /// null; only an absent field leaves it as it is.
+    #[serde(
+        default,
+        deserialize_with = "present_payload",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub data: Option<serde_json::Value>,
+}
+
+/// Read a present `data` field, `null` included, as a new payload.
+fn present_payload<'de, D>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    serde_json::Value::deserialize(deserializer).map(Some)
 }
 
 /// Insert `text` over `range`, replacing whatever the range covered.
@@ -163,8 +190,8 @@ pub fn update_token(
     let Segment::Token(token) = &mut segments[index] else {
         unreachable!("locate_token returns the index of a token");
     };
-    if let Some(kind) = &update.kind {
-        token.kind = kind.clone();
+    if let Some(token_type) = &update.token_type {
+        token.token_type = token_type.clone();
     }
     if let Some(new_value) = &update.value {
         token.value = new_value.clone();
@@ -179,7 +206,7 @@ pub fn update_token(
     // still borrowed, so it cannot pick up another token's fields.
     let change = Change::UpdateToken {
         token_id: token.id.clone(),
-        kind: token.kind.clone(),
+        token_type: token.token_type.clone(),
         value: token.value.clone(),
         label: token.label.clone(),
     };
@@ -469,9 +496,9 @@ mod tests {
     #[test]
     fn update_records_the_fields_of_the_token_it_changed() {
         let value = vec![
-            Segment::Token(Token::new("first", "kind-1", "value-1", "label-1")),
+            Segment::Token(Token::new("first", "type-1", "value-1", "label-1")),
             Segment::Text(" and ".to_string()),
-            Segment::Token(Token::new("second", "kind-2", "value-2", "label-2")),
+            Segment::Token(Token::new("second", "type-2", "value-2", "label-2")),
         ];
         let update = TokenUpdate {
             label: Some("updated-2".to_string()),
@@ -482,7 +509,7 @@ mod tests {
             outcome.change,
             Change::UpdateToken {
                 token_id: "second".to_string(),
-                kind: "kind-2".to_string(),
+                token_type: "type-2".to_string(),
                 value: "value-2".to_string(),
                 label: "updated-2".to_string(),
             }
@@ -604,5 +631,78 @@ mod tests {
             insert(&value, Utf16Range::new(2, 2), "x").unwrap_err(),
             EditError::NotOnBoundary(_)
         ));
+    }
+
+    #[test]
+    fn an_update_token_change_serialises_its_type_as_type() {
+        let change = Change::UpdateToken {
+            token_id: "t1".to_string(),
+            token_type: "concept".to_string(),
+            value: "decision".to_string(),
+            label: "Decision".to_string(),
+        };
+        let json = serde_json::to_value(&change).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "op": "update_token",
+                "token_id": "t1",
+                "type": "concept",
+                "value": "decision",
+                "label": "Decision",
+            })
+        );
+        assert_eq!(serde_json::from_value::<Change>(json).unwrap(), change);
+    }
+
+    #[test]
+    fn an_update_token_change_with_kind_is_rejected() {
+        let json = serde_json::json!({
+            "op": "update_token",
+            "token_id": "t1",
+            "kind": "concept",
+            "value": "decision",
+            "label": "Decision",
+        });
+        assert!(serde_json::from_value::<Change>(json).is_err());
+    }
+
+    #[test]
+    fn a_token_update_reads_and_writes_type() {
+        let update: TokenUpdate = serde_json::from_str(r#"{"type": "person"}"#).unwrap();
+        assert_eq!(
+            update,
+            TokenUpdate {
+                token_type: Some("person".to_string()),
+                ..TokenUpdate::default()
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&update).unwrap(),
+            serde_json::json!({"type": "person"})
+        );
+    }
+
+    #[test]
+    fn a_token_update_with_a_misspelt_field_is_rejected() {
+        assert!(serde_json::from_str::<TokenUpdate>(r#"{"kind": "person"}"#).is_err());
+        assert!(serde_json::from_str::<TokenUpdate>(r#"{"lable": "Ada"}"#).is_err());
+    }
+
+    #[test]
+    fn a_token_update_with_null_data_clears_the_payload() {
+        let update: TokenUpdate = serde_json::from_str(r#"{"data": null}"#).unwrap();
+        assert_eq!(update.data, Some(serde_json::Value::Null));
+        let absent: TokenUpdate = serde_json::from_str("{}").unwrap();
+        assert_eq!(absent, TokenUpdate::default());
+
+        let mut token = Token::new("t1", "concept", "decision", "Decision");
+        token.data = serde_json::json!({"concept_id": 7});
+        let value: Value = vec![Segment::Token(token)];
+        let outcome = update_token(&value, "t1", &update).unwrap();
+        assert_eq!(
+            outcome.value[0].token().unwrap().data,
+            serde_json::Value::Null
+        );
     }
 }

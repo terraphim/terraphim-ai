@@ -1,7 +1,7 @@
-//! The `[@label](kind:value)` codec.
+//! The `[@label](type:value)` codec.
 //!
-//! A token is written as `[@label](kind:value)`: the label is what a reader
-//! sees, the kind says what the token is and the value is what it stands for.
+//! A token is written as `[@label](type:value)`: the label is what a reader
+//! sees, the type says what the token is and the value is what it stands for.
 //! Text around the tokens is written as it is.
 //!
 //! # Escaping
@@ -13,7 +13,7 @@
 //! | Field | Escaped |
 //! |---|---|
 //! | label | `\` and `]` |
-//! | kind | `\` and `:` |
+//! | type | `\` and `:` |
 //! | value | `\` and `)` |
 //!
 //! Text outside a token escapes `\` and `[`, so that a typed `[@` can never
@@ -22,7 +22,7 @@
 //! Escaping is lossless for every string, including labels with brackets,
 //! parentheses, non-ASCII text and characters outside the Basic Multilingual
 //! Plane, which are one Rust character and two UTF-16 code units. Decoding
-//! a wire form gives the same label, kind and value that encoding it gave.
+//! a wire form gives the same label, type and value that encoding it gave.
 //!
 //! The token's id and payload are not part of the wire form: they belong to
 //! the session, not to the text. A host that must keep them uses the serde
@@ -50,12 +50,12 @@ pub enum CodecError {
     TrailingInput,
 }
 
-/// Write a token as `[@label](kind:value)`.
+/// Write a token as `[@label](type:value)`.
 pub fn encode_token(token: &Token) -> String {
     format!(
         "[@{}]({}:{})",
         escape(&token.label, &['\\', ']']),
-        escape(&token.kind, &['\\', ':']),
+        escape(&token.token_type, &['\\', ':']),
         escape(&token.value, &['\\', ')'])
     )
 }
@@ -210,11 +210,11 @@ impl<'a> Parser<'a> {
     fn token_body(&mut self) -> Result<Token, CodecError> {
         let label = self.field(&['\\', ']'], ']')?;
         self.expect('(')?;
-        let kind = self.field(&['\\', ':'], ':')?;
+        let token_type = self.field(&['\\', ':'], ':')?;
         let value = self.field(&['\\', ')'], ')')?;
         Ok(Token {
             id: String::new(),
-            kind,
+            token_type,
             value,
             label,
             data: serde_json::Value::Null,
@@ -226,8 +226,8 @@ impl<'a> Parser<'a> {
 mod tests {
     use super::*;
 
-    fn token(label: &str, kind: &str, value: &str) -> Token {
-        Token::new("", kind, value, label)
+    fn token(label: &str, token_type: &str, value: &str) -> Token {
+        Token::new("", token_type, value, label)
     }
 
     #[test]
@@ -237,7 +237,7 @@ mod tests {
         assert_eq!(wire, "[@Decision](concept:decision)");
         let read = decode_token(&wire).unwrap();
         assert_eq!(read.label, "Decision");
-        assert_eq!(read.kind, "concept");
+        assert_eq!(read.token_type, "concept");
         assert_eq!(read.value, "decision");
     }
 
@@ -300,11 +300,11 @@ mod tests {
             CodecError::UnexpectedEnd
         );
         assert_eq!(
-            decode_value("[@label](kind:value").unwrap_err(),
+            decode_value("[@label](type:value").unwrap_err(),
             CodecError::UnexpectedEnd
         );
         assert_eq!(
-            decode_token("[@label](kind:value) extra").unwrap_err(),
+            decode_token("[@label](type:value) extra").unwrap_err(),
             CodecError::TrailingInput
         );
         assert_eq!(

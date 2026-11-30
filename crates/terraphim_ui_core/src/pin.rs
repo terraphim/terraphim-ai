@@ -193,7 +193,7 @@ impl<'a> AutoPinPolicy<'a> {
         }
         let token = Token {
             id: self.next_id(input.value),
-            kind: "concept".to_string(),
+            token_type: "concept".to_string(),
             value: hit.nterm.clone(),
             label: hit.text.clone(),
             data: serde_json::json!({
@@ -367,7 +367,7 @@ mod tests {
                 assert_eq!(range, Utf16Range::new(2, 10));
                 assert_eq!(token.label, "decision");
                 assert_eq!(token.value, "decision");
-                assert_eq!(token.kind, "concept");
+                assert_eq!(token.token_type, "concept");
             }
             other => panic!("unexpected action: {other:?}"),
         }

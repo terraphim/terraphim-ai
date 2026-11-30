@@ -116,17 +116,17 @@ proptest! {
     #[test]
     fn tokens_round_trip_through_the_codec(
         label in proptest::collection::vec(any::<char>(), 0..32),
-        kind in proptest::collection::vec(any::<char>(), 0..8),
+        token_type in proptest::collection::vec(any::<char>(), 0..8),
         value in proptest::collection::vec(any::<char>(), 0..32),
     ) {
         let label: String = label.into_iter().collect();
-        let kind: String = kind.into_iter().collect();
+        let token_type: String = token_type.into_iter().collect();
         let value: String = value.into_iter().collect();
-        let token = Token::new("id", kind.clone(), value.clone(), label.clone());
+        let token = Token::new("id", token_type.clone(), value.clone(), label.clone());
         let wire = codec::encode_token(&token);
         let read = codec::decode_token(&wire).expect("the wire form must parse");
         prop_assert_eq!(read.label, label);
-        prop_assert_eq!(read.kind, kind);
+        prop_assert_eq!(read.token_type, token_type);
         prop_assert_eq!(read.value, value);
     }
 
@@ -159,7 +159,7 @@ proptest! {
                 }
                 (Segment::Token(read), Segment::Token(original)) => {
                     prop_assert_eq!(&read.label, &original.label);
-                    prop_assert_eq!(&read.kind, &original.kind);
+                    prop_assert_eq!(&read.token_type, &original.token_type);
                     prop_assert_eq!(&read.value, &original.value);
                 }
                 _ => prop_assert!(false, "the shape of the value changed"),
