@@ -1,7 +1,7 @@
 [package]
 name = "terraphim_tools"
 # Fresh crate, semver 0.x while the registry API settles (terraphim-ai#3632).
-version = "0.1.0"
+version = "0.2.0"
 publish = ["terraphim"]
 edition.workspace = true
 rust-version.workspace = true
