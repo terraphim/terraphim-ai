@@ -90,12 +90,21 @@ async fn spawn_rlm_cli(command: &str, args: Value, ctx: &ToolContext) -> ToolRes
         .map_err(|e| ToolError::Internal(format!("Failed to spawn terraphim_rlm: {e}")))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(stdin_json.as_bytes()).await.map_err(|e| {
-            ToolError::Internal(format!("Failed to write to terraphim_rlm stdin: {e}"))
-        })?;
-        stdin.shutdown().await.map_err(|e| {
-            ToolError::Internal(format!("Failed to close terraphim_rlm stdin: {e}"))
-        })?;
+        // A process that exits before reading its arguments closes the pipe.
+        // Its exit status and stderr say why, so fall through to them rather
+        // than reporting the broken pipe (the MCP server reported the pipe).
+        let written = match stdin.write_all(stdin_json.as_bytes()).await {
+            Ok(()) => stdin.shutdown().await,
+            Err(e) => Err(e),
+        };
+        match written {
+            Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => {
+                return Err(ToolError::Internal(format!(
+                    "Failed to write to terraphim_rlm stdin: {e}"
+                )));
+            }
+            _ => {}
+        }
     }
 
     let output = child
