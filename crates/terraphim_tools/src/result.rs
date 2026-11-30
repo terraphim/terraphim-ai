@@ -1,22 +1,27 @@
 //! What a tool call returns.
 //!
 //! [`ToolOutput`] serialises to the same JSON as an MCP `CallToolResult`
-//! (`{"content":[...],"isError":bool}`), so the MCP edge can forward it
+//! (`{"content":[...],"isError":bool,"structuredContent":{...}}`, the last
+//! only for structured results), so the MCP edge can forward it
 //! without reshaping and existing clients see identical results. The types
 //! themselves are protocol-free.
 
 use serde::Serialize;
+use serde_json::Value;
 
-/// The body of an embedded resource, a Terraphim document rendered as text.
+/// A resource rendered as text: the body of an embedded resource in tool
+/// output (for the built-in tools, a Terraphim document) and the contents a
+/// host's resource provider returns for `resources/read`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourceText {
-    /// `terraphim://<document id>`.
+    /// The resource's URI; `terraphim://<document id>` for the built-in tools.
     pub uri: String,
-    /// Always `"text"`, matching the MCP server's resource contents.
+    /// The MIME type. The built-in tools use `"text"`, matching the MCP
+    /// server's resource contents.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
-    /// The rendered document.
+    /// The text.
     pub text: String,
 }
 
@@ -80,6 +85,11 @@ pub struct ToolOutput {
     /// `Some(false)` on success and `Some(true)` on a tool-level error.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
+    /// A JSON result for the caller to parse, valid against the tool's
+    /// [`output_schema`](crate::ToolSpec::output_schema). Serialised as
+    /// `structuredContent`; absent for the built-in tools.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub structured_content: Option<Value>,
 }
 
 impl ToolOutput {
@@ -88,6 +98,18 @@ impl ToolOutput {
         Self {
             content,
             is_error: Some(false),
+            structured_content: None,
+        }
+    }
+
+    /// A successful structured result: `value` as the structured content and,
+    /// for callers that read only `content`, its JSON text as the one text
+    /// item (the shape MCP recommends for backwards compatibility).
+    pub fn structured(value: Value) -> Self {
+        Self {
+            content: vec![Content::text(value.to_string())],
+            is_error: Some(false),
+            structured_content: Some(value),
         }
     }
 
@@ -96,6 +118,7 @@ impl ToolOutput {
         Self {
             content,
             is_error: Some(true),
+            structured_content: None,
         }
     }
 

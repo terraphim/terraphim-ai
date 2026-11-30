@@ -8842,11 +8842,12 @@ dependencies = [
 
 [[package]]
 name = "terraphim_mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "jsonschema",
  "rmcp 3.12.0",
  "schemars 1.2.2",
  "serde_json",
@@ -9394,7 +9395,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_tools"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -9417,6 +9418,7 @@ dependencies = [
  "terraphim_types",
  "thiserror 1.0.69",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 

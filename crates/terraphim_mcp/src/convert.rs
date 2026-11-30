@@ -5,26 +5,35 @@ use std::sync::Arc;
 use rmcp::ErrorData;
 use rmcp::model::{
     CallToolRequestMethod, CallToolResult, ContentBlock, EmbeddedResource, JsonObject,
-    ResourceContents, Tool,
+    ListResourcesResult, ReadResourceResult, Resource, ResourceContents, Tool,
 };
 use serde_json::Value;
 use terraphim_tools::{Content, ResourceText, ToolError, ToolOutput, ToolSpec};
 
-/// A registry spec as an MCP tool: name, title, description and input
-/// schema, plus the behavioural hints when `with_annotations` is set.
-pub(crate) fn spec_to_tool(spec: &ToolSpec, with_annotations: bool) -> Tool {
-    let schema: JsonObject = match spec.input_schema_json() {
+use crate::server::{ResourceError, ResourceInfo, ResourcePage};
+
+/// A JSON Schema as the object MCP needs. A boolean schema (`true` accepts
+/// anything) has no object form, and the empty object accepts anything too.
+fn schema_object(schema: &Value) -> JsonObject {
+    match schema {
         Value::Object(map) => map.clone(),
-        // A boolean schema (`true` accepts anything) has no object form; MCP
-        // needs an object, and the empty object accepts anything too.
         _ => JsonObject::new(),
-    };
+    }
+}
+
+/// A registry spec as an MCP tool: name, title, description, input schema
+/// and output schema (when the spec has one), plus the behavioural hints
+/// when `with_annotations` is set.
+pub(crate) fn spec_to_tool(spec: &ToolSpec, with_annotations: bool) -> Tool {
     let mut tool = Tool::new(
         spec.name.clone(),
         spec.description.clone(),
-        Arc::new(schema),
+        Arc::new(schema_object(spec.input_schema_json())),
     );
     tool.title = spec.title.clone();
+    tool.output_schema = spec
+        .output_schema_json()
+        .map(|schema| Arc::new(schema_object(schema)));
     if with_annotations {
         let hints = spec.annotations;
         let mut annotations = rmcp::model::ToolAnnotations::new()
@@ -53,7 +62,47 @@ pub(crate) fn output_to_result(
         _ => CallToolResult::success(content),
     };
     result.is_error = output.is_error;
+    result.structured_content = output.structured_content;
     Ok(result)
+}
+
+/// A provider's page as an MCP `resources/list` result.
+pub(crate) fn page_to_result(page: ResourcePage) -> ListResourcesResult {
+    let mut result = ListResourcesResult::with_all_items(
+        page.resources.into_iter().map(info_to_resource).collect(),
+    );
+    result.next_cursor = page.next_cursor;
+    result
+}
+
+fn info_to_resource(info: ResourceInfo) -> Resource {
+    let mut resource = Resource::new(info.uri, info.name);
+    resource.title = info.title;
+    resource.description = info.description;
+    resource.mime_type = info.mime_type;
+    resource
+}
+
+/// A provider's contents as an MCP `resources/read` result.
+pub(crate) fn contents_to_result(contents: Vec<ResourceText>) -> ReadResourceResult {
+    ReadResourceResult::new(contents.into_iter().map(text_to_contents).collect())
+}
+
+fn text_to_contents(text: ResourceText) -> ResourceContents {
+    ResourceContents::TextResourceContents {
+        uri: text.uri,
+        mime_type: text.mime_type,
+        text: text.text,
+        meta: None,
+    }
+}
+
+pub(crate) fn resource_error_to_mcp(error: ResourceError) -> ErrorData {
+    match error {
+        ResourceError::NotFound(message) => ErrorData::resource_not_found(message, None),
+        ResourceError::InvalidParams(message) => ErrorData::invalid_params(message, None),
+        ResourceError::Internal(message) => ErrorData::internal_error(message, None),
+    }
 }
 
 pub(crate) fn tool_error_to_mcp(error: ToolError) -> ErrorData {
@@ -71,14 +120,9 @@ pub(crate) fn tool_error_to_mcp(error: ToolError) -> ErrorData {
 fn content_to_block(content: Content) -> ContentBlock {
     match content {
         Content::Text { text } => ContentBlock::text(text),
-        Content::Resource { resource } => ContentBlock::Resource(EmbeddedResource::new(
-            ResourceContents::TextResourceContents {
-                uri: resource.uri,
-                mime_type: resource.mime_type,
-                text: resource.text,
-                meta: None,
-            },
-        )),
+        Content::Resource { resource } => {
+            ContentBlock::Resource(EmbeddedResource::new(text_to_contents(resource)))
+        }
     }
 }
 
@@ -87,18 +131,21 @@ fn content_to_block(content: Content) -> ContentBlock {
 /// Text items and embedded text resources map one to one. Every other block
 /// (image, audio, binary resource, resource link) has no registry form and
 /// is carried as a text item holding the block's JSON, so nothing the
-/// server returned is dropped. Structured content is likewise appended as a
-/// JSON text item when the server sent no content blocks.
+/// server returned is dropped. Structured content is kept as
+/// [`ToolOutput::structured_content`] and, when the server sent no content
+/// blocks, also appended as a JSON text item for callers that read only
+/// `content`.
 pub(crate) fn result_to_output(result: CallToolResult) -> ToolOutput {
     let mut content: Vec<Content> = result.content.into_iter().map(block_to_content).collect();
     if content.is_empty()
-        && let Some(structured) = result.structured_content
+        && let Some(structured) = &result.structured_content
     {
         content.push(Content::text(structured.to_string()));
     }
     ToolOutput {
         content,
         is_error: result.is_error,
+        structured_content: result.structured_content,
     }
 }
 
@@ -189,6 +236,27 @@ mod tests {
     }
 
     #[test]
+    fn output_schema_and_structured_content_pass_through() {
+        let spec = spec().with_output_schema(json!({"type": "object"}));
+        let tool = serde_json::to_value(spec_to_tool(&spec, false)).unwrap();
+        assert_eq!(tool["outputSchema"], json!({"type": "object"}));
+
+        let output = ToolOutput::structured(json!({"n": 1}));
+        let mut result =
+            serde_json::to_value(output_to_result(Ok(output.clone())).unwrap()).unwrap();
+        result.as_object_mut().unwrap().remove("resultType");
+        assert_eq!(result, serde_json::to_value(&output).unwrap());
+    }
+
+    #[test]
+    fn resource_errors_map_to_json_rpc_codes() {
+        let code = |e| resource_error_to_mcp(e).code.0;
+        assert_eq!(code(ResourceError::NotFound("x".into())), -32002);
+        assert_eq!(code(ResourceError::InvalidParams("x".into())), -32602);
+        assert_eq!(code(ResourceError::Internal("x".into())), -32603);
+    }
+
+    #[test]
     fn tool_errors_map_to_json_rpc_codes() {
         let code = |e| output_to_result(Err(e)).unwrap_err().code.0;
         assert_eq!(code(ToolError::InvalidParams("x".into())), -32602);
@@ -235,5 +303,6 @@ mod tests {
         let output = result_to_output(result);
         assert_eq!(output.texts(), [r#"{"n":1}"#]);
         assert_eq!(output.is_error, None);
+        assert_eq!(output.structured_content, Some(json!({"n": 1})));
     }
 }

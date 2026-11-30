@@ -213,17 +213,23 @@ impl McpClient {
         tools
             .into_iter()
             .map(|tool| {
-                let schema = Schema::try_from(Value::Object((*tool.input_schema).clone()))
-                    .map_err(|e| ClientError::InvalidSchema {
-                        label: self.label.clone(),
-                        tool: tool.name.to_string(),
-                        message: e.to_string(),
-                    })?;
+                let to_schema = |object: &rmcp::model::JsonObject| {
+                    Schema::try_from(Value::Object(object.clone())).map_err(|e| {
+                        ClientError::InvalidSchema {
+                            label: self.label.clone(),
+                            tool: tool.name.to_string(),
+                            message: e.to_string(),
+                        }
+                    })
+                };
+                let schema = to_schema(&tool.input_schema)?;
+                let output_schema = tool.output_schema.as_deref().map(to_schema).transpose()?;
                 let spec = ToolSpec {
                     name: format!("{prefix}{}", tool.name),
                     title: tool.title.clone(),
                     description: tool.description.as_deref().unwrap_or_default().to_owned(),
                     input_schema: schema,
+                    output_schema,
                     annotations: EXTERNAL_ANNOTATIONS,
                     required_capability: capability.clone(),
                 };

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::RwLock;
+use tokio_util::sync::CancellationToken;
 
 use crate::result::{ToolError, ToolResult};
 use crate::spec::ToolSpec;
@@ -47,11 +48,22 @@ pub trait Tool: Send + Sync {
 /// Grants are a value of the context, not shared state: granting on a clone
 /// leaves the original unchanged. The context only records grants; deciding
 /// them (terraphim-ai#3589) is the host's job.
+///
+/// # Cancellation
+///
+/// A host that can cancel a call (an MCP client's `notifications/cancelled`,
+/// for example) runs it in a clone carrying the call's token
+/// ([`ToolContext::with_cancellation`]). Cancellation is cooperative: the
+/// call is not dropped, and a tool that cares checks
+/// [`ToolContext::is_cancelled`] or awaits [`ToolContext::cancelled`] at the
+/// points where stopping is safe. A context without a token is never
+/// cancelled.
 #[derive(Clone)]
 pub struct ToolContext {
     pub(crate) autocomplete: Arc<RwLock<AutocompleteState>>,
     pub(crate) catalogue: Arc<Vec<terraphim_types::McpToolEntry>>,
     grants: Arc<BTreeSet<String>>,
+    cancellation: Option<CancellationToken>,
     #[cfg(feature = "native")]
     pub(crate) native: crate::tools::native::NativeContext,
 }
@@ -67,6 +79,7 @@ impl Default for ToolContext {
                     .map(|&capability| capability.to_owned())
                     .collect(),
             ),
+            cancellation: None,
             #[cfg(feature = "native")]
             native: Default::default(),
         }
@@ -105,6 +118,30 @@ impl ToolContext {
     /// The granted capabilities, sorted.
     pub fn grants(&self) -> impl Iterator<Item = &str> {
         self.grants.iter().map(String::as_str)
+    }
+
+    /// This context, with `token` as the cancellation signal of the calls run
+    /// in it. Replaces any earlier token.
+    pub fn with_cancellation(mut self, token: CancellationToken) -> Self {
+        self.cancellation = Some(token);
+        self
+    }
+
+    /// Whether the caller has cancelled the call. Always `false` without a
+    /// cancellation token.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancellation
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+    }
+
+    /// Completes when the caller cancels the call; never completes without a
+    /// cancellation token. For `tokio::select!` against the tool's own work.
+    pub async fn cancelled(&self) {
+        match &self.cancellation {
+            Some(token) => token.cancelled().await,
+            None => std::future::pending().await,
+        }
     }
 
     /// `Ok(())` if the context grants the capability `spec` needs, else

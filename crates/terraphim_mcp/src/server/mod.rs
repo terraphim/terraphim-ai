@@ -1,13 +1,22 @@
 //! An MCP server over a [`ToolRegistry`].
 //!
-//! [`McpServer`] answers `initialize`, `tools/list` and `tools/call`:
+//! [`McpServer`] answers `initialize`, `tools/list` and `tools/call`, and,
+//! when the host sets a [`ResourceProvider`], `resources/list` and
+//! `resources/read`:
 //!
+//! - `initialize` declares the `tools` capability, plus `resources` exactly
+//!   when a provider is set.
 //! - `tools/list` lists the registry's tools that the [`ToolProfile`] admits,
-//!   in registration order.
+//!   in registration order, with each spec's output schema and, as the
+//!   [`AnnotationPolicy`] says, its behavioural hints.
 //! - `tools/call` runs a tool the profile admits, after the [`ToolGate`] (if
 //!   any) allows it. A tool-level failure is a result with `isError: true`;
 //!   a [`ToolError`] is a JSON-RPC error. A tool the profile hides answers as
-//!   an unknown tool does.
+//!   an unknown tool does. The tool runs in a clone of the server's
+//!   [`ToolContext`] carrying the request's cancellation signal (see
+//!   [`ToolContext::cancelled`]).
+//! - `resources/list` and `resources/read` forward to the provider; without
+//!   one they are unknown methods.
 //!
 //! Every session shares one [`ToolContext`], so state a tool builds (for
 //! example an autocomplete index) is seen by every client of the server.
@@ -18,6 +27,7 @@
 
 #[cfg(feature = "http-server")]
 mod http;
+mod resources;
 #[cfg(feature = "native")]
 pub mod startup;
 
@@ -26,8 +36,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, Implementation, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    CallToolRequestParams, CallToolResponse, Implementation, ListResourcesRequestMethod,
+    ListResourcesResult, ListToolsResult, PaginatedRequestParams, ReadResourceRequestMethod,
+    ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
@@ -36,6 +47,7 @@ use terraphim_tools::{ToolContext, ToolError, ToolRegistry, ToolSpec};
 
 #[cfg(feature = "http-server")]
 pub use http::HttpConfig;
+pub use resources::{ResourceError, ResourceInfo, ResourcePage, ResourceProvider, ResourceText};
 
 use crate::convert;
 
@@ -66,6 +78,39 @@ impl ToolProfile {
         match self {
             Self::All => true,
             Self::ReadOnly => spec.annotations.read_only,
+            Self::Only(names) => names.contains(&spec.name),
+        }
+    }
+}
+
+/// Which tools `tools/list` lists with their behavioural hints as MCP
+/// annotations.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum AnnotationPolicy {
+    /// Every tool.
+    #[default]
+    All,
+    /// No tool.
+    Off,
+    /// Only the named tools.
+    Only(BTreeSet<String>),
+}
+
+impl AnnotationPolicy {
+    /// A policy annotating exactly the named tools.
+    pub fn only<I, S>(names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self::Only(names.into_iter().map(Into::into).collect())
+    }
+
+    /// Whether `tools/list` annotates this tool.
+    pub fn annotates(&self, spec: &ToolSpec) -> bool {
+        match self {
+            Self::All => true,
+            Self::Off => false,
             Self::Only(names) => names.contains(&spec.name),
         }
     }
@@ -146,7 +191,8 @@ pub struct McpServerBuilder {
     identity: ServerIdentity,
     profile: ToolProfile,
     gate: Option<Arc<dyn ToolGate>>,
-    annotations: bool,
+    annotations: AnnotationPolicy,
+    resources: Option<Arc<dyn ResourceProvider>>,
 }
 
 impl McpServerBuilder {
@@ -169,10 +215,30 @@ impl McpServerBuilder {
     }
 
     /// Whether `tools/list` carries each tool's behavioural hints as MCP
-    /// annotations. Default: `true`. `terraphim_mcp_server` listed none, so a
-    /// host reproducing its `tools/list` byte for byte turns them off.
-    pub fn annotations(mut self, annotations: bool) -> Self {
-        self.annotations = annotations;
+    /// annotations: `true` is [`AnnotationPolicy::All`] (the default) and
+    /// `false` is [`AnnotationPolicy::Off`]. `terraphim_mcp_server` listed
+    /// none for its built-in tools, so a host reproducing its `tools/list`
+    /// byte for byte turns them off.
+    pub fn annotations(self, annotations: bool) -> Self {
+        self.annotation_policy(if annotations {
+            AnnotationPolicy::All
+        } else {
+            AnnotationPolicy::Off
+        })
+    }
+
+    /// Which tools `tools/list` annotates, for a host that annotates some of
+    /// its tools and not others. Default: [`AnnotationPolicy::All`].
+    pub fn annotation_policy(mut self, policy: AnnotationPolicy) -> Self {
+        self.annotations = policy;
+        self
+    }
+
+    /// Serve `resources/list` and `resources/read` from `provider`, and
+    /// declare the `resources` capability. Default: no resources, and the
+    /// server declares tools only.
+    pub fn resources(mut self, provider: impl ResourceProvider + 'static) -> Self {
+        self.resources = Some(Arc::new(provider));
         self
     }
 
@@ -183,7 +249,7 @@ impl McpServerBuilder {
             .list()
             .into_iter()
             .filter(|spec| self.profile.admits(spec))
-            .map(|spec| convert::spec_to_tool(spec, self.annotations))
+            .map(|spec| convert::spec_to_tool(spec, self.annotations.annotates(spec)))
             .collect();
         McpServer {
             inner: Arc::new(Inner {
@@ -192,6 +258,7 @@ impl McpServerBuilder {
                 identity: self.identity,
                 profile: self.profile,
                 gate: self.gate,
+                resources: self.resources,
                 tools,
             }),
         }
@@ -204,6 +271,7 @@ struct Inner {
     identity: ServerIdentity,
     profile: ToolProfile,
     gate: Option<Arc<dyn ToolGate>>,
+    resources: Option<Arc<dyn ResourceProvider>>,
     tools: Vec<Tool>,
 }
 
@@ -223,7 +291,8 @@ impl McpServer {
             identity: ServerIdentity::default(),
             profile: ToolProfile::All,
             gate: None,
-            annotations: true,
+            annotations: AnnotationPolicy::All,
+            resources: None,
         }
     }
 
@@ -236,11 +305,27 @@ impl McpServer {
             .collect()
     }
 
-    /// Run a call as `tools/call` does: profile, gate, then the registry.
+    /// Whether the server serves resources, that is whether the host set a
+    /// [`ResourceProvider`].
+    pub fn has_resources(&self) -> bool {
+        self.inner.resources.is_some()
+    }
+
+    /// Run a call as `tools/call` does: profile, gate, then the registry,
+    /// in the server's [`ToolContext`] (which has no cancellation signal).
     pub async fn call(
         &self,
         name: &str,
         args: Value,
+    ) -> Result<terraphim_tools::ToolOutput, ToolError> {
+        self.call_in(name, args, &self.inner.ctx).await
+    }
+
+    async fn call_in(
+        &self,
+        name: &str,
+        args: Value,
+        ctx: &ToolContext,
     ) -> Result<terraphim_tools::ToolOutput, ToolError> {
         let inner = &self.inner;
         let spec = inner
@@ -253,7 +338,7 @@ impl McpServer {
         if spec.is_none() {
             return Err(ToolError::NotFound(name.to_owned()));
         }
-        inner.registry.call(name, args, &inner.ctx).await
+        inner.registry.call(name, args, ctx).await
     }
 
     /// Serve one MCP session over this process's stdin and stdout until the
@@ -277,8 +362,15 @@ impl ServerHandler for McpServer {
         let mut implementation =
             Implementation::new(identity.name.clone(), identity.version.clone());
         implementation.title = identity.title.clone();
-        let mut info = ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(implementation);
+        let capabilities = if self.has_resources() {
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .build()
+        } else {
+            ServerCapabilities::builder().enable_tools().build()
+        };
+        let mut info = ServerConfig::new(capabilities).with_server_info(implementation);
         info.instructions = identity.instructions.clone();
         info
     }
@@ -294,9 +386,47 @@ impl ServerHandler for McpServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = Value::Object(request.arguments.unwrap_or_default());
-        convert::output_to_result(self.call(&request.name, args).await).map(Into::into)
+        let ctx = self.inner.ctx.clone().with_cancellation(context.ct);
+        convert::output_to_result(self.call_in(&request.name, args, &ctx).await).map(Into::into)
+    }
+
+    async fn list_resources(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        let provider = self
+            .inner
+            .resources
+            .as_ref()
+            .ok_or_else(ErrorData::method_not_found::<ListResourcesRequestMethod>)?;
+        let cursor = request
+            .as_ref()
+            .and_then(|request| request.cursor.as_deref());
+        provider
+            .list(cursor)
+            .await
+            .map(convert::page_to_result)
+            .map_err(convert::resource_error_to_mcp)
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let provider = self
+            .inner
+            .resources
+            .as_ref()
+            .ok_or_else(ErrorData::method_not_found::<ReadResourceRequestMethod>)?;
+        provider
+            .read(&request.uri)
+            .await
+            .map(|contents| convert::contents_to_result(contents).into())
+            .map_err(convert::resource_error_to_mcp)
     }
 }
