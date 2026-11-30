@@ -2095,7 +2095,7 @@ dependencies = [
  "anstream",
  "anstyle",
  "env_filter",
- "jiff",
+ "jiff 0.2.35",
  "log",
 ]
 
@@ -2270,7 +2270,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "flate2",
- "jiff",
+ "jiff 0.2.35",
  "libc 0.2.189",
  "rand 0.8.8",
  "redis 0.27.6",
@@ -3686,14 +3686,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "668b7183bd07af9a4885f5c35b0cc5c83c4607a913c16b7e17291832910d2dcc"
 dependencies = [
  "defmt",
- "jiff-core",
- "jiff-static",
+ "jiff-core 0.1.0",
+ "jiff-static 0.2.35",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "jiff"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
+dependencies = [
+ "jiff-core 1.0.2",
+ "jiff-static 1.0.3",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
 ]
 
 [[package]]
@@ -3706,15 +3720,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "jiff-core"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d44c923edf2bf456a982253f1a9ee1f6e89e421dffd0065d9b9a581da0def58f"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "jiff-static"
 version = "0.2.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a69dcb3a21cfb32ce1cd056169337ca284af0766dd766e7878819b251a49204"
 dependencies = [
- "jiff-core",
+ "jiff-core 0.1.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4996f71e569e3a3e32b925c28ef8f0027dc30bb1d594b33eeda409eea185f5c8"
+dependencies = [
+ "jiff-core 1.0.2",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.4",
 ]
 
 [[package]]
@@ -5180,6 +5215,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
+name = "pastey"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
+
+[[package]]
 name = "pathdiff"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6500,6 +6541,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "rmcp"
+version = "3.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc4fa9a7558c480e1817c0f02e9a73782001ac1f47fb9d26cc073915963282ea"
+dependencies = [
+ "futures",
+ "indexmap 2.14.1",
+ "jiff 1.0.3",
+ "libc 0.2.189",
+ "pastey",
+ "percent-encoding",
+ "pin-project-lite",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "unicode-general-category",
+ "unicode-normalization",
+ "uuid",
+]
+
+[[package]]
 name = "rmcp-macros"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7119,7 +7186,7 @@ dependencies = [
  "hex",
  "indexmap 1.9.3",
  "indexmap 2.14.1",
- "jiff",
+ "jiff 0.2.35",
  "schemars 0.9.0",
  "schemars 1.2.2",
  "serde_core",
@@ -8084,7 +8151,7 @@ dependencies = [
  "home",
  "indexmap 2.14.1",
  "indicatif 0.18.6",
- "jiff",
+ "jiff 0.2.35",
  "lazy_static",
  "libc 0.2.189",
  "rayon",
@@ -8118,7 +8185,7 @@ dependencies = [
  "home",
  "indexmap 2.14.1",
  "indicatif 0.18.6",
- "jiff",
+ "jiff 0.2.35",
  "lazy_static",
  "libc 0.2.189",
  "rayon",
@@ -8151,7 +8218,7 @@ dependencies = [
  "dirs 5.0.1",
  "futures",
  "glob",
- "jiff",
+ "jiff 0.2.35",
  "log",
  "pulldown-cmark",
  "ratatui",
@@ -8789,11 +8856,11 @@ dependencies = [
  "grepapp_haystack",
  "home",
  "html2md",
- "jiff",
+ "jiff 0.2.35",
  "log",
  "reqwest 0.12.28",
  "reqwest-eventsource",
- "rmcp",
+ "rmcp 0.9.1",
  "scraper",
  "serde",
  "serde_json",
@@ -8903,7 +8970,7 @@ dependencies = [
  "handlebars",
  "hex",
  "hmac 0.12.1",
- "jiff",
+ "jiff 0.2.35",
  "opendal",
  "regex",
  "reqwest 0.12.28",
@@ -8958,7 +9025,7 @@ name = "terraphim_platform_runtime"
 version = "1.22.0"
 dependencies = [
  "async-trait",
- "jiff",
+ "jiff 0.2.35",
  "serde",
  "serde_json",
  "thiserror 1.0.69",
@@ -8981,11 +9048,11 @@ dependencies = [
  "genai",
  "hyper 1.11.1",
  "hyper-util",
- "jiff",
+ "jiff 0.2.35",
  "log",
  "parking_lot 0.12.5",
  "reqwest 0.12.28",
- "rmcp",
+ "rmcp 0.9.1",
  "serde",
  "serde_json",
  "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
@@ -9161,7 +9228,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "dirs 5.0.1",
- "jiff",
+ "jiff 0.2.35",
  "notify 8.2.0",
  "regex",
  "serde",
@@ -9233,13 +9300,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "terraphim_tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "fff-search",
+ "rmcp 3.12.0",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "terraphim_automata 1.21.0",
+ "terraphim_config",
+ "terraphim_file_search",
+ "terraphim_hooks",
+ "terraphim_lsp_core",
+ "terraphim_mcp_search 0.1.3",
+ "terraphim_persistence",
+ "terraphim_rolegraph 1.20.2",
+ "terraphim_service",
+ "terraphim_sessions",
+ "terraphim_types",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "terraphim_tracker"
 version = "1.20.2"
 source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
 checksum = "0e3b6920410921b19e522d918a2f04ceb2e902b78274200280a896efd0c50fcf"
 dependencies = [
  "async-trait",
- "jiff",
+ "jiff 0.2.35",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -9293,7 +9390,7 @@ dependencies = [
  "dialoguer",
  "dirs 5.0.1",
  "flate2",
- "jiff",
+ "jiff 0.2.35",
  "self_update",
  "semver",
  "serde",
@@ -9318,7 +9415,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "jiff",
+ "jiff 0.2.35",
  "opendal",
  "reqwest 0.12.28",
  "serde",
@@ -9343,7 +9440,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "jiff",
+ "jiff 0.2.35",
  "opendal",
  "reqwest 0.12.28",
  "serde",
@@ -9414,7 +9511,7 @@ version = "1.20.5"
 dependencies = [
  "anyhow",
  "clap",
- "jiff",
+ "jiff 0.2.35",
  "serde",
  "serde_json",
  "tempfile",
@@ -9428,7 +9525,7 @@ dependencies = [
 name = "terraphim_workspace"
 version = "1.22.0"
 dependencies = [
- "jiff",
+ "jiff 0.2.35",
  "serde",
  "tempfile",
  "thiserror 1.0.69",
@@ -10163,6 +10260,12 @@ name = "unicode-bidi"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c1cb5db39152898a79168971543b1cb5020dff7fe43c8dc468b0885f5e29df5"
+
+[[package]]
+name = "unicode-general-category"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b993bddc193ae5bd0d623b49ec06ac3e9312875fdae725a975c51db1cc1677f"
 
 [[package]]
 name = "unicode-id"
