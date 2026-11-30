@@ -76,6 +76,7 @@ rmcp = { version = "3.12", default-features = false, features = ["server", "tran
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"], optional = true }
 
 [dev-dependencies]
+anyhow = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs"] }
 tempfile = { workspace = true }
 terraphim_persistence = { version = "1.20.2", default-features = false, features = ["memory"], registry = "terraphim" }

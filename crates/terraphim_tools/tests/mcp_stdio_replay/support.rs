@@ -245,14 +245,6 @@ impl CallResult {
         self.content().get(index)?.get("text")?.as_str()
     }
 
-    /// Every text item, in order.
-    pub fn texts(&self) -> Vec<&str> {
-        self.content()
-            .iter()
-            .filter_map(|item| item.get("text").and_then(Value::as_str))
-            .collect()
-    }
-
     /// Every embedded resource as `uri -> text`.
     pub fn resources(&self) -> std::collections::BTreeMap<String, String> {
         self.content()
@@ -265,5 +257,83 @@ impl CallResult {
                 )
             })
             .collect()
+    }
+}
+
+/// A stand-in for the slice of rmcp's client API (`RunningService`) that the
+/// server's transport-only tests use, so their bodies replay verbatim: each
+/// `call_tool(CallToolRequestParam { .. }).await?` becomes a `tools/call`
+/// over the harness's stdio, and a JSON-RPC error becomes `Err`, as with rmcp.
+pub mod rmcp_client {
+    use std::borrow::Cow;
+    use std::cell::RefCell;
+
+    use serde_json::{Map, Value};
+
+    use super::{HermeticRoot, Server};
+
+    pub struct CallToolRequestParam {
+        pub name: Cow<'static, str>,
+        pub arguments: Option<Map<String, Value>>,
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct CallToolResult {
+        pub content: Vec<Value>,
+    }
+
+    #[derive(Debug)]
+    pub struct ListToolsResult {
+        pub tools: Vec<Tool>,
+    }
+
+    #[derive(Debug)]
+    pub struct Tool {
+        pub name: String,
+    }
+
+    pub struct Service {
+        server: RefCell<Server>,
+        _root: HermeticRoot,
+    }
+
+    impl Service {
+        /// The harness with `args`, in a fresh hermetic root as its working
+        /// directory (the originals inherited the test's own directory).
+        pub fn start(args: &[&str]) -> Self {
+            let root = HermeticRoot::new();
+            let server = Server::start(&root, root.path(), args);
+            Self {
+                server: RefCell::new(server),
+                _root: root,
+            }
+        }
+
+        pub async fn call_tool(
+            &self,
+            request: CallToolRequestParam,
+        ) -> anyhow::Result<CallToolResult> {
+            let arguments = Value::Object(request.arguments.unwrap_or_default());
+            match self.server.borrow_mut().call_tool(&request.name, arguments) {
+                Ok(result) => Ok(CallToolResult {
+                    content: result.content().to_vec(),
+                }),
+                Err(error) => Err(anyhow::anyhow!("JSON-RPC error: {error}")),
+            }
+        }
+
+        pub async fn list_tools(&self, _request: Option<()>) -> anyhow::Result<ListToolsResult> {
+            Ok(ListToolsResult {
+                tools: self
+                    .server
+                    .borrow_mut()
+                    .list_tools()
+                    .iter()
+                    .map(|tool| Tool {
+                        name: tool["name"].as_str().unwrap_or_default().to_owned(),
+                    })
+                    .collect(),
+            })
+        }
     }
 }
