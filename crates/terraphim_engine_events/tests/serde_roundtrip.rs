@@ -2,10 +2,12 @@
 //! evolution lifecycle events (TACP spec 5.1). No mocks: real serialisation
 //! only.
 
+#![allow(deprecated)]
+
+use protocol_core::MessageType;
 use terraphim_engine_events::{
-    Disposition, EVO_APPLIED_TYPE, EVO_APPROVE_TYPE, EVO_PROPOSE_TYPE, EVO_REJECT_TYPE,
-    EngineEvent, EvolutionApplied, EvolutionApprove, EvolutionPropose, EvolutionReject, TargetKind,
-    TrustLevel,
+    Disposition, EngineEvent, EvolutionApplied, EvolutionApprove, EvolutionPropose,
+    EvolutionReject, TargetKind, TrustLevel,
 };
 
 fn sample_propose() -> EvolutionPropose {
@@ -68,19 +70,19 @@ fn round_trip_all_four_variants() {
 fn wire_names_match_tacp_spec_exactly() {
     assert_eq!(
         EngineEvent::EvolutionProposed(sample_propose()).message_type(),
-        EVO_PROPOSE_TYPE
+        MessageType::EvoPropose
     );
     assert_eq!(
         EngineEvent::EvolutionApproved(sample_approve()).message_type(),
-        EVO_APPROVE_TYPE
+        MessageType::EvoApprove
     );
     assert_eq!(
         EngineEvent::EvolutionRejected(sample_reject()).message_type(),
-        EVO_REJECT_TYPE
+        MessageType::EvoReject
     );
     assert_eq!(
         EngineEvent::EvolutionApplied(sample_applied()).message_type(),
-        EVO_APPLIED_TYPE
+        MessageType::EvoApplied
     );
 
     // The tag on the wire must be the dotted TACP name, not the Rust variant.
@@ -91,10 +93,9 @@ fn wire_names_match_tacp_spec_exactly() {
 }
 
 #[test]
-fn trust_level_is_reused_from_terraphim_types() {
-    // The shared-learning trust ladder type is re-used, not redeclared:
-    // a `terraphim_types` value must be directly assignable.
-    let trust: terraphim_types::shared_learning::TrustLevel = TrustLevel::L3;
+fn trust_level_has_the_canonical_type_and_legacy_wire_form() {
+    let _: protocol_engine_events::TrustLevel = terraphim_engine_events::TrustLevel::L3;
+    let trust = TrustLevel::L3;
     let propose = EvolutionPropose {
         trust_level: trust,
         ..sample_propose()

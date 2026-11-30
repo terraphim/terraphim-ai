@@ -1,7 +1,7 @@
 [package]
 name = "terraphim_engine_events"
 description = "Shared TACP EngineEvent vocabulary for Terraphim surfaces (Desktop P1 contract freeze), including the evo.* evolution lifecycle family (TACP spec section 5.1)"
-version = "0.1.0"
+version = "0.2.0"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -14,9 +14,8 @@ keywords = ["terraphim", "tacp", "engine-events", "evolution", "contract"]
 categories = ["data-structures", "parser-implementations"]
 
 [dependencies]
-serde = { workspace = true, features = ["derive"] }
-# `TrustLevel` is re-used from the shared-learning trust ladder, not redeclared.
-terraphim_types = { version = "1.20.2", registry = "terraphim", features = ["kg-integration"] }
+protocol-engine-events = { version = "1.0.0", registry = "terraphim" }
 
 [dev-dependencies]
+protocol-core = { version = "1.0.0", registry = "terraphim" }
 serde_json = { workspace = true }
