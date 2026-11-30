@@ -257,21 +257,27 @@ fn replace_range(
     let split = split_at(value, range.start)?;
     let split = split_at(&split, range.end)?;
     let ranges = segment_ranges(&split);
-    // Segments that end at or before the start of the range stay in front of
-    // the replacement.
-    let before = ranges.iter().filter(|r| r.end <= range.start).count();
-    let mut kept: Vec<Segment> = Vec::with_capacity(split.len());
-    for (segment, segment_range) in split.into_iter().zip(ranges.iter()) {
+    // Each segment is either inside the range and dropped, or kept in front
+    // of the replacement or behind it. The three cases are decided together:
+    // an empty text segment at the start of the range is both inside it and
+    // ends at its start, and counting it twice would misplace the
+    // replacement.
+    let mut head: Vec<Segment> = Vec::with_capacity(split.len() + replacement.len());
+    let mut tail: Vec<Segment> = Vec::new();
+    for (segment, segment_range) in split.into_iter().zip(ranges) {
         let inside = segment_range.start >= range.start && segment_range.end <= range.end;
-        if !inside {
-            kept.push(segment);
+        if inside {
+            continue;
+        }
+        if segment_range.end <= range.start {
+            head.push(segment);
+        } else {
+            tail.push(segment);
         }
     }
-    let mut output: Vec<Segment> = Vec::with_capacity(kept.len() + replacement.len());
-    output.extend_from_slice(&kept[..before]);
-    output.extend_from_slice(replacement);
-    output.extend_from_slice(&kept[before..]);
-    Ok(merge_text(output))
+    head.extend_from_slice(replacement);
+    head.extend(tail);
+    Ok(merge_text(head))
 }
 
 /// Split the value so that `offset` falls on a segment boundary.
@@ -559,6 +565,36 @@ mod tests {
             insert(&value(), Utf16Range::new(5, 1), "x").unwrap_err(),
             EditError::Inverted(_)
         ));
+    }
+
+    #[test]
+    fn an_insert_into_a_lone_empty_text_segment_does_not_panic() {
+        // Found by the totality properties: the empty segment at the start
+        // of the range was counted as kept and as dropped.
+        let value = vec![Segment::Text(String::new())];
+        let outcome = insert(&value, Utf16Range::new(0, 0), "x").unwrap();
+        assert_eq!(outcome.value, vec![Segment::Text("x".to_string())]);
+        let outcome = remove(&value, Utf16Range::new(0, 0)).unwrap();
+        assert_eq!(outcome.value, Vec::<Segment>::new());
+    }
+
+    #[test]
+    fn a_pin_after_an_empty_text_segment_stays_at_its_range() {
+        // Found by the totality properties: the token was placed after the
+        // rest of the text instead of over the range it replaces.
+        let value = vec![
+            Segment::Text(String::new()),
+            Segment::Text("8d\u{1F600}".to_string()),
+        ];
+        let token = Token::new("p", "concept", "8d", "8d");
+        let outcome = pin(&value, Utf16Range::new(0, 2), token.clone()).unwrap();
+        assert_eq!(
+            outcome.value,
+            vec![
+                Segment::Token(token),
+                Segment::Text("\u{1F600}".to_string()),
+            ]
+        );
     }
 
     #[test]
