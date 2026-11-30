@@ -35,6 +35,9 @@
 //!   candidates and decorations.
 //! - [`pin`]: the auto-pin policy, a pure state machine over the value, the
 //!   caret, the last character typed, the composing flag and the clock.
+//! - [`action`]: the manifest of the user-visible actions, each with the
+//!   capability the #3589 capability plane checks. It declares; it does not
+//!   decide.
 //!
 //! # Example
 //!
@@ -62,6 +65,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod action;
 pub mod codec;
 pub mod detect;
 pub mod edit;
@@ -69,6 +73,7 @@ pub mod offset;
 pub mod pin;
 pub mod value;
 
+pub use action::{ActionSpec, manifest};
 pub use codec::{CodecError, decode_token, decode_value, encode_token, encode_value};
 pub use detect::{Decoration, Detection, Hit, TokenCandidate, detect, hits};
 pub use edit::{

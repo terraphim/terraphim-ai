@@ -34,6 +34,14 @@ assert_eq!(terraphim_ui_core::utf16_len_of(&value), 12);
   and decorations, over `terraphim_lsp_core::KgEngine`.
 - `pin`: the auto-pin policy, a pure state machine over the value, the caret,
   the last character typed, the composing flag and the clock.
+- `action`: the manifest of the user-visible actions (insert token, pin,
+  revert, update, remove, submit). Each names the capability the #3589
+  capability plane checks, under the `terraphim.ui.` prefix, and says whether
+  it is destructive. The manifest declares; it does not decide. #3589 has not
+  confirmed the capability names yet.
+
+Detection analyses each text segment on its own: a token is a hard boundary,
+so no hit crosses one, and a hit after a token is placed past it.
 
 ## The wire format
 
