@@ -1,0 +1,77 @@
+# terraphim_ui_core
+
+The behaviour core of the Terraphim UI SDK: no DOM, no browser, no async
+runtime. It holds the document model of a Terraphim editor, the edits over it,
+the wire format of a token, the detection of knowledge-graph terms and the
+policy that decides when a term is pinned. It builds for
+`wasm32-unknown-unknown` and for native targets alike, so a browser editor, a
+desktop shell and a server share one implementation.
+
+## The model
+
+A `Value` is a sequence of segments: typed text and pinned `Token`s. Text
+counts its UTF-16 code units towards the length of the value, and every token
+counts as one unit, so a host can put the caret on a token as if it were one
+character.
+
+```rust
+use terraphim_ui_core::{Segment, Token, Value};
+
+let value: Value = vec![
+    Segment::Text("a decision ".to_string()),
+    Segment::Token(Token::new("t1", "concept", "decision", "decision")),
+];
+assert_eq!(terraphim_ui_core::utf16_len_of(&value), 12);
+```
+
+## The pieces
+
+- `edit`: insert at a range, update a token, revert a token to its label text,
+  remove, and pin a token over a range. Each edit returns the new value and a
+  `Change` record.
+- `codec`: the `[@label](kind:value)` wire format.
+- `detect`: the knowledge-graph hits of a value, split into token candidates
+  and decorations, over `terraphim_lsp_core::KgEngine`.
+- `pin`: the auto-pin policy, a pure state machine over the value, the caret,
+  the last character typed, the composing flag and the clock.
+
+## The wire format
+
+A token is written as `[@label](kind:value)`. Each field escapes the
+delimiter that would otherwise end it, and the backslash itself:
+
+| Field | Escaped |
+|---|---|
+| label | `\` and `]` |
+| kind | `\` and `:` |
+| value | `\` and `)` |
+| text outside a token | `\` and `[` |
+
+The escaping is lossless for every string, including labels with brackets,
+parentheses, non-ASCII text and characters outside the Basic Multilingual
+Plane. The token's id and payload are not part of the wire form: they belong
+to the session, not to the text. A host that must keep them uses the serde
+form of `Value`, which carries every field.
+
+## The auto-pin policy
+
+- A concept match is pinned when one or two non-letter characters follow it
+  at the caret.
+- Nothing is pinned while an input method editor is composing.
+- A pin can be taken back within the revert window (2500 milliseconds by
+  default) with the Escape key, or at any time by undoing. Either way the
+  label becomes plain text again and the concept joins the reverted set.
+- A concept in the reverted set is not pinned again while its text remains in
+  the value. Once the text is gone, the concept may be pinned again.
+
+## Building and testing
+
+```bash
+cargo build -p terraphim_ui_core
+cargo build -p terraphim_ui_core --target wasm32-unknown-unknown
+cargo test -p terraphim_ui_core
+cargo clippy -p terraphim_ui_core --all-targets -- -D warnings
+```
+
+The tests read the real Engineering role thesaurus of this repository,
+`terraphim_server/fixtures/thesaurus_Default.json`. Nothing is mocked.

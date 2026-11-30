@@ -1,0 +1,26 @@
+[package]
+name = "terraphim_ui_core"
+# Its own version: the crate is new and has not been released yet.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "DOM-free behaviour core for the Terraphim UI SDK: the token value model, edits over it, the [@label](kind:value) codec, knowledge-graph detection and the auto-pin policy"
+license.workspace = true
+readme = "README.md"
+documentation = "https://terraphim.ai"
+homepage = "https://terraphim.ai"
+repository = "https://github.com/terraphim/terraphim-ai"
+keywords = ["ui", "sdk", "wasm", "knowledge-graph", "tokens"]
+categories = ["wasm", "text-processing"]
+
+# Keep this crate free of any DOM, browser or async runtime dependency: it
+# must build for wasm32-unknown-unknown.
+[dependencies]
+terraphim_lsp_core = { path = "../terraphim_lsp_core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+proptest = "1.12"
