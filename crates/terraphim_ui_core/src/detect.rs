@@ -120,7 +120,7 @@ pub fn hits(engine: &KgEngine, value: &Value) -> Vec<Hit> {
     let texts = value.iter().filter_map(Segment::text);
     let mut found = Vec::new();
     // `typed_view` makes one span per text segment, in order.
-    for (text, span) in texts.zip(&view.spans) {
+    for (text, span) in texts.zip(view.spans()) {
         for hit in engine.analyse(text).matches {
             let (start, end) = (hit.range.start.utf16, hit.range.end.utf16);
             found.push(Hit {

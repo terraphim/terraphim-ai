@@ -104,8 +104,8 @@ proptest! {
             segments.push(Segment::Token(Token::new("t", "concept", "v", "l")));
         }
         let view = value::typed_view(&segments);
-        prop_assert_eq!(&view.text, &typed_expected);
-        for typed in 0..=offset::utf16_len(&view.text) {
+        prop_assert_eq!(view.text(), typed_expected.as_str());
+        for typed in 0..=view.typed_len() {
             let value_offset = view.value_offset(typed);
             prop_assert!(value_offset <= value::utf16_len_of(&segments));
             prop_assert_eq!(view.typed_offset(value_offset), typed);

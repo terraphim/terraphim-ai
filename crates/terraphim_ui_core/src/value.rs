@@ -126,11 +126,14 @@ pub fn token_by_id<'a>(value: &'a Value, id: &str) -> Option<&'a Token> {
 
 /// The typed text of `value`, with the mapping back into the value.
 #[derive(Debug, Clone, PartialEq)]
+///
+/// The fields are private so that the spans always come from
+/// [`typed_view`]: they are in order, contiguous in typed coordinates from
+/// zero, and each maps a text segment onto its place in the value. Every
+/// mapping below relies on that, which is what makes it total.
 pub struct TypedView {
-    /// The typed text: the text segments of the value, joined.
-    pub text: String,
-    /// One span per text segment, mapping typed text to value offsets.
-    pub spans: Vec<TypedSpan>,
+    text: String,
+    spans: Vec<TypedSpan>,
 }
 
 /// One text segment, in typed-text coordinates and in value coordinates.
@@ -143,14 +146,34 @@ pub struct TypedSpan {
 }
 
 impl TypedView {
+    /// The typed text: the text segments of the value, joined.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// One span per text segment, in order, empty text segments included.
+    pub fn spans(&self) -> &[TypedSpan] {
+        &self.spans
+    }
+
+    /// The length of the typed text, in UTF-16 units.
+    pub fn typed_len(&self) -> usize {
+        self.spans.last().map_or(0, |span| span.typed.end)
+    }
+
     /// The value offset of a typed-text offset.
     ///
-    /// An offset at the end of a span maps to the end of that span, so a
-    /// caret between two spans keeps its place. An offset past the typed
-    /// text maps to the end of the value's typed part.
+    /// The result is the first value offset, at or inside a text segment,
+    /// that has `typed_offset` units of typed text before it. So an offset at
+    /// the end of a span maps to the end of that span, and a caret between
+    /// two spans keeps its place before any token that separates them. An
+    /// offset past the typed text maps to the end of the value's typed part;
+    /// a value without text segments maps every offset to zero.
     pub fn value_offset(&self, typed_offset: usize) -> usize {
         for span in &self.spans {
             if typed_offset <= span.typed.end {
+                // The spans are contiguous from zero, so a span reached here
+                // starts at or before the offset.
                 return span.value.start + (typed_offset - span.typed.start);
             }
         }
@@ -159,21 +182,28 @@ impl TypedView {
 
     /// The typed-text offset of a value offset.
     ///
-    /// A value offset inside a token maps to the end of the typed text
-    /// before that token, because a token holds no typed text.
+    /// The result is the number of typed units before `value_offset`. A
+    /// value offset inside a token, a leading token included, therefore maps
+    /// to the end of the typed text before that token, because a token holds
+    /// no typed text. An offset past the value maps to the end of the typed
+    /// text.
     pub fn typed_offset(&self, value_offset: usize) -> usize {
         for span in &self.spans {
-            if value_offset < span.value.end {
+            if value_offset < span.value.start {
+                // The offset lies in the tokens before this span.
+                return span.typed.start;
+            }
+            if value_offset <= span.value.end {
                 return span.typed.start + (value_offset - span.value.start);
             }
-            if value_offset == span.value.end {
-                return span.typed.end;
-            }
         }
-        self.spans.last().map_or(0, |span| span.typed.end)
+        self.typed_len()
     }
 
     /// The value range of a typed-text range.
+    ///
+    /// Returns `None` when the range is inverted or reaches past the typed
+    /// text.
     ///
     /// Where two spans meet, one typed offset stands for two value offsets:
     /// the end of the span before a token and the start of the span after
@@ -181,19 +211,21 @@ impl TypedView {
     /// that holds its first unit and its end to the span that holds its last
     /// unit. An empty range is a caret and maps as [`Self::value_offset`]
     /// does.
-    pub fn value_range(&self, typed: Utf16Range) -> Utf16Range {
-        if typed.is_empty() {
-            return Utf16Range::empty(self.value_offset(typed.start));
+    pub fn value_range(&self, typed: Utf16Range) -> Option<Utf16Range> {
+        if typed.start > typed.end || typed.end > self.typed_len() {
+            return None;
         }
-        let start = self
+        if typed.is_empty() {
+            return Some(Utf16Range::empty(self.value_offset(typed.start)));
+        }
+        // The first span that ends after the start holds the first unit; the
+        // spans are contiguous from zero, so it starts at or before it.
+        let span = self
             .spans
             .iter()
-            .find(|span| typed.start < span.typed.end)
-            .map_or_else(
-                || self.value_offset(typed.start),
-                |span| span.value.start + (typed.start - span.typed.start),
-            );
-        Utf16Range::new(start, self.value_offset(typed.end))
+            .find(|span| typed.start < span.typed.end)?;
+        let start = span.value.start + (typed.start - span.typed.start);
+        Some(Utf16Range::new(start, self.value_offset(typed.end)))
     }
 }
 
@@ -254,8 +286,8 @@ mod tests {
     #[test]
     fn typed_view_skips_tokens() {
         let view = typed_view(&sample());
-        assert_eq!(view.text, "hello !");
-        assert_eq!(view.spans.len(), 2);
+        assert_eq!(view.text(), "hello !");
+        assert_eq!(view.spans().len(), 2);
         // The typed text is seven units long, so offset seven is its end,
         // which is the end of the value too.
         assert_eq!(view.value_offset(0), 0);
@@ -298,20 +330,64 @@ mod tests {
             Segment::Text("decision".to_string()),
         ];
         let view = typed_view(&value);
-        assert_eq!(view.text, "x decision");
+        assert_eq!(view.text(), "x decision");
         assert_eq!(
             view.value_range(Utf16Range::new(2, 10)),
-            Utf16Range::new(3, 11)
+            Some(Utf16Range::new(3, 11))
         );
         // A range ending at the boundary stays before the token.
         assert_eq!(
             view.value_range(Utf16Range::new(0, 2)),
-            Utf16Range::new(0, 2)
+            Some(Utf16Range::new(0, 2))
         );
         // An empty range keeps the caret mapping.
         assert_eq!(
             view.value_range(Utf16Range::new(2, 2)),
-            Utf16Range::new(2, 2)
+            Some(Utf16Range::new(2, 2))
         );
+        // An inverted range, or one past the typed text, has no value range.
+        assert_eq!(view.value_range(Utf16Range::new(3, 2)), None);
+        assert_eq!(view.value_range(Utf16Range::new(9, 11)), None);
+    }
+
+    #[test]
+    fn an_offset_inside_a_leading_token_maps_to_typed_offset_zero() {
+        // The round-4 probe: value offset zero is inside the leading token,
+        // and the typed text before that token is empty.
+        let value = vec![
+            Segment::Token(Token::new("t1", "concept", "one", "one")),
+            Segment::Text("x".to_string()),
+        ];
+        let view = typed_view(&value);
+        assert_eq!(view.typed_offset(0), 0);
+        assert_eq!(view.typed_offset(1), 0);
+        assert_eq!(view.typed_offset(2), 1);
+        assert_eq!(view.typed_offset(3), 1);
+    }
+
+    #[test]
+    fn offsets_inside_adjacent_leading_tokens_map_to_typed_offset_zero() {
+        let value = vec![
+            Segment::Token(Token::new("t1", "concept", "one", "one")),
+            Segment::Token(Token::new("t2", "concept", "two", "two")),
+            Segment::Text(String::new()),
+            Segment::Token(Token::new("t3", "concept", "three", "three")),
+            Segment::Text("ab".to_string()),
+        ];
+        let view = typed_view(&value);
+        assert_eq!(view.typed_len(), 2);
+        // The tokens sit at value offsets zero, one and two, the empty text
+        // at two, and "ab" from three to five. Value offsets zero to three
+        // hold no typed text before them.
+        for offset in 0..=3 {
+            assert_eq!(view.typed_offset(offset), 0, "value offset {offset}");
+        }
+        assert_eq!(view.typed_offset(4), 1);
+        assert_eq!(view.typed_offset(5), 2);
+        // Typed offset zero stays at the empty text segment, before the
+        // third token.
+        assert_eq!(view.value_offset(0), 2);
+        assert_eq!(view.value_offset(1), 4);
+        assert_eq!(view.value_offset(2), 5);
     }
 }
