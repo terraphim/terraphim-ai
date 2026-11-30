@@ -88,3 +88,7 @@ anyhow = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs"] }
 tempfile = { workspace = true }
 terraphim_persistence = { version = "1.20.2", default-features = false, features = ["memory"], registry = "terraphim" }
+# Adds terraphim_sessions' second Claude Code connector to test builds, as a
+# workspace build with terraphim_server's default features does, so the
+# sessions_search tests cover two connectors reading the same files.
+terraphim_sessions = { version = "1.23.0", default-features = false, features = ["search-index", "terraphim-session-analyzer"], registry = "terraphim" }

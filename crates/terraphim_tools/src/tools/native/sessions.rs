@@ -94,6 +94,21 @@ async fn sessions_search(args: Value, ctx: &ToolContext) -> ToolResult {
         }
     }
 
+    // With terraphim_sessions' default features two connectors
+    // (`claude-code-native` and `claude-code`) read Claude Code's JSONL files. They
+    // record different paths but the same external id (Claude's session
+    // UUID), so a session imported twice is kept once, from the first
+    // connector, the native one.
+    let mut seen = std::collections::HashSet::new();
+    sessions.retain(|session| {
+        let key = if session.external_id.is_empty() {
+            session.source_path.to_string_lossy().into_owned()
+        } else {
+            session.external_id.clone()
+        };
+        seen.insert(key)
+    });
+
     // `search_sessions` keeps every session when none scores above zero;
     // a session with no BM25 relevance is not a match, so it is dropped.
     let mut ranked = terraphim_sessions::search_sessions(&sessions, &query);

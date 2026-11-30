@@ -502,12 +502,14 @@ mod sessions {
             .await
             .unwrap();
         assert!(output.is_error());
-        assert!(
-            output.texts()[0].starts_with(
-                "Unknown session source 'no-such-source'. Known sources: claude-code-native"
-            ),
-            "{:?}",
-            output.texts()
+        // The test build has both Claude Code connectors (see the
+        // dev-dependency in Cargo.toml), so the counts of "2 sessions" in the
+        // tests above show that a session both import is kept once.
+        assert_eq!(
+            output.texts(),
+            [
+                "Unknown session source 'no-such-source'. Known sources: claude-code-native, claude-code"
+            ]
         );
         let output = call(
             &registry,

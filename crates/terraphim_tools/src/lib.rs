@@ -9,9 +9,10 @@
 //! `terraphim_mcp_server`, ported with their names, input schemas and result
 //! shapes unchanged, followed by three tools over newer crates:
 //! `kg_analyse` (`terraphim_lsp_core::KgEngine`), `sessions_search`
-//! (`terraphim_sessions`) and `mcp_tool_search` (`terraphim_mcp_search`). [`ToolOutput`] serialises to the same JSON as an MCP
-//! `CallToolResult`. This crate holds no MCP or ACP types: the protocol edge
-//! crates project these types onto their wire formats.
+//! (`terraphim_sessions`) and `mcp_tool_search` (`terraphim_mcp_search`).
+//! [`ToolOutput`] serialises to the same JSON as an MCP `CallToolResult`.
+//! This crate holds no MCP or ACP types: the protocol edge crates project
+//! these types onto their wire formats.
 //!
 //! # Features
 //!
