@@ -14,6 +14,7 @@ pub use terraphim_types::shared_learning::TrustLevel;
 
 /// Convert the legacy shared-learning ladder to the protocol-owned ladder.
 /// A trait implementation is impossible because both types are external.
+#[deprecated(note = "use protocol_engine_events::TrustLevel directly")]
 #[must_use]
 pub const fn trust_level_into_protocol(value: TrustLevel) -> protocol_engine_events::TrustLevel {
     match value {
@@ -25,6 +26,7 @@ pub const fn trust_level_into_protocol(value: TrustLevel) -> protocol_engine_eve
 }
 
 /// Convert the protocol-owned ladder back to the legacy shared-learning ladder.
+#[deprecated(note = "use protocol_engine_events::TrustLevel directly")]
 #[must_use]
 pub const fn trust_level_from_protocol(value: protocol_engine_events::TrustLevel) -> TrustLevel {
     match value {
