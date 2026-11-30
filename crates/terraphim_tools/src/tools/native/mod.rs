@@ -15,6 +15,21 @@ pub(crate) mod files;
 pub(crate) mod rlm;
 pub(crate) mod role;
 
+/// A protocol error raised inside a role or thesaurus tool, with the text the
+/// MCP server sent for it.
+///
+/// The server's dispatcher passed those tools' errors through
+/// `TerraphimMcpError::Mcp` and back into `ErrorData::internal_error`, whose
+/// `Display` prefixed the inner `ErrorData` (`"{code}: {message}"`), so a
+/// client read `MCP error: -32603: <message>` (terraphim-clients 10765b3,
+/// `crates/terraphim_mcp_server/src/lib.rs:167-178` and the
+/// `.map_err(TerraphimMcpError::Mcp)` arms of `call_tool`, lib.rs:2986-3294).
+/// The file-search and RLM tools were not wrapped and use
+/// [`ToolError::Internal`] directly.
+pub(crate) fn dispatcher_internal(message: impl std::fmt::Display) -> ToolError {
+    ToolError::Internal(format!("MCP error: -32603: {message}"))
+}
+
 /// The native part of a [`ToolContext`].
 #[derive(Clone, Default)]
 pub(crate) struct NativeContext {
@@ -74,7 +89,7 @@ impl ToolContext {
         let mut fresh_config = config_state.config.lock().await.clone();
         let fresh_state = ConfigState::new(&mut fresh_config)
             .await
-            .map_err(|e| ToolError::Internal(format!("Failed to create fresh ConfigState: {e}")))?;
+            .map_err(|e| dispatcher_internal(format!("Failed to create fresh ConfigState: {e}")))?;
         Ok(TerraphimService::new(fresh_state))
     }
 
@@ -87,5 +102,20 @@ impl ToolContext {
             Some(role) => Ok(RoleName::from(role)),
             None => Ok(self.require_config_state()?.get_selected_role().await),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_tool_internal_errors_carry_the_dispatcher_prefix() {
+        assert_eq!(
+            dispatcher_internal("Failed to create fresh ConfigState: boom"),
+            ToolError::Internal(
+                "MCP error: -32603: Failed to create fresh ConfigState: boom".to_owned()
+            )
+        );
     }
 }

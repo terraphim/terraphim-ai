@@ -23,6 +23,7 @@ use crate::registry::{BuiltinTool, ToolContext, builtin};
 use crate::result::{Content, ToolError, ToolOutput, ToolResult};
 use crate::spec::{ToolAnnotations, ToolSpec, capability};
 use crate::tools::autocomplete::{AutocompleteState, prefix_fuzzy_suggestions};
+use crate::tools::native::dispatcher_internal;
 use crate::tools::thesaurus::thesaurus_preview;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -506,9 +507,9 @@ async fn autocomplete_with_snippets(args: Value, ctx: &ToolContext) -> ToolResul
 /// Load the role's thesaurus, or the error output the MCP server returned.
 async fn role_thesaurus(
     ctx: &ToolContext,
+    service: &mut TerraphimService,
     role: Option<String>,
 ) -> Result<Result<(RoleName, Thesaurus), ToolOutput>, ToolError> {
-    let mut service = ctx.terraphim_service().await?;
     let role_name = ctx.role_or_selected(role).await?;
     Ok(match service.ensure_thesaurus_loaded(&role_name).await {
         Ok(thesaurus) if thesaurus.is_empty() => Err(no_thesaurus(&role_name)),
@@ -521,7 +522,13 @@ async fn find_matches_in_text(args: Value, ctx: &ToolContext) -> ToolResult {
     let args = Args::new(args);
     let text = args.required_str("text")?;
     let return_positions = args.opt_bool("return_positions").unwrap_or(false);
-    let (role_name, thesaurus) = match role_thesaurus(ctx, args.opt_str("role")).await? {
+    let (role_name, thesaurus) = match role_thesaurus(
+        ctx,
+        &mut ctx.terraphim_service().await?,
+        args.opt_str("role"),
+    )
+    .await?
+    {
         Ok(found) => found,
         Err(output) => return Ok(output),
     };
@@ -552,6 +559,8 @@ async fn replace_matches(args: Value, ctx: &ToolContext) -> ToolResult {
     let text = args.required_str("text")?;
     let role = args.opt_str("role");
     let link_type = args.required_str("link_type")?;
+    // The server built the service before checking the link type (lib.rs:1377-1400).
+    let mut service = ctx.terraphim_service().await?;
     let link_type_enum = match link_type.to_lowercase().as_str() {
         "wiki" | "wikilinks" => terraphim_hooks::LinkType::WikiLinks,
         "html" | "htmllinks" => terraphim_hooks::LinkType::HTMLLinks,
@@ -563,7 +572,7 @@ async fn replace_matches(args: Value, ctx: &ToolContext) -> ToolResult {
             )));
         }
     };
-    let (role_name, thesaurus) = match role_thesaurus(ctx, role).await? {
+    let (role_name, thesaurus) = match role_thesaurus(ctx, &mut service, role).await? {
         Ok(found) => found,
         Err(output) => return Ok(output),
     };
@@ -587,7 +596,13 @@ async fn extract_paragraphs(args: Value, ctx: &ToolContext) -> ToolResult {
     let args = Args::new(args);
     let text = args.required_str("text")?;
     let include_term = args.opt_bool("include_term").unwrap_or(true);
-    let (role_name, thesaurus) = match role_thesaurus(ctx, args.opt_str("role")).await? {
+    let (role_name, thesaurus) = match role_thesaurus(
+        ctx,
+        &mut ctx.terraphim_service().await?,
+        args.opt_str("role"),
+    )
+    .await?
+    {
         Ok(found) => found,
         Err(output) => return Ok(output),
     };
@@ -619,7 +634,7 @@ async fn load_thesaurus(args: Value, _ctx: &ToolContext) -> ToolResult {
     let automata_path = Args::new(args).required_str("automata_path")?;
     let path = if automata_path.starts_with("http://") || automata_path.starts_with("https://") {
         terraphim_automata::AutomataPath::from_remote(&automata_path)
-            .map_err(|e| ToolError::Internal(e.to_string()))?
+            .map_err(dispatcher_internal)?
     } else {
         terraphim_automata::AutomataPath::from_local(&automata_path)
     };
