@@ -103,7 +103,7 @@ deps):
 
 | Crate | Version | Note |
 |---|---|---|
-| `terraphim_engine_events` | 0.1.0 | newly published |
+| `terraphim_engine_events` | 0.2.0 | deprecated compatibility shim; use `protocol-engine-events` |
 | `terraphim_rlm` | 1.21.3 | newly published |
 | `terraphim-firecracker` | 1.21.3 | newly published; required because cargo resolves optional deps at package time |
 | `terraphim_spawner` | 1.22.0 | already published |
