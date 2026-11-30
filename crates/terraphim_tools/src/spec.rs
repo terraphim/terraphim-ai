@@ -82,7 +82,9 @@ pub mod capability {
 
 /// Everything a host needs to advertise a tool.
 ///
-/// `input_schema` is a JSON Schema held as a [`schemars::Schema`]. The schemas
+/// `input_schema` is a JSON Schema held as a [`schemars::Schema`], and so is
+/// the optional `output_schema` of a tool whose results carry
+/// [`structured_content`](crate::ToolOutput::structured_content). The schemas
 /// of the tools ported from terraphim-clients' `terraphim_mcp_server` are the
 /// server's literal JSON, so a host that advertises them is byte-compatible
 /// with that server's `tools/list`.
@@ -96,6 +98,11 @@ pub struct ToolSpec {
     pub description: String,
     /// JSON Schema of the `arguments` object.
     pub input_schema: Schema,
+    /// JSON Schema of the result's
+    /// [`structured_content`](crate::ToolOutput::structured_content), for a
+    /// tool that returns structured results. `None` for the built-in tools.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Schema>,
     /// Behavioural hints.
     pub annotations: ToolAnnotations,
     /// The capability (see [`capability`]) a caller needs to run the tool.
@@ -126,13 +133,39 @@ impl ToolSpec {
             title: Some(title.to_owned()),
             description: description.to_owned(),
             input_schema,
+            output_schema: None,
             annotations,
             required_capability: required_capability.to_owned(),
         }
     }
 
+    /// Set the output schema, the JSON Schema of the result's
+    /// [`structured_content`](crate::ToolOutput::structured_content).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `output_schema` is neither a JSON object nor a boolean, as
+    /// [`ToolSpec::new`] does for the input schema.
+    pub fn with_output_schema(mut self, output_schema: serde_json::Value) -> Self {
+        let output_schema = Schema::try_from(output_schema)
+            .unwrap_or_else(|e| panic!("tool `{}` has an invalid output schema: {e}", self.name));
+        self.output_schema = Some(output_schema);
+        self
+    }
+
+    /// Clear the title, for a tool listed without one.
+    pub fn without_title(mut self) -> Self {
+        self.title = None;
+        self
+    }
+
     /// The input schema as a JSON value.
     pub fn input_schema_json(&self) -> &serde_json::Value {
         self.input_schema.as_value()
+    }
+
+    /// The output schema as a JSON value, if the tool has one.
+    pub fn output_schema_json(&self) -> Option<&serde_json::Value> {
+        self.output_schema.as_ref().map(Schema::as_value)
     }
 }
