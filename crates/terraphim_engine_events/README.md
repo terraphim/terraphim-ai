@@ -9,7 +9,14 @@ the original golden serialisation vectors in `tests/golden/`.
 ## API breaks from 0.1.0
 
 - `TrustLevel` is now `protocol_engine_events::TrustLevel`, rather than
-  `terraphim_types::shared_learning::TrustLevel`.
+  `terraphim_types::shared_learning::TrustLevel`. The variants (`L0` to `L3`)
+  and the serde form (`"L0"` to `"L3"`) are unchanged, but the protocol type
+  has no inherent methods and fewer traits. Lost: `as_str`, `weight`,
+  `allows_wiki_sync`, `display_name`, `Default` (was `L1`), `Display`,
+  `FromStr` (with `TrustLevelError`) and `PartialOrd` (ordered by weight).
+  Gained: `Hash`. Code that compares levels, parses them or relies on the
+  default must convert to `terraphim_types::shared_learning::TrustLevel` (for
+  example through its serde form) or match on the variants.
 - `EngineEvent::message_type()` now returns `protocol_core::MessageType`,
   rather than `&str`.
 - `EngineEvent` now has additional protocol event variants. Existing

@@ -7,7 +7,11 @@
 //! # API breaks from 0.1.0
 //!
 //! - [`TrustLevel`] is now [`protocol_engine_events::TrustLevel`], rather
-//!   than `terraphim_types::shared_learning::TrustLevel`.
+//!   than `terraphim_types::shared_learning::TrustLevel`. Variants and serde
+//!   form are unchanged, but the protocol type has no inherent methods and
+//!   fewer traits. Lost: `as_str`, `weight`, `allows_wiki_sync`,
+//!   `display_name`, `Default` (was `L1`), `Display`, `FromStr` and
+//!   `PartialOrd` (ordered by weight). Gained: `Hash`.
 //! - [`EngineEvent::message_type`] now returns `protocol_core::MessageType`,
 //!   rather than `&str`.
 //! - [`EngineEvent`] has additional protocol event variants. Exhaustive
