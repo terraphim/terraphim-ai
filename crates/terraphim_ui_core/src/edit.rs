@@ -143,43 +143,36 @@ pub fn update_token(
     update: &TokenUpdate,
 ) -> Result<EditOutcome, EditError> {
     let mut segments = value.clone();
-    let mut found = false;
-    for segment in &mut segments {
-        if let Segment::Token(token) = segment
-            && token.id == id
-        {
-            if let Some(kind) = &update.kind {
-                token.kind = kind.clone();
-            }
-            if let Some(new_value) = &update.value {
-                token.value = new_value.clone();
-            }
-            if let Some(label) = &update.label {
-                token.label = label.clone();
-            }
-            if let Some(data) = &update.data {
-                token.data = data.clone();
-            }
-            found = true;
-            break;
-        }
+    let token = segments
+        .iter_mut()
+        .find_map(|segment| match segment {
+            Segment::Token(token) if token.id == id => Some(token),
+            _ => None,
+        })
+        .ok_or_else(|| EditError::UnknownToken(id.to_string()))?;
+    if let Some(kind) = &update.kind {
+        token.kind = kind.clone();
     }
-    if !found {
-        return Err(EditError::UnknownToken(id.to_string()));
+    if let Some(new_value) = &update.value {
+        token.value = new_value.clone();
     }
-    let (kind, new_value, label) = segments
-        .iter()
-        .find_map(|segment| segment.token())
-        .map(|token| (token.kind.clone(), token.value.clone(), token.label.clone()))
-        .expect("the token was just found");
+    if let Some(label) = &update.label {
+        token.label = label.clone();
+    }
+    if let Some(data) = &update.data {
+        token.data = data.clone();
+    }
+    // The change describes the token that was updated, read while it is
+    // still borrowed, so it cannot pick up another token's fields.
+    let change = Change::UpdateToken {
+        token_id: token.id.clone(),
+        kind: token.kind.clone(),
+        value: token.value.clone(),
+        label: token.label.clone(),
+    };
     Ok(EditOutcome {
         value: segments,
-        change: Change::UpdateToken {
-            token_id: id.to_string(),
-            kind,
-            value: new_value,
-            label,
-        },
+        change,
     })
 }
 
@@ -432,6 +425,30 @@ mod tests {
             outcome.value[1].token().map(|t| t.label.as_str()),
             Some("Choice")
         );
+    }
+
+    #[test]
+    fn update_records_the_fields_of_the_token_it_changed() {
+        let value = vec![
+            Segment::Token(Token::new("first", "kind-1", "value-1", "label-1")),
+            Segment::Text(" and ".to_string()),
+            Segment::Token(Token::new("second", "kind-2", "value-2", "label-2")),
+        ];
+        let update = TokenUpdate {
+            label: Some("updated-2".to_string()),
+            ..TokenUpdate::default()
+        };
+        let outcome = update_token(&value, "second", &update).unwrap();
+        assert_eq!(
+            outcome.change,
+            Change::UpdateToken {
+                token_id: "second".to_string(),
+                kind: "kind-2".to_string(),
+                value: "value-2".to_string(),
+                label: "updated-2".to_string(),
+            }
+        );
+        assert_eq!(outcome.value[0], value[0]);
     }
 
     #[test]
