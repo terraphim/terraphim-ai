@@ -31,6 +31,11 @@ offers:
   Explicit Deferral Markers and reported with source `terraphim-edm`; Critical
   and High map to Error, Medium to Warning, Low to Information and Info to
   Hint. These findings use bounded, UTF-16-safe whole-line ranges.
+- **Acora diagnostics** (opt-in, `acora.enabled`) - for a `.acora` document,
+  or a Markdown document that belongs to an Acora module, the server runs the
+  real Acora compiler (`<acora.command> check <entry> --json`) and publishes
+  its diagnostic with source `acora`; see [Acora mode](#acora-mode). Off by
+  default: no process is started and nothing else changes.
 - **Lab marks** - terraphim-editor's Lab engine (`terraphim_lab`): one
   diagnostic code per mark kind (`lab-typo`, `lab-punctuation`,
   `lab-weak-sentence`, `lab-long-sentence`, `lab-convoluted-sentence`,
@@ -195,7 +200,8 @@ key):
   "unknownTerms": false,
   "edmScan": false,
   "reanchorOnSave": true,
-  "lab": { "actions": [], "trigger": "save" }
+  "lab": { "actions": [], "trigger": "save" },
+  "acora": { "enabled": false, "command": "acorac", "timeoutMs": 5000 }
 }
 ```
 
@@ -209,6 +215,9 @@ key):
 | `reanchorOnSave` | `true` | re-anchor the annotation block against the body on save, with one `workspace/applyEdit` when something moved (see above) |
 | `lab.actions` | `[]` | Lab actions run automatically: `typos_and_punctuation`, `weakest_sentences`, `long_sentences`, `convoluted_sentences`, `off_tone`, `hedges_and_filler` |
 | `lab.trigger` | `"save"` | `save`: Lab marks and the trim preview are recomputed on open and save; `command`: only by the commands |
+| `acora.enabled` | `false` | the [Acora mode](#acora-mode): compiler diagnostics for `.acora` documents and the Markdown files of their modules |
+| `acora.command` | `"acorac"` | the Acora compiler: one program name looked up on `PATH` (a string is never split), or an argv array such as `["python3", "/path/to/acora/proto/acorac.py"]`; `check <entry> --json` is appended and no shell is involved |
+| `acora.timeoutMs` | `5000` | deadline of one compiler run in milliseconds, clamped to 1..=60000; the process is killed when it is exceeded |
 
 Lab marks are never computed per keystroke: each run parses the whole
 Markdown document, and marks flickering while typing would be noise. An edit
@@ -229,6 +238,77 @@ computes the configured actions at once; switching `save` to `command`
 keeps the marks already shown (the next edit drops them as usual). Command-requested actions and trim previews stay
 until their `*.clear` command. Ghost hints and unknown-term warnings follow
 `ghostDiagnostics` and `unknownTerms`, and inlay hints are refreshed.
+
+## Acora mode
+
+Off unless `acora.enabled` is `true`. The server re-implements no Acora
+rule: every diagnostic is what `acorac check --json` printed.
+
+**Which documents.** A `.acora` document is checked as its own entry. A
+Markdown document is checked when it belongs to an Acora module: an entry in
+its directory, or in one of the four directories above it, names it in a
+`role`, `checklist`, `policy` or `tools` declaration (`... from "file.md";`;
+a `role` names a directory and every file below it belongs), or it is the
+`commands.md` beside an entry, which the compiler reads without a
+declaration. Declarations are read line by line outside `//` comments, from
+at most 32 `.acora` files of at most 1 MiB per directory, and an entry is
+read again only when its modification time or length changes. Paths are
+compared as written, so a file reached through a symbolic link is not
+recognised. A document shared by several entries is checked with each (at
+most eight). Any other Markdown document is left alone.
+
+**When.** The compiler reads the files on disk, never the editor's buffers,
+and the server writes no temporary copies of a module. So a check runs on
+open and on save (the handler waits for it, so the diagnostics it then
+publishes hold the result; the entries of a shared document are checked
+concurrently, each bounded by `acora.timeoutMs`), and on a change only
+after a 300 ms pause and only if
+every open document of the module equals its file on disk (an undo back to
+the saved text, or a file reloaded after it changed on disk). While a buffer
+has unsaved edits the last result stays, since it still describes the saved
+module; the next save replaces it. On open the check also describes the
+file on disk, even if the editor restored unsaved text. A file of the module
+changed on disk while it is not open is noticed at the next check, not
+before.
+
+**The diagnostic.** Source `acora`, severity Error, code = the compiler's
+`rule_id` when it has one, message = its `message`, then `hint: ...` on a
+second line when the hint is not empty. With a `rule_id`, `codeDescription`
+links the compiler's `doc` when that names an existing file inside a
+workspace folder (looked up from the entry's directory upwards, as `doc` is
+relative to the Acora repository). The range is the reported `col` /
+`end_col` / `end_line` (zero-based UTF-16 columns, exclusive end, one-based
+lines) or, when the compiler reports no column, the whole line without its
+line ending, in UTF-16 code units. The compiler stops at the first error,
+so a module shows one problem at a time. Warnings it prints on a successful
+run are not diagnostics.
+
+**Other files.** A problem in another file of the module is published
+against that file and is cleared from it when the next check passes or
+reports something else. Clients that take pushed diagnostics get it whether
+or not that file is open. A pulling client gets it when it pulls that file;
+if the file is not open, it is attached to the pull of an open document of
+the module as a related document (`relatedDocuments`; an empty one withdraws
+it once it is fixed or the mode is turned off), and
+`interFileDependencies` is advertised when the mode is on at `initialize`.
+Acora diagnostics are added to the server's other diagnostics for the same
+document; neither replaces the other.
+
+**When the module cannot be checked.** This is never shown as a clean
+result. The entry gets one Error on its first line, and
+`window/showMessage` reports it once per condition, until the next check
+that works:
+
+| Code | Condition |
+|---|---|
+| `acora-compiler-unavailable` | the command cannot be started (not found, not executable, or empty) |
+| `acora-timeout` | no result within `acora.timeoutMs`; the process was killed |
+| `acora-output-too-large` | more than 1 MiB on standard output; the process was killed |
+| `acora-check-failed` | a failing exit status with no diagnostic that can be read (a crash, a usage error) |
+
+Changing `acora.command` or `acora.enabled` through
+`workspace/didChangeConfiguration` drops every result; with the mode on,
+every open document is checked again.
 
 ## Commands
 

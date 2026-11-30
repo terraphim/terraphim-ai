@@ -14,7 +14,8 @@
 //!   "ghostDiagnostics": true,
 //!   "unknownTerms": false,
 //!   "edmScan": false,
-//!   "lab": { "actions": [], "trigger": "save" }
+//!   "lab": { "actions": [], "trigger": "save" },
+//!   "acora": { "enabled": false, "command": "acorac", "timeoutMs": 5000 }
 //! }
 //! ```
 //!
@@ -28,6 +29,9 @@
 //! | `reanchorOnSave` | `true` | on save, re-find the spans and ghosts of the annotation block in the body and refresh their stored context; one `workspace/applyEdit` rewrites the block when anything moved |
 //! | `lab.actions` | `[]` (off) | Lab actions run automatically (names as in `terraphim.lab.mark`) |
 //! | `lab.trigger` | `"save"` | when Lab marks and the trim preview are recomputed: `save` (on open and save) or `command` (only on `terraphim.lab.mark` / `terraphim.trim.preview`) |
+//! | `acora.enabled` | `false` | run the Acora compiler on `.acora` documents and the Markdown files of their modules and publish its diagnostic with source `acora` (see [`crate::acora`]) |
+//! | `acora.command` | `"acorac"` | the compiler: a program name looked up on `PATH`, or an argv array such as `["python3", "/path/proto/acorac.py"]`; `check <entry> --json` is appended and no shell is involved |
+//! | `acora.timeoutMs` | `5000` | deadline of one compiler run, clamped to 1..=60000 |
 //!
 //! Lab marks are never computed on every keystroke: the Lab engine parses
 //! the whole Markdown document per run, and marks flickering while typing
@@ -68,6 +72,8 @@ pub struct ServerSettings {
     pub reanchor_on_save: bool,
     /// Lab marks.
     pub lab: LabSettings,
+    /// Acora compiler diagnostics. Off by default.
+    pub acora: AcoraSettings,
 }
 
 impl Default for ServerSettings {
@@ -80,6 +86,77 @@ impl Default for ServerSettings {
             edm_scan: false,
             reanchor_on_save: true,
             lab: LabSettings::default(),
+            acora: AcoraSettings::default(),
+        }
+    }
+}
+
+/// Settings of the opt-in Acora mode (see [`crate::acora`]).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AcoraSettings {
+    /// Run the Acora compiler and publish its diagnostic. Off by default, so
+    /// a server that is not asked for it never starts a process.
+    pub enabled: bool,
+    /// The compiler command. `check <entry> --json` is appended.
+    pub command: AcoraCommand,
+    /// Deadline of one compiler run in milliseconds; see
+    /// [`AcoraSettings::timeout`] for the clamp.
+    pub timeout_ms: u64,
+}
+
+impl Default for AcoraSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            command: AcoraCommand::default(),
+            timeout_ms: 5_000,
+        }
+    }
+}
+
+impl AcoraSettings {
+    /// The longest deadline accepted, so a mistyped value cannot keep a
+    /// compiler run (and the handler waiting for it) alive for hours.
+    pub const MAX_TIMEOUT_MS: u64 = 60_000;
+
+    /// The deadline of one compiler run: `timeoutMs` clamped to
+    /// `1..=MAX_TIMEOUT_MS`.
+    pub fn timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.timeout_ms.clamp(1, Self::MAX_TIMEOUT_MS))
+    }
+}
+
+/// The Acora compiler command: a program found on `PATH`, or a whole argv.
+/// Never a shell line: a string is one program name and is not split.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum AcoraCommand {
+    /// One program, such as `acorac` or `/opt/acora/bin/acorac`.
+    Program(String),
+    /// Program and leading arguments, such as
+    /// `["python3", "/path/proto/acorac.py"]`.
+    Argv(Vec<String>),
+}
+
+impl Default for AcoraCommand {
+    fn default() -> Self {
+        Self::Program("acorac".to_string())
+    }
+}
+
+impl AcoraCommand {
+    /// Program and leading arguments. Empty when the setting names no
+    /// program (an empty string or array), which the server reports as a
+    /// compiler that cannot be started.
+    pub fn argv(&self) -> Vec<String> {
+        match self {
+            Self::Program(program) if program.trim().is_empty() => Vec::new(),
+            Self::Program(program) => vec![program.clone()],
+            Self::Argv(argv) if argv.first().is_none_or(|program| program.trim().is_empty()) => {
+                Vec::new()
+            }
+            Self::Argv(argv) => argv.clone(),
         }
     }
 }
@@ -226,6 +303,67 @@ mod tests {
         assert_eq!(settings.lab.trigger, LabTrigger::Command);
         assert_eq!(ServerSettings::default().lab.trigger, LabTrigger::Save);
         assert!(ServerSettings::default().lab.actions.is_empty());
+    }
+
+    #[test]
+    fn acora_is_off_by_default_and_takes_a_program_or_an_argv() {
+        let defaults = ServerSettings::default().acora;
+        assert!(!defaults.enabled);
+        assert_eq!(defaults.command.argv(), ["acorac"]);
+        assert_eq!(defaults.timeout(), std::time::Duration::from_secs(5));
+        assert_eq!(ServerSettings::from_value(Some(&json!({}))).acora, defaults);
+
+        let enabled = json!({"terraphim": {"acora": {"enabled": true}}});
+        let settings = ServerSettings::from_value(Some(&enabled)).acora;
+        assert!(settings.enabled);
+        assert_eq!(settings.command.argv(), ["acorac"]);
+
+        let argv = json!({"acora": {
+            "enabled": true,
+            "command": ["python3", "/acora/proto/acorac.py"],
+            "timeoutMs": 250
+        }});
+        let settings = ServerSettings::from_value(Some(&argv)).acora;
+        assert_eq!(
+            settings.command.argv(),
+            ["python3", "/acora/proto/acorac.py"]
+        );
+        assert_eq!(settings.timeout(), std::time::Duration::from_millis(250));
+
+        let program = json!({"acora": {"command": "/opt/acora/acorac --flag"}});
+        assert_eq!(
+            ServerSettings::from_value(Some(&program))
+                .acora
+                .command
+                .argv(),
+            ["/opt/acora/acorac --flag"],
+            "a string is one program name, never split like a shell line"
+        );
+    }
+
+    #[test]
+    fn acora_empty_commands_name_no_program_and_the_deadline_is_clamped() {
+        for command in [json!(""), json!("  "), json!([]), json!(["", "x"])] {
+            let value = json!({"acora": {"command": command}});
+            assert!(
+                ServerSettings::from_value(Some(&value))
+                    .acora
+                    .command
+                    .argv()
+                    .is_empty(),
+                "{value}"
+            );
+        }
+        let low = json!({"acora": {"timeoutMs": 0}});
+        assert_eq!(
+            ServerSettings::from_value(Some(&low)).acora.timeout(),
+            std::time::Duration::from_millis(1)
+        );
+        let high = json!({"acora": {"timeoutMs": 86_400_000u64}});
+        assert_eq!(
+            ServerSettings::from_value(Some(&high)).acora.timeout(),
+            std::time::Duration::from_secs(60)
+        );
     }
 
     #[test]

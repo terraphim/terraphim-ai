@@ -28,6 +28,7 @@ use terraphim_lsp_core::{
 use terraphim_negative_contribution::NegativeContributionScanner;
 use terraphim_types::Thesaurus;
 
+use crate::acora::{self, AcoraStore, CheckOutcome, ModuleIndex, Published};
 use crate::commands::{
     self, AddAlternativeArgs, DocumentArgs, ExportArgs, LabMarkArgs, TrimKeepArgs,
     TrimMakeCutsArgs, TrimNextArgs, TrimPreviewArgs,
@@ -80,7 +81,7 @@ pub struct TerraphimLspServer {
     client: Client,
     /// The knowledge graph in use. A std lock: it is only held to clone or
     /// replace the `Arc`, never across an `.await`.
-    kg: std::sync::RwLock<Arc<Kg>>,
+    kg: Arc<std::sync::RwLock<Arc<Kg>>>,
     /// The knowledge graph the server was constructed with, used while no
     /// thesaurus path is configured.
     base_kg: Arc<Kg>,
@@ -124,20 +125,28 @@ pub struct TerraphimLspServer {
     /// Whether the client pulls diagnostics (`textDocument.diagnostic`),
     /// read at `initialize`. Then the server never pushes
     /// `publishDiagnostics`, so each diagnostic is shown once.
-    pull_diagnostics: AtomicBool,
+    pull_diagnostics: Arc<AtomicBool>,
     /// Whether the client accepts `workspace/diagnostic/refresh`, decided at
     /// `initialize` from [`Self::refresh_hint`] and the typed params; used in pull mode when results change outside a
     /// client request (Lab runs, clears, settings and thesaurus changes).
-    diagnostic_refresh: AtomicBool,
+    diagnostic_refresh: Arc<AtomicBool>,
     /// Whether the raw `initialize` advertised refresh support under the
     /// spec key `workspace.diagnostics`, which the typed params drop (see
     /// [`crate::handshake`]). Set by the stdio entry points.
     refresh_hint: Option<bool>,
     /// Current settings. A std lock: it is never held across an `.await`.
-    settings: std::sync::RwLock<ServerSettings>,
+    settings: Arc<std::sync::RwLock<ServerSettings>>,
     /// Lazily initialised scanner for opt-in Explicit Deferral Marker
     /// diagnostics. Servers that never enable the provider pay no setup cost.
-    edm_scanner: OnceLock<NegativeContributionScanner>,
+    edm_scanner: Arc<OnceLock<NegativeContributionScanner>>,
+    /// The last Acora compiler result of every entry with an open document
+    /// (the opt-in `acora` mode; empty while it is off).
+    acora: Arc<AcoraStore>,
+    /// Which Acora entries a document belongs to.
+    acora_modules: Arc<ModuleIndex>,
+    /// The client's workspace folders (else its root), read at
+    /// `initialize`; an Acora rule's `doc` is linked only inside them.
+    workspace_roots: Arc<std::sync::RwLock<Vec<PathBuf>>>,
     /// The Lab engine's configuration (embedded default lists), or `None`
     /// if they failed to load.
     lab_config: Option<Arc<LabConfig>>,
@@ -395,7 +404,7 @@ impl TerraphimLspServer {
         });
         Self {
             client,
-            kg: std::sync::RwLock::new(Arc::clone(&base_kg)),
+            kg: Arc::new(std::sync::RwLock::new(Arc::clone(&base_kg))),
             base_kg,
             launch,
             initial_thesaurus: std::sync::RwLock::new(None),
@@ -410,11 +419,14 @@ impl TerraphimLspServer {
             apply_edit: Arc::new(AtomicBool::new(false)),
             create_file: AtomicBool::new(false),
             changed: Arc::new(tokio::sync::Notify::new()),
-            pull_diagnostics: AtomicBool::new(false),
-            diagnostic_refresh: AtomicBool::new(false),
+            pull_diagnostics: Arc::new(AtomicBool::new(false)),
+            diagnostic_refresh: Arc::new(AtomicBool::new(false)),
             refresh_hint: None,
-            settings: std::sync::RwLock::new(ServerSettings::default()),
-            edm_scanner: OnceLock::new(),
+            settings: Arc::new(std::sync::RwLock::new(ServerSettings::default())),
+            edm_scanner: Arc::new(OnceLock::new()),
+            acora: Arc::new(AcoraStore::new()),
+            acora_modules: Arc::new(ModuleIndex::new()),
+            workspace_roots: Arc::new(std::sync::RwLock::new(Vec::new())),
             lab_config: LabConfig::with_defaults()
                 .inspect_err(|error| {
                     log::error!("terraphim_lsp: Lab engine unavailable: {error}");
@@ -941,85 +953,41 @@ impl TerraphimLspServer {
             .collect()
     }
 
-    /// Every diagnostic for a document: unknown terms (when enabled), a
-    /// malformed annotation block, ghost hints (when enabled), opt-in EDM
-    /// findings, Lab marks and trim candidates. Pushed and pulled diagnostics
-    /// both come from here, so they always agree.
+    /// What publishes diagnostics, as a value a spawned task can own.
+    fn publisher(&self) -> Publisher {
+        Publisher {
+            client: self.client.clone(),
+            documents: Arc::clone(&self.documents),
+            kg: Arc::clone(&self.kg),
+            settings: Arc::clone(&self.settings),
+            edm_scanner: Arc::clone(&self.edm_scanner),
+            pull_diagnostics: Arc::clone(&self.pull_diagnostics),
+            diagnostic_refresh: Arc::clone(&self.diagnostic_refresh),
+            acora: Arc::clone(&self.acora),
+            acora_modules: Arc::clone(&self.acora_modules),
+            workspace_roots: Arc::clone(&self.workspace_roots),
+        }
+    }
+
+    /// Every diagnostic for a document; see [`Publisher::diagnostics_for`].
     fn diagnostics_for(&self, uri: &Url, document: &OpenDocument) -> Vec<Diagnostic> {
-        let text = document.text.as_str();
-        let settings = self.settings();
-        let analysis = analyse_kg_document(text, &self.kg().engine);
-        let mut diagnostics = if settings.unknown_terms {
-            unknown_term_diagnostics(&analysis, text)
-        } else {
-            Vec::new()
-        };
-        diagnostics.extend(core_diagnostics(&analysis, text));
-        if settings.ghost_diagnostics {
-            diagnostics.extend(ghost_diagnostics(&analysis, text));
-        }
-        if settings.edm_scan
-            && (document.language_id.as_ref() == "rust" || uri.path().ends_with(".rs"))
-        {
-            let path = uri
-                .to_file_path()
-                .ok()
-                .and_then(|path| path.to_str().map(str::to_owned))
-                .unwrap_or_else(|| uri.path().to_string());
-            let scanner = self
-                .edm_scanner
-                .get_or_init(NegativeContributionScanner::new);
-            let index = LineIndex::new(text);
-            diagnostics.extend(
-                scanner
-                    .scan_file(&path, text)
-                    .iter()
-                    .map(|finding| review_finding_diagnostic(finding, &index)),
-            );
-        }
-        let trim = document
-            .trim
-            .as_ref()
-            .map_or(&[][..], |view| &view.diagnostics);
-        if !document.lab.is_empty() || !trim.is_empty() {
-            let index = LineIndex::new(text);
-            let lab = document.lab.iter().map(|finding| &finding.diagnostic);
-            diagnostics.extend(
-                lab.chain(trim)
-                    .map(|diagnostic| convert::diagnostic(&index, diagnostic)),
-            );
-        }
-        diagnostics
+        self.publisher().diagnostics_for(uri, document)
     }
 
-    /// Push a document's diagnostics, unless the client pulls them: a
-    /// client that pulls re-requests after its own edits and opens, and
-    /// would show pushed diagnostics a second time.
+    /// Push a document's diagnostics, unless the client pulls them; see
+    /// [`Publisher::push`].
     async fn push(&self, uri: &Url, document: &OpenDocument) {
-        if self.pull_diagnostics.load(Ordering::Relaxed) {
-            return;
-        }
-        let diagnostics = self.diagnostics_for(uri, document);
-        self.send_push(uri.clone(), diagnostics, Some(document.version))
-            .await;
+        self.publisher().push(uri, document).await;
     }
 
-    /// The only place `publishDiagnostics` is sent: nothing in pull mode.
+    /// See [`Publisher::send_push`].
     async fn send_push(&self, uri: Url, diagnostics: Vec<Diagnostic>, version: Option<i32>) {
-        if self.pull_diagnostics.load(Ordering::Relaxed) {
-            return;
-        }
-        self.client
-            .publish_diagnostics(uri, diagnostics, version)
-            .await;
+        self.publisher().send_push(uri, diagnostics, version).await;
     }
 
     /// Push the diagnostics of the open document `uri` (push mode only).
     async fn push_open(&self, uri: &Url) {
-        let document = self.documents.read().await.get(uri).cloned();
-        if let Some(document) = document {
-            self.push(uri, &document).await;
-        }
+        self.publisher().push_open(uri).await;
     }
 
     /// A document's diagnostics changed without a client edit (a Lab run,
@@ -1032,20 +1000,9 @@ impl TerraphimLspServer {
         }
     }
 
-    /// Send `workspace/diagnostic/refresh` when the client pulls and
-    /// accepts it. Spawned, so no handler waits on the client's reply.
+    /// See [`Publisher::request_diagnostic_refresh`].
     fn request_diagnostic_refresh(&self) {
-        if !(self.pull_diagnostics.load(Ordering::Relaxed)
-            && self.diagnostic_refresh.load(Ordering::Relaxed))
-        {
-            return;
-        }
-        let client = self.client.clone();
-        tokio::spawn(async move {
-            if let Err(error) = client.workspace_diagnostic_refresh().await {
-                log::debug!("terraphim_lsp: diagnostic refresh failed: {error}");
-            }
-        });
+        self.publisher().request_diagnostic_refresh();
     }
 
     /// "Apply fix: X" code actions for the Lab marks touching `range`.
@@ -2021,6 +1978,23 @@ impl LanguageServer for TerraphimLspServer {
         );
         let settings = ServerSettings::from_value(params.initialization_options.as_ref());
         self.set_settings(settings.clone());
+        let folders = params.workspace_folders.iter().flatten();
+        let mut roots: Vec<PathBuf> = folders
+            .filter_map(|folder| folder.uri.to_file_path().ok())
+            .collect();
+        if roots.is_empty() {
+            roots.extend(
+                params
+                    .root_uri
+                    .as_ref()
+                    .and_then(|root| root.to_file_path().ok()),
+            );
+        }
+        *self
+            .workspace_roots
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) =
+            roots.iter().map(|root| acora::normalise(root)).collect();
         settings.thesaurus.clone_into(
             &mut self
                 .initial_thesaurus
@@ -2074,7 +2048,9 @@ impl LanguageServer for TerraphimLspServer {
                 diagnostic_provider: pull_diagnostics.then(|| {
                     DiagnosticServerCapabilities::Options(DiagnosticOptions {
                         identifier: Some("terraphim-lsp".to_string()),
-                        inter_file_dependencies: false,
+                        // An Acora check of one file can report a
+                        // problem in another file of its module.
+                        inter_file_dependencies: settings.acora.enabled,
                         workspace_diagnostics: false,
                         work_done_progress_options: WorkDoneProgressOptions::default(),
                     })
@@ -2128,6 +2104,21 @@ impl LanguageServer for TerraphimLspServer {
         let new = ServerSettings::from_value(Some(&params.settings));
         self.set_settings(new.clone());
         self.apply_thesaurus_setting(&new).await;
+        if old.acora != new.acora {
+            // Results of the old mode or compiler are dropped, and every
+            // open document is checked again if the mode is (still) on.
+            let publisher = self.publisher();
+            let cleared = self.acora.clear();
+            let open: Vec<Url> = self.documents.read().await.keys().cloned().collect();
+            let mut entries = std::collections::BTreeSet::new();
+            if new.acora.enabled {
+                for uri in &open {
+                    entries.extend(publisher.acora_attach(uri).await);
+                }
+            }
+            publisher.acora_check_all(entries).await;
+            publisher.acora_republish(cleared).await;
+        }
         let recompute = lab_recompute_needed(&old.lab, &new.lab);
         let uris: Vec<Url> = {
             let mut documents = self.documents.write().await;
@@ -2169,6 +2160,7 @@ impl LanguageServer for TerraphimLspServer {
             Some(&language_id),
         )
         .await;
+        self.publisher().acora_event(&uri, AcoraEvent::Stored).await;
         if self.settings().lab.trigger == LabTrigger::Save {
             self.refresh_lab_and_publish(&uri).await;
         } else {
@@ -2178,6 +2170,7 @@ impl LanguageServer for TerraphimLspServer {
 
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
         let uri = params.text_document.uri;
+        self.publisher().acora_event(&uri, AcoraEvent::Stored).await;
         if self.settings().reanchor_on_save {
             self.reanchor_on_save(&uri).await;
         }
@@ -2210,6 +2203,9 @@ impl LanguageServer for TerraphimLspServer {
         let version = params.text_document.version;
         if let Some(change) = params.content_changes.into_iter().last() {
             self.store_document(&uri, &change.text, version, None).await;
+            self.publisher()
+                .acora_event(&uri, AcoraEvent::Changed)
+                .await;
             self.push_open(&uri).await;
         }
     }
@@ -2223,7 +2219,22 @@ impl LanguageServer for TerraphimLspServer {
             .write()
             .await
             .remove(&params.text_document.uri);
-        self.send_push(params.text_document.uri, vec![], None).await;
+        // In the Acora mode another open document's module may still report
+        // a problem in this file; that stays published against it. Results
+        // only this document needed are dropped and cleared.
+        let publisher = self.publisher();
+        let dropped = self.acora.detach(&params.text_document.uri);
+        let remaining = publisher.acora_diagnostics(&params.text_document.uri);
+        self.send_push(params.text_document.uri.clone(), remaining, None)
+            .await;
+        publisher
+            .acora_republish(
+                dropped
+                    .into_iter()
+                    .filter(|uri| uri != &params.text_document.uri)
+                    .collect(),
+            )
+            .await;
     }
 
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
@@ -2451,6 +2462,18 @@ impl LanguageServer for TerraphimLspServer {
     ) -> Result<DocumentDiagnosticReportResult> {
         let uri = &params.text_document.uri;
         let document = self.documents.read().await.get(uri).cloned();
+        // In the Acora mode a check of this document's module can report a
+        // problem in a file that is not open, which the client cannot pull:
+        // it travels with this report as a related document. Asked even
+        // while the mode is off, so what an earlier pull reported is cleared
+        // after the mode is turned off (the store then holds no results).
+        let related = if document.is_some() {
+            let documents = self.documents.read().await;
+            self.acora
+                .related_for(uri, |other| documents.contains_key(other))
+        } else {
+            HashMap::new()
+        };
         let items = document
             .map(|document| self.diagnostics_for(uri, &document))
             .unwrap_or_default();
@@ -2461,9 +2484,394 @@ impl LanguageServer for TerraphimLspServer {
                     result_id: None,
                     items,
                 },
-                related_documents: None,
+                related_documents: (!related.is_empty()).then(|| {
+                    related
+                        .into_iter()
+                        .map(|(uri, items)| {
+                            let report = FullDocumentDiagnosticReport {
+                                result_id: None,
+                                items,
+                            };
+                            (uri, DocumentDiagnosticReportKind::Full(report))
+                        })
+                        .collect()
+                }),
             }),
         ))
+    }
+}
+
+/// Everything needed to compute and send a document's diagnostics, shared
+/// with the server through `Arc`s so a task that outlives a handler (the
+/// debounced Acora check) publishes exactly what the server would.
+#[derive(Debug, Clone)]
+struct Publisher {
+    client: Client,
+    documents: Arc<RwLock<HashMap<Url, OpenDocument>>>,
+    kg: Arc<std::sync::RwLock<Arc<Kg>>>,
+    settings: Arc<std::sync::RwLock<ServerSettings>>,
+    edm_scanner: Arc<OnceLock<NegativeContributionScanner>>,
+    pull_diagnostics: Arc<AtomicBool>,
+    diagnostic_refresh: Arc<AtomicBool>,
+    acora: Arc<AcoraStore>,
+    acora_modules: Arc<ModuleIndex>,
+    workspace_roots: Arc<std::sync::RwLock<Vec<PathBuf>>>,
+}
+
+/// Why the Acora mode looks at a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AcoraEvent {
+    /// Opened or saved: the file on disk is what the user means, check now.
+    Stored,
+    /// Changed in the editor: check after the debounce, and only if every
+    /// open document of the module equals its file on disk.
+    Changed,
+}
+
+impl Publisher {
+    fn kg(&self) -> Arc<Kg> {
+        Arc::clone(&self.kg.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn settings(&self) -> ServerSettings {
+        self.settings
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Every diagnostic for a document: unknown terms (when enabled), a
+    /// malformed annotation block, ghost hints (when enabled), opt-in EDM
+    /// findings, Lab marks, trim candidates and, in the opt-in Acora mode,
+    /// what the Acora compiler last reported for this file. Pushed and pulled
+    /// diagnostics both come from here, so they always agree.
+    fn diagnostics_for(&self, uri: &Url, document: &OpenDocument) -> Vec<Diagnostic> {
+        let text = document.text.as_str();
+        let settings = self.settings();
+        let analysis = analyse_kg_document(text, &self.kg().engine);
+        let mut diagnostics = if settings.unknown_terms {
+            unknown_term_diagnostics(&analysis, text)
+        } else {
+            Vec::new()
+        };
+        diagnostics.extend(core_diagnostics(&analysis, text));
+        if settings.ghost_diagnostics {
+            diagnostics.extend(ghost_diagnostics(&analysis, text));
+        }
+        if settings.edm_scan
+            && (document.language_id.as_ref() == "rust" || uri.path().ends_with(".rs"))
+        {
+            let path = uri
+                .to_file_path()
+                .ok()
+                .and_then(|path| path.to_str().map(str::to_owned))
+                .unwrap_or_else(|| uri.path().to_string());
+            let scanner = self
+                .edm_scanner
+                .get_or_init(NegativeContributionScanner::new);
+            let index = LineIndex::new(text);
+            diagnostics.extend(
+                scanner
+                    .scan_file(&path, text)
+                    .iter()
+                    .map(|finding| review_finding_diagnostic(finding, &index)),
+            );
+        }
+        let trim = document
+            .trim
+            .as_ref()
+            .map_or(&[][..], |view| &view.diagnostics);
+        if !document.lab.is_empty() || !trim.is_empty() {
+            let index = LineIndex::new(text);
+            let lab = document.lab.iter().map(|finding| &finding.diagnostic);
+            diagnostics.extend(
+                lab.chain(trim)
+                    .map(|diagnostic| convert::diagnostic(&index, diagnostic)),
+            );
+        }
+        if settings.acora.enabled {
+            diagnostics.extend(self.acora.diagnostics_for(uri));
+        }
+        diagnostics
+    }
+
+    /// Push a document's diagnostics, unless the client pulls them: a
+    /// client that pulls re-requests after its own edits and opens, and
+    /// would show pushed diagnostics a second time.
+    async fn push(&self, uri: &Url, document: &OpenDocument) {
+        if self.pull_diagnostics.load(Ordering::Relaxed) {
+            return;
+        }
+        let diagnostics = self.diagnostics_for(uri, document);
+        self.send_push(uri.clone(), diagnostics, Some(document.version))
+            .await;
+    }
+
+    /// The only place `publishDiagnostics` is sent: nothing in pull mode.
+    async fn send_push(&self, uri: Url, diagnostics: Vec<Diagnostic>, version: Option<i32>) {
+        if self.pull_diagnostics.load(Ordering::Relaxed) {
+            return;
+        }
+        self.client
+            .publish_diagnostics(uri, diagnostics, version)
+            .await;
+    }
+
+    /// Push the diagnostics of the open document `uri` (push mode only).
+    async fn push_open(&self, uri: &Url) {
+        let document = self.documents.read().await.get(uri).cloned();
+        if let Some(document) = document {
+            self.push(uri, &document).await;
+        }
+    }
+
+    /// Send `workspace/diagnostic/refresh` when the client pulls and
+    /// accepts it. Spawned, so no handler waits on the client's reply.
+    fn request_diagnostic_refresh(&self) {
+        if !(self.pull_diagnostics.load(Ordering::Relaxed)
+            && self.diagnostic_refresh.load(Ordering::Relaxed))
+        {
+            return;
+        }
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            if let Err(error) = client.workspace_diagnostic_refresh().await {
+                log::debug!("terraphim_lsp: diagnostic refresh failed: {error}");
+            }
+        });
+    }
+
+    /// The Acora diagnostics of `uri` while the mode is on.
+    fn acora_diagnostics(&self, uri: &Url) -> Vec<Diagnostic> {
+        if self.settings().acora.enabled {
+            self.acora.diagnostics_for(uri)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Find the entries the open document `uri` belongs to and record them.
+    /// Results of entries that no open document needs any more are dropped
+    /// and the documents they were published against republished.
+    async fn acora_attach(&self, uri: &Url) -> Vec<PathBuf> {
+        let Ok(path) = uri.to_file_path() else {
+            return Vec::new();
+        };
+        let modules = Arc::clone(&self.acora_modules);
+        let entries = tokio::task::spawn_blocking(move || {
+            if acora::is_entry(&path) {
+                modules.forget(&acora::normalise(&path));
+            }
+            modules.entries_for(&path)
+        })
+        .await
+        .unwrap_or_default();
+        let dropped = self.acora.attach(uri, entries.clone());
+        self.acora_republish(dropped).await;
+        entries
+    }
+
+    /// The Acora mode's part of an open, a save or a change of `uri`;
+    /// nothing while the mode is off or for a document outside any module.
+    ///
+    /// The compiler reads the files on disk, never the editor's buffers. An
+    /// open or a save therefore checks at once (awaited, so the diagnostics
+    /// published by the handler already hold the result). A change checks
+    /// after [`acora::DEBOUNCE`], in a task of its own, and only when every
+    /// open document of the module equals its file on disk (an undo back to
+    /// the saved text, or a file reloaded after it changed on disk); while a
+    /// buffer has unsaved edits the last result stays, as it still describes
+    /// the saved module, and the next save replaces it.
+    async fn acora_event(&self, uri: &Url, event: AcoraEvent) {
+        if !self.settings().acora.enabled {
+            return;
+        }
+        // Membership is read from the files on an open and a save; a change
+        // in the editor cannot alter it, since the files did not change.
+        let entries = match event {
+            AcoraEvent::Stored => self.acora_attach(uri).await,
+            AcoraEvent::Changed => self.acora.entries_of(uri),
+        };
+        match event {
+            AcoraEvent::Stored => self.acora_check_all(entries).await,
+            AcoraEvent::Changed => {
+                for entry in entries {
+                    let Some(change) = self.acora.changed(&entry) else {
+                        continue;
+                    };
+                    let publisher = self.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(acora::DEBOUNCE).await;
+                        if publisher.acora.is_last_change(&entry, change)
+                            && publisher.acora_module_is_saved(&entry).await
+                        {
+                            // Whether this is still the last change is
+                            // decided again, atomically, when the check
+                            // starts: a save may have come meanwhile.
+                            publisher.acora_check(&entry, Some(change)).await;
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// Check `entries` for an open, a save or new settings, concurrently,
+    /// and return when all are done: the wait is one compiler deadline, not
+    /// one per entry.
+    async fn acora_check_all(&self, entries: impl IntoIterator<Item = PathBuf>) {
+        let mut checks = tokio::task::JoinSet::new();
+        for entry in entries {
+            let publisher = self.clone();
+            checks.spawn(async move { publisher.acora_check(&entry, None).await });
+        }
+        while let Some(done) = checks.join_next().await {
+            if let Err(error) = done {
+                log::error!("terraphim_lsp: an Acora check did not complete: {error}");
+            }
+        }
+    }
+
+    /// Whether every open document of `entry`'s module equals its file on
+    /// disk, byte for byte.
+    async fn acora_module_is_saved(&self, entry: &Path) -> bool {
+        for uri in self.acora.documents_of(entry) {
+            let Some(text) = self
+                .documents
+                .read()
+                .await
+                .get(&uri)
+                .map(|document| document.text.clone())
+            else {
+                continue;
+            };
+            let Ok(path) = uri.to_file_path() else {
+                return false;
+            };
+            match tokio::fs::read(&path).await {
+                Ok(stored) if stored == text.as_bytes() => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// The text of `path` as the compiler read it: the file on disk, else
+    /// the open document, else nothing.
+    async fn acora_text(&self, path: &Path) -> String {
+        if let Ok(text) = tokio::fs::read_to_string(path).await {
+            return text;
+        }
+        let uri = self.acora_uri(path).await;
+        self.documents
+            .read()
+            .await
+            .get(&uri)
+            .map(|document| document.text.clone())
+            .unwrap_or_default()
+    }
+
+    /// The URI diagnostics of `path` are published against: the one the
+    /// client opened the file with, when it is open, so they land on that
+    /// document however the client spelt it.
+    async fn acora_uri(&self, path: &Path) -> Url {
+        let documents = self.documents.read().await;
+        let open = documents.keys().find(|uri| {
+            uri.to_file_path()
+                .is_ok_and(|open| acora::normalise(&open) == path)
+        });
+        match open {
+            Some(uri) => uri.clone(),
+            None => Url::from_file_path(path).unwrap_or_else(|()| {
+                // Not an absolute path: nothing a client could show it on.
+                Url::parse("file:///").expect("a constant URL")
+            }),
+        }
+    }
+
+    /// Run the compiler on `entry` and publish the result. Only the check
+    /// started last for an entry installs its result. `debounced` is the
+    /// change a debounced check was scheduled for; such a check does not
+    /// start once a later change or a check for an open or a save exists.
+    async fn acora_check(&self, entry: &Path, debounced: Option<u64>) {
+        let settings = self.settings().acora;
+        if !settings.enabled {
+            return;
+        }
+        let begun = match debounced {
+            Some(change) => self.acora.begin_debounced(entry, change),
+            None => self.acora.begin(entry),
+        };
+        let Some(token) = begun else {
+            return;
+        };
+        let outcome = acora::run_check(
+            &settings.command.argv(),
+            entry,
+            settings.timeout(),
+            acora::MAX_OUTPUT_BYTES,
+        )
+        .await;
+        let (published, failure) = match outcome {
+            CheckOutcome::Pass => (Vec::new(), None),
+            CheckOutcome::Reported(reported) => {
+                let path = acora::target_path(&reported, entry);
+                let text = self.acora_text(&path).await;
+                let roots = self
+                    .workspace_roots
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                let doc = acora::resolve_doc(reported.doc.as_deref(), entry, &roots);
+                let published = Published {
+                    uri: self.acora_uri(&path).await,
+                    diagnostic: acora::diagnostic(&reported, &text, doc),
+                };
+                (vec![published], None)
+            }
+            CheckOutcome::Failed(failure) => {
+                let text = self.acora_text(entry).await;
+                let published = Published {
+                    uri: self.acora_uri(entry).await,
+                    diagnostic: acora::failure_diagnostic(&failure, &text),
+                };
+                (vec![published], Some(failure))
+            }
+        };
+        let code = failure.as_ref().map(acora::Failure::code);
+        let Some(installed) = self.acora.install(entry, token, published, code) else {
+            return;
+        };
+        if let Some(failure) = failure.filter(|_| installed.announce) {
+            let message = format!("{} Entry: {}", failure.message(), entry.display());
+            log::warn!("terraphim_lsp: {message}");
+            self.client.show_message(MessageType::ERROR, message).await;
+        }
+        self.acora_republish(installed.affected).await;
+    }
+
+    /// The Acora diagnostics of `uris` changed: a pulling client is asked to
+    /// pull again; a push client gets every open document's full set and,
+    /// for a file that is not open, its Acora diagnostics alone (the server
+    /// publishes nothing else for a closed file).
+    async fn acora_republish(&self, uris: Vec<Url>) {
+        if uris.is_empty() {
+            return;
+        }
+        if self.pull_diagnostics.load(Ordering::Relaxed) {
+            self.request_diagnostic_refresh();
+            return;
+        }
+        for uri in uris {
+            let document = self.documents.read().await.get(&uri).cloned();
+            match document {
+                Some(document) => self.push(&uri, &document).await,
+                None => {
+                    let diagnostics = self.acora_diagnostics(&uri);
+                    self.send_push(uri, diagnostics, None).await;
+                }
+            }
+        }
     }
 }
 

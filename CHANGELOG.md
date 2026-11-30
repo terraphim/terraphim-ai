@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **terraphim-lsp 1.24.0: opt-in Acora diagnostics mode** (#3645, step 1 of terraphim/acora#281). With `acora.enabled`, a `.acora` document or a Markdown file of an Acora module is checked by the real compiler (`<acora.command> check <entry> --json`, no shell, bounded by `acora.timeoutMs` and 1 MiB of output) on open, on save and, when the open buffers equal the files on disk, after a debounced change. The result is one diagnostic with source `acora`, published against the file the compiler names. A compiler that is missing, times out, prints too much or fails without a diagnostic is reported with its own code and never as a clean result. Off by default.
 - **terraphim-lsp 1.22.0-rc.3 and terraphim_lsp_core 1.23.0** (Zed editing of the terraphim-alternatives block; Refs terraphim/zed-terraphim#1). New since rc.2:
   - "Ghost it" and "Revive" code actions (`refactor.terraphim.ghost`, #3458).
   - Lab mark actions as command-only code actions, "Lab: Mark …" and "Lab: Clear marks" (`refactor.terraphim.lab`, #3460).

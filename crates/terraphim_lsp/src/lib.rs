@@ -3,9 +3,11 @@
 //! Provides LSP hover, completion, diagnostics (with faded ghosted text),
 //! synonym code actions, `[i/n]` inlay hints and `workspace/executeCommand`
 //! commands for KG markdown files, enabling editor support for authoring
-//! Terraphim knowledge-graph content. The analysis itself lives in the pure,
+//! Terraphim knowledge-graph content. An opt-in mode ([`acora`]) publishes
+//! the Acora compiler's diagnostics for Acora modules. The analysis itself lives in the pure,
 //! WASM-buildable [`terraphim_lsp_core`] crate, re-exported as [`core`].
 
+pub mod acora;
 pub mod commands;
 pub mod completion;
 mod convert;
