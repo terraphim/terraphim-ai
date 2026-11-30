@@ -8,7 +8,9 @@
 //! # The rules
 //!
 //! - A concept match is pinned when one or two non-letter characters follow
-//!   it at the caret: the user has finished the word and moved on.
+//!   it at the caret: the user has finished the word and moved on. The
+//!   match, the delimiters and the caret must lie in one text segment; a
+//!   pinned token between them ends the word as surely as it ends detection.
 //! - Nothing is pinned while an input method editor is composing, because the
 //!   text is not final yet.
 //! - A pin can be taken back within the revert window (2500 milliseconds by
@@ -23,8 +25,9 @@ use serde::{Deserialize, Serialize};
 use terraphim_lsp_core::KgEngine;
 
 use crate::detect::hits;
+use crate::edit::locate_token;
 use crate::offset::{Utf16Range, utf16_to_byte};
-use crate::value::{Token, Value, typed_view};
+use crate::value::{Segment, Token, Value, segment_ranges, token_by_id};
 
 /// How long a pin may be taken back, in milliseconds.
 pub const DEFAULT_REVERT_WINDOW_MS: u64 = 2500;
@@ -55,6 +58,11 @@ pub enum PinAction {
         /// The range the token replaces, in the value's coordinates.
         range: Utf16Range,
         /// The token to put there.
+        ///
+        /// Its id is generated as `pin-N` and is absent from the value the
+        /// policy was given. A host may replace it with an id of its own
+        /// before applying the pin, and then reports the new id with
+        /// [`AutoPinPolicy::set_last_pin_id`].
         token: Token,
     },
     /// Turn the token back into its label as plain text.
@@ -138,28 +146,36 @@ impl<'a> AutoPinPolicy<'a> {
         if input.last_char.is_some_and(char::is_alphabetic) {
             return None;
         }
-        let view = typed_view(input.value);
-        let caret = view.typed_offset(input.caret);
+        // The caret must stand in a text segment with typed text before it.
+        // Everything below is in value coordinates, inside that one segment,
+        // so a token between a match and the caret is never stepped over.
+        let (segment_text, segment) = caret_segment(input.value, input.caret)?;
         let mut best: Option<crate::detect::Hit> = None;
         for hit in hits(self.engine, input.value) {
-            if hit.typed.end > caret {
+            let in_segment = hit.range.start >= segment.start && hit.range.end <= input.caret;
+            if !in_segment {
                 continue;
             }
-            let gap = caret - hit.typed.end;
+            let gap = input.caret - hit.range.end;
             // One or two delimiter characters must stand between the match
             // and the caret: the word is finished and the user has moved on.
             if !(1..=2).contains(&gap) {
                 continue;
             }
-            let Some(between) = slice_utf16(&view.text, hit.typed.end, caret) else {
+            let between = slice_utf16(
+                segment_text,
+                hit.range.end - segment.start,
+                input.caret - segment.start,
+            );
+            let Some(between) = between else {
                 continue;
             };
-            if !between.chars().all(|ch| !ch.is_alphabetic()) {
+            if between.chars().any(char::is_alphabetic) {
                 continue;
             }
             let closer = best
                 .as_ref()
-                .is_none_or(|current| hit.typed.end > current.typed.end);
+                .is_none_or(|current| hit.range.end > current.range.end);
             if closer {
                 best = Some(hit);
             }
@@ -169,7 +185,7 @@ impl<'a> AutoPinPolicy<'a> {
             return None;
         }
         let token = Token {
-            id: format!("pin-{}", self.pins),
+            id: self.next_id(input.value),
             kind: "concept".to_string(),
             value: hit.nterm.clone(),
             label: hit.text.clone(),
@@ -180,7 +196,6 @@ impl<'a> AutoPinPolicy<'a> {
                 "display": hit.label,
             }),
         };
-        self.pins += 1;
         self.last_pin = Some(PinRecord {
             concept_id: hit.concept_id,
             token_id: token.id.clone(),
@@ -192,6 +207,38 @@ impl<'a> AutoPinPolicy<'a> {
             range: hit.range,
             token,
         })
+    }
+
+    /// Record that the host gave the last offered pin another id.
+    ///
+    /// A host with its own id scheme may set `token.id` of a
+    /// [`PinAction::Pin`] before applying it, and then calls this so that
+    /// Escape and undo look for the token under its new id. The rename only
+    /// applies when `from` is the id of the last pin offered; the return
+    /// value says whether it did.
+    pub fn set_last_pin_id(&mut self, from: &str, to: impl Into<String>) -> bool {
+        match &mut self.last_pin {
+            Some(pin) if pin.token_id == from => {
+                pin.token_id = to.into();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The next generated id that no token of `value` carries.
+    ///
+    /// Ids have the form `pin-N`. The counter only moves forward, and skips
+    /// every id the value already holds, so a new pin never shares an id with
+    /// a token the host put there.
+    fn next_id(&mut self, value: &Value) -> String {
+        loop {
+            let id = format!("pin-{}", self.pins);
+            self.pins += 1;
+            if token_by_id(value, &id).is_none() {
+                return id;
+            }
+        }
     }
 
     /// Take the last pin back, if it is still within the revert window.
@@ -215,14 +262,10 @@ impl<'a> AutoPinPolicy<'a> {
 
     /// Turn the pinned token back into its label as plain text.
     fn revert(&mut self, value: &Value, pin: &PinRecord) -> Option<PinAction> {
-        let (range, text) = crate::value::token_by_id(value, &pin.token_id).and_then(|token| {
-            let ranges = crate::value::segment_ranges(value);
-            ranges
-                .iter()
-                .zip(value.iter())
-                .find(|(_, segment)| segment.token().is_some_and(|t| t.id == pin.token_id))
-                .map(|(range, _)| (*range, token.label.clone()))
-        })?;
+        // The id must name exactly one token: with two, the policy cannot
+        // tell which one it pinned, so it offers nothing.
+        let (index, range) = locate_token(value, &pin.token_id).ok()?;
+        let text = value[index].token()?.label.clone();
         self.reverted.insert(pin.concept_id, text.clone());
         self.last_pin = None;
         Some(PinAction::Revert {
@@ -234,11 +277,34 @@ impl<'a> AutoPinPolicy<'a> {
     }
 
     /// Forget the reverted concepts whose text has left the value.
+    ///
+    /// Each text segment is searched on its own, as detection does, so text
+    /// that reads as the term only when a token between its parts is ignored
+    /// does not keep the concept reverted.
     fn prune_reverted(&mut self, value: &Value) {
-        let text = typed_view(value).text;
-        self.reverted
-            .retain(|_, reverted| !reverted.is_empty() && text.contains(reverted.as_str()));
+        self.reverted.retain(|_, reverted| {
+            !reverted.is_empty()
+                && value
+                    .iter()
+                    .filter_map(Segment::text)
+                    .any(|text| text.contains(reverted.as_str()))
+        });
     }
+}
+
+/// The text segment the caret stands in, with its range in the value.
+///
+/// The caret belongs to the segment whose text lies before it: a caret at
+/// the end of a text segment stands in that segment, and a caret right after
+/// a token stands in no segment, because no typed text precedes it there.
+fn caret_segment(value: &Value, caret: usize) -> Option<(&str, Utf16Range)> {
+    value
+        .iter()
+        .zip(segment_ranges(value))
+        .find_map(|(segment, range)| {
+            let text = segment.text()?;
+            (range.start < caret && caret <= range.end).then_some((text, range))
+        })
 }
 
 /// The text between two UTF-16 offsets, when both fall on a character
@@ -253,7 +319,6 @@ fn slice_utf16(text: &str, start: usize, end: usize) -> Option<&str> {
 mod tests {
     use super::*;
     use crate::edit;
-    use crate::value::Segment;
 
     const THESAURUS: &str = r#"{"name": "demo", "data": {
         "decision": {"id": 1, "nterm": "decision"},
@@ -439,6 +504,149 @@ mod tests {
         // And types it again.
         let retyped = text_value("a decision ");
         assert!(policy.on_input(input(&retyped, 11, 30)).is_some());
+    }
+
+    fn opaque(id: &str) -> Segment {
+        Segment::Token(Token::new(id, "concept", "opaque", "opaque"))
+    }
+
+    #[test]
+    fn a_term_before_a_token_is_not_pinned_from_after_the_token() {
+        let engine = engine();
+        let mut policy = AutoPinPolicy::new(&engine);
+        // "decision" is eight units, the token one, the space one: the caret
+        // after the space is ten, and the token stands between term and caret.
+        let value = vec![
+            Segment::Text("decision".to_string()),
+            opaque("t1"),
+            Segment::Text(" ".to_string()),
+        ];
+        assert!(policy.on_input(input(&value, 10, 0)).is_none());
+    }
+
+    #[test]
+    fn a_term_and_its_delimiter_in_one_segment_still_pin() {
+        let engine = engine();
+        let mut policy = AutoPinPolicy::new(&engine);
+        let before = vec![Segment::Text("decision ".to_string()), opaque("t1")];
+        let Some(PinAction::Pin { range, .. }) = policy.on_input(input(&before, 9, 0)) else {
+            panic!("expected a pin before the token");
+        };
+        assert_eq!(range, Utf16Range::new(0, 8));
+        let after = vec![
+            Segment::Text("x ".to_string()),
+            opaque("t1"),
+            Segment::Text("decision ".to_string()),
+        ];
+        let Some(PinAction::Pin { range, .. }) = policy.on_input(input(&after, 12, 0)) else {
+            panic!("expected a pin after the token");
+        };
+        assert_eq!(range, Utf16Range::new(3, 11));
+    }
+
+    #[test]
+    fn a_caret_at_the_start_of_a_segment_after_a_token_offers_nothing() {
+        let engine = engine();
+        let mut policy = AutoPinPolicy::new(&engine);
+        let value = vec![
+            Segment::Text("decision ".to_string()),
+            opaque("t1"),
+            Segment::Text("x".to_string()),
+        ];
+        // Offset ten is after the token and before "x".
+        assert!(policy.on_input(input(&value, 10, 0)).is_none());
+    }
+
+    #[test]
+    fn a_generated_id_avoids_the_ids_already_in_the_value() {
+        let engine = engine();
+        let mut policy = AutoPinPolicy::new(&engine);
+        let old = Token::new("pin-0", "concept", "old", "old");
+        let value = vec![
+            Segment::Token(old.clone()),
+            Segment::Text(" a decision ".to_string()),
+        ];
+        let PinAction::Pin { range, token, .. } = policy.on_input(input(&value, 13, 0)).unwrap()
+        else {
+            panic!("expected a pin");
+        };
+        assert_eq!(range, Utf16Range::new(4, 12));
+        assert_ne!(token.id, "pin-0");
+        let new_id = token.id.clone();
+        let pinned = edit::pin(&value, range, token).unwrap().value;
+        let PinAction::Revert {
+            token_id,
+            range,
+            text,
+            ..
+        } = policy.on_escape(&pinned, 10).unwrap()
+        else {
+            panic!("expected a revert");
+        };
+        assert_eq!(token_id, new_id);
+        assert_eq!(range, Utf16Range::new(4, 5));
+        assert_eq!(text, "decision");
+        let reverted = edit::revert_token(&pinned, &token_id).unwrap().value;
+        assert_eq!(reverted, value);
+    }
+
+    #[test]
+    fn a_host_may_give_the_pin_its_own_id() {
+        let engine = engine();
+        let mut policy = AutoPinPolicy::new(&engine);
+        let value = text_value("a decision ");
+        let PinAction::Pin {
+            range, mut token, ..
+        } = policy.on_input(input(&value, 11, 0)).unwrap()
+        else {
+            panic!("expected a pin");
+        };
+        assert!(policy.set_last_pin_id(&token.id, "host-7"));
+        token.id = "host-7".to_string();
+        let pinned = edit::pin(&value, range, token).unwrap().value;
+        let Some(PinAction::Revert { token_id, .. }) = policy.on_escape(&pinned, 10) else {
+            panic!("expected a revert");
+        };
+        assert_eq!(token_id, "host-7");
+        // A rename for an id the policy did not offer changes nothing.
+        assert!(!policy.set_last_pin_id("other", "host-8"));
+    }
+
+    #[test]
+    fn a_revert_of_an_ambiguous_id_offers_nothing() {
+        let engine = engine();
+        let mut policy = AutoPinPolicy::new(&engine);
+        let value = text_value("a decision ");
+        let PinAction::Pin { range, token, .. } = policy.on_input(input(&value, 11, 0)).unwrap()
+        else {
+            panic!("expected a pin");
+        };
+        let mut pinned = edit::pin(&value, range, token.clone()).unwrap().value;
+        // The host breaks the uniqueness of ids after the pin.
+        pinned.push(Segment::Token(token));
+        assert!(policy.on_escape(&pinned, 10).is_none());
+    }
+
+    #[test]
+    fn a_reverted_term_split_by_a_token_has_left_the_value() {
+        let engine = engine();
+        let mut policy = AutoPinPolicy::new(&engine);
+        let value = text_value("a decision ");
+        let PinAction::Pin { range, token, .. } = policy.on_input(input(&value, 11, 0)).unwrap()
+        else {
+            panic!("expected a pin");
+        };
+        let pinned = edit::pin(&value, range, token).unwrap().value;
+        assert!(policy.on_escape(&pinned, 10).is_some());
+        assert!(policy.is_reverted(1));
+        // The typed text reads "a decision " only when the token is ignored.
+        let split = vec![
+            Segment::Text("a deci".to_string()),
+            opaque("t1"),
+            Segment::Text("sion ".to_string()),
+        ];
+        assert!(policy.on_input(input(&split, 12, 20)).is_none());
+        assert!(!policy.is_reverted(1));
     }
 
     #[test]

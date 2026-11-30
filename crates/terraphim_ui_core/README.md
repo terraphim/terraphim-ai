@@ -64,13 +64,24 @@ form of `Value`, which carries every field.
 ## The auto-pin policy
 
 - A concept match is pinned when one or two non-letter characters follow it
-  at the caret.
+  at the caret. The match, those characters and the caret must lie in one
+  text segment: a pinned token between them ends the word.
 - Nothing is pinned while an input method editor is composing.
 - A pin can be taken back within the revert window (2500 milliseconds by
   default) with the Escape key, or at any time by undoing. Either way the
   label becomes plain text again and the concept joins the reverted set.
 - A concept in the reverted set is not pinned again while its text remains in
   the value. Once the text is gone, the concept may be pinned again.
+- A pin offers a token with a generated id of the form `pin-N` that no token
+  of the value carries yet. A host with its own ids may replace it before
+  applying the pin and report the new id with
+  `AutoPinPolicy::set_last_pin_id`, so Escape and undo still find the token.
+
+Token ids name exactly one token of a value. `edit::pin` refuses an id that a
+token outside the pinned range already carries, and `edit::update_token` and
+`edit::revert_token` report an id carried by more than one token rather than
+pick one by position. The empty id, which tokens decoded from the wire form
+carry, names no token and may repeat.
 
 ## Building and testing
 
