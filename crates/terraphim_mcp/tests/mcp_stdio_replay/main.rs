@@ -12,7 +12,7 @@
 //! profile) rather than the developer's, so no test reads `~/.config/terraphim`.
 //!
 //! Not replayed, and why, is recorded in `NOT_REPLAYED.md` next to this file.
-#![cfg(feature = "mcp-harness")]
+#![cfg(feature = "native")]
 
 mod support;
 
