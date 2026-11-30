@@ -22,6 +22,7 @@ mod mcp_rolegraph_validation_test;
 mod test_advanced_automata_functions;
 mod test_all_mcp_tools;
 mod test_bug_report_extraction;
+mod test_find_files;
 mod test_kg_term_verification;
 mod test_mcp_fixes_validation;
 mod test_mcp_role_contract;
