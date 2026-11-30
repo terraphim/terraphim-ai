@@ -10,8 +10,12 @@
 //! server sends and is always marked open-world, not read-only, possibly
 //! destructive and not idempotent ([`EXTERNAL_ANNOTATIONS`]). Its
 //! [`required_capability`](ToolSpec::required_capability) is
-//! [`external_capability`] of the server's label, which the capability
-//! plane (terraphim-ai#3589) must grant before the call runs.
+//! [`external_capability`] of the server's label. No [`ToolContext`] grants
+//! it by default: [`ToolRegistry::call`] refuses the call with
+//! [`ToolError::PermissionDenied`] until the host grants it with
+//! [`ToolContext::grant`] (the decision belongs to the capability plane,
+//! terraphim-ai#3589). The forwarding tool checks the grant again itself
+//! before it sends `tools/call` upstream.
 //!
 //! The connection stays open while the client or any tool it registered is
 //! alive; dropping the last of them closes it (and ends a spawned server).
@@ -183,7 +187,7 @@ impl McpClient {
         let mut names: Vec<String> = Vec::with_capacity(tools.len());
         for tool in &tools {
             let name = &tool.spec.name;
-            if registry.get(name).is_some() || names.contains(name) {
+            if registry.contains(name) || names.contains(name) {
                 return Err(RegistryError::Duplicate(name.clone()).into());
             }
             names.push(name.clone());
@@ -248,7 +252,10 @@ impl Tool for RemoteTool {
         &self.spec
     }
 
-    async fn call(&self, args: Value, _ctx: &ToolContext) -> ToolResult {
+    async fn call(&self, args: Value, ctx: &ToolContext) -> ToolResult {
+        // The registry has checked already; checked again so nothing reaches
+        // the external server without the grant, whatever the call path.
+        ctx.authorise(&self.spec)?;
         let mut params = CallToolRequestParams::new(self.remote_name.clone());
         if let Value::Object(arguments) = args {
             params = params.with_arguments(arguments);

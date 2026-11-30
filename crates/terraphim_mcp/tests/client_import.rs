@@ -7,7 +7,9 @@ use std::path::Path;
 
 use serde_json::json;
 use terraphim_mcp::client::{EXTERNAL_ANNOTATIONS, McpClient, external_capability};
-use terraphim_tools::{ToolContext, ToolError, ToolRegistry};
+use terraphim_tools::{
+    Tool, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolResult, ToolSpec, capability,
+};
 
 /// The harness in a hermetic root: its own `HOME` and an in-memory
 /// persistence profile, so it never reads the developer's configuration.
@@ -37,6 +39,20 @@ fn harness_command(root: &Path) -> tokio::process::Command {
         .env("RUST_LOG", "warn")
         .stderr(std::process::Stdio::null());
     command
+}
+
+/// A host-defined tool that only occupies a name.
+struct LocalTool(ToolSpec);
+
+#[async_trait::async_trait]
+impl Tool for LocalTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+
+    async fn call(&self, _args: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+        Ok(ToolOutput::success(Vec::new()))
+    }
 }
 
 const THESAURUS: &str =
@@ -72,10 +88,7 @@ async fn imports_every_tool_of_a_spawned_server_and_calls_through_the_registry()
     // open-world behind the external capability whatever the server claims.
     let local = ToolRegistry::with_builtin_tools();
     for spec in local.list() {
-        let imported = registry
-            .get(&format!("harness__{}", spec.name))
-            .unwrap()
-            .spec();
+        let imported = registry.spec(&format!("harness__{}", spec.name)).unwrap();
         assert_eq!(imported.description, spec.description);
         assert_eq!(imported.title, spec.title);
         assert_eq!(imported.input_schema_json(), spec.input_schema_json());
@@ -84,8 +97,9 @@ async fn imports_every_tool_of_a_spawned_server_and_calls_through_the_registry()
         assert_eq!(imported.required_capability, external_capability("harness"));
     }
 
-    // A call through the registry runs on the server.
-    let ctx = ToolContext::new();
+    // A call through the registry runs on the server once the host grants
+    // the server's external capability.
+    let ctx = ToolContext::new().grant(external_capability("harness"));
     let output = registry
         .call(
             "harness__load_thesaurus_from_json",
@@ -135,6 +149,70 @@ async fn imports_every_tool_of_a_spawned_server_and_calls_through_the_registry()
 }
 
 #[tokio::test]
+async fn an_imported_tool_is_refused_without_its_grant_and_runs_with_it() {
+    let root = tempfile::tempdir().unwrap();
+    let client = McpClient::spawn("harness", harness_command(root.path()))
+        .await
+        .unwrap();
+    let mut registry = ToolRegistry::new();
+    client.register_tools(&mut registry, "ext__").await.unwrap();
+    let args = json!({"json_str": THESAURUS});
+    let denied = ToolError::PermissionDenied {
+        tool: "ext__load_thesaurus_from_json".to_owned(),
+        capability: external_capability("harness"),
+    };
+
+    // The default context grants only the built-in capabilities, so the
+    // external tool does not run.
+    assert_eq!(
+        registry
+            .call(
+                "ext__load_thesaurus_from_json",
+                args.clone(),
+                &ToolContext::new()
+            )
+            .await,
+        Err(denied.clone())
+    );
+    // Neither does a grant of every built-in capability, nor one for a
+    // different external server.
+    let builtins = ToolContext::new().with_grants(capability::BUILTIN.iter().copied());
+    let other_server = ToolContext::new().grant(external_capability("other"));
+    for ctx in [&builtins, &other_server] {
+        assert_eq!(
+            registry
+                .call("ext__load_thesaurus_from_json", args.clone(), ctx)
+                .await,
+            Err(denied.clone())
+        );
+    }
+
+    // Granted, the call reaches the real upstream server: the answer counts
+    // the terms of this thesaurus, which only the server parsed.
+    let granted = ToolContext::new().grant(external_capability("harness"));
+    let output = registry
+        .call("ext__load_thesaurus_from_json", args, &granted)
+        .await
+        .expect("a granted call runs upstream");
+    assert_eq!(
+        output.texts()[0],
+        "Successfully loaded thesaurus from JSON with 2 terms"
+    );
+    // A built-in tool beside it still runs under the default context.
+    let mut mixed = ToolRegistry::with_builtin_tools();
+    client.register_tools(&mut mixed, "ext__").await.unwrap();
+    let output = mixed
+        .call(
+            "load_thesaurus_from_json",
+            json!({"json_str": THESAURUS}),
+            &ToolContext::new(),
+        )
+        .await
+        .expect("built-in tools are granted by default");
+    assert!(!output.is_error());
+}
+
+#[tokio::test]
 async fn a_taken_name_registers_nothing() {
     let root = tempfile::tempdir().unwrap();
     let client = McpClient::spawn("harness", harness_command(root.path()))
@@ -148,14 +226,12 @@ async fn a_taken_name_registers_nothing() {
     assert_eq!(registry.len(), before);
 
     // One clash among free names: still nothing is registered.
+    let first = client.tool_specs("").await.unwrap().remove(0);
     let mut registry = ToolRegistry::new();
-    let first = client.tool_specs("").await.unwrap().remove(0).name;
-    let clash = ToolRegistry::with_builtin_tools();
-    registry
-        .register_arc(clash.get(&first).unwrap().clone())
-        .unwrap();
+    registry.register(LocalTool(first.clone())).unwrap();
     assert!(client.register_tools(&mut registry, "").await.is_err());
     assert_eq!(registry.len(), 1);
+    assert_eq!(registry.spec(&first.name).unwrap().name, first.name);
 }
 
 #[tokio::test]
@@ -172,7 +248,7 @@ async fn the_connection_outlives_the_client_while_a_tool_holds_it() {
         .call(
             "load_thesaurus_from_json",
             json!({"json_str": THESAURUS}),
-            &ToolContext::new(),
+            &ToolContext::new().grant(external_capability("harness")),
         )
         .await
         .expect("the registered tool keeps the connection open");

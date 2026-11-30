@@ -11,7 +11,41 @@ use std::process::Command;
 
 use base64::Engine;
 use serde_json::{Value, json};
-use terraphim_tools::{Content, ToolContext, ToolError, ToolOutput, ToolRegistry};
+use terraphim_tools::{
+    Content, Tool, ToolAnnotations, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolResult,
+    ToolSpec, capability,
+};
+
+/// A host-defined tool: answers with its arguments as text.
+struct EchoTool {
+    spec: ToolSpec,
+}
+
+impl EchoTool {
+    fn new(name: &str, capability: &str, annotations: ToolAnnotations) -> Self {
+        Self {
+            spec: ToolSpec::new(
+                name,
+                "Echo",
+                "Answers with its arguments",
+                json!({"type": "object"}),
+                annotations,
+                capability,
+            ),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for EchoTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    async fn call(&self, args: Value, _ctx: &ToolContext) -> ToolResult {
+        Ok(ToolOutput::success(vec![Content::text(args.to_string())]))
+    }
+}
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -86,9 +120,13 @@ fn registry_lists_the_mcp_server_tools_in_order_with_identical_specs() {
 #[test]
 fn registry_rejects_duplicates_and_reports_unknown_tools() {
     let mut registry = ToolRegistry::with_builtin_tools();
-    let existing = registry.get("json_decode").unwrap().clone();
+    let clash = EchoTool::new(
+        "json_decode",
+        capability::KG_READ,
+        ToolAnnotations::READ_ONLY_CLOSED,
+    );
     assert_eq!(
-        registry.register_arc(existing),
+        registry.register(clash),
         Err(terraphim_tools::RegistryError::Duplicate(
             "json_decode".to_owned()
         ))
@@ -96,6 +134,102 @@ fn registry_rejects_duplicates_and_reports_unknown_tools() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let result = runtime.block_on(registry.call("no_such_tool", json!({}), &ToolContext::new()));
     assert_eq!(result, Err(ToolError::NotFound("no_such_tool".to_owned())));
+}
+
+#[test]
+fn a_new_context_grants_exactly_the_builtin_capabilities() {
+    let ctx = ToolContext::new();
+    let mut builtin: Vec<&str> = capability::BUILTIN.to_vec();
+    builtin.sort_unstable();
+    assert_eq!(ctx.grants().collect::<Vec<_>>(), builtin);
+    // Every built-in tool needs one of them, so each runs under the default.
+    for spec in ToolRegistry::with_builtin_tools().list() {
+        assert!(ctx.is_granted(&spec.required_capability), "{}", spec.name);
+    }
+}
+
+#[tokio::test]
+async fn a_builtin_tool_runs_under_the_default_grants_and_not_when_narrowed() {
+    let registry = ToolRegistry::with_builtin_tools();
+    let args = json!({"json_str": r#"{"name":"t","data":{"foo":{"id":1,"nterm":"foo"}}}"#});
+    let output = registry
+        .call(
+            "load_thesaurus_from_json",
+            args.clone(),
+            &ToolContext::new(),
+        )
+        .await
+        .expect("the built-in default grants terraphim.kg.read");
+    assert!(!output.is_error());
+
+    let narrowed = ToolContext::new().with_grants([capability::TOOLS_SEARCH]);
+    assert_eq!(
+        registry
+            .call("load_thesaurus_from_json", args.clone(), &narrowed)
+            .await,
+        Err(ToolError::PermissionDenied {
+            tool: "load_thesaurus_from_json".to_owned(),
+            capability: capability::KG_READ.to_owned(),
+        })
+    );
+    let regranted = narrowed.grant(capability::KG_READ);
+    assert!(
+        registry
+            .call("load_thesaurus_from_json", args, &regranted)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_tool_needing_a_capability_outside_the_default_runs_only_when_granted() {
+    const EXTERNAL: &str = "terraphim.mcp.external.echo";
+    let mut registry = ToolRegistry::new();
+    registry
+        .register(EchoTool::new(
+            "echo",
+            EXTERNAL,
+            ToolAnnotations::READ_ONLY_OPEN,
+        ))
+        .unwrap();
+    let base = ToolContext::new();
+
+    let denied = registry.call("echo", json!({"a": 1}), &base).await;
+    assert_eq!(
+        denied,
+        Err(ToolError::PermissionDenied {
+            tool: "echo".to_owned(),
+            capability: EXTERNAL.to_owned(),
+        })
+    );
+    assert_eq!(
+        denied.unwrap_err().to_string(),
+        "permission denied: tool `echo` needs capability `terraphim.mcp.external.echo`"
+    );
+
+    // A grant on a clone leaves the original context as it was.
+    let granted = base.clone().grant(EXTERNAL);
+    let output = registry
+        .call("echo", json!({"a": 1}), &granted)
+        .await
+        .unwrap();
+    assert_eq!(output.texts(), [r#"{"a":1}"#]);
+    assert!(!base.is_granted(EXTERNAL));
+    assert!(registry.call("echo", json!({}), &base).await.is_err());
+
+    // An unknown tool is still unknown, whatever is granted.
+    assert_eq!(
+        registry
+            .call(
+                "nope",
+                json!({}),
+                &ToolContext::new().with_grants(Vec::<String>::new())
+            )
+            .await,
+        Err(ToolError::NotFound("nope".to_owned()))
+    );
+    assert_eq!(registry.spec("echo").unwrap().required_capability, EXTERNAL);
+    assert!(registry.contains("echo") && !registry.contains("nope"));
 }
 
 #[test]

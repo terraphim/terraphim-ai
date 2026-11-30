@@ -11,6 +11,10 @@
 //!
 //! Every session shares one [`ToolContext`], so state a tool builds (for
 //! example an autocomplete index) is seen by every client of the server.
+//! The registry enforces that context's capability grants on every call (a
+//! refusal is JSON-RPC error -32600); the server grants nothing itself, so
+//! a host serving imported external tools grants their capabilities on the
+//! context it passes in.
 
 #[cfg(feature = "http-server")]
 mod http;
@@ -67,13 +71,13 @@ impl ToolProfile {
     }
 }
 
-/// Decides whether a `tools/call` may run.
+/// Decides whether a `tools/call` may run, per call.
 ///
-/// This is where a host checks a tool's
-/// [`required_capability`](ToolSpec::required_capability) against the
-/// capability plane (terraphim-ai#3589). It runs before the registry is
-/// consulted, so it also sees calls to tools the server does not expose:
-/// `spec` is `None` for those.
+/// The registry already refuses a tool whose
+/// [`required_capability`](ToolSpec::required_capability) the server's
+/// [`ToolContext`] does not grant; a gate adds per-call policy on top (it can
+/// only refuse more). It runs before the registry is consulted, so it also
+/// sees calls to tools the server does not expose: `spec` is `None` for those.
 #[async_trait]
 pub trait ToolGate: Send + Sync {
     /// `Ok(())` to run the call. An error is returned to the client as the
@@ -241,8 +245,7 @@ impl McpServer {
         let inner = &self.inner;
         let spec = inner
             .registry
-            .get(name)
-            .map(|tool| tool.spec())
+            .spec(name)
             .filter(|spec| inner.profile.admits(spec));
         if let Some(gate) = &inner.gate {
             gate.authorise(name, spec).await?;

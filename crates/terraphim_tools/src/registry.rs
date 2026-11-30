@@ -1,6 +1,6 @@
 //! The [`Tool`] trait, the [`ToolContext`] tools run in, and the [`ToolRegistry`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -24,23 +24,102 @@ pub trait Tool: Send + Sync {
     async fn call(&self, args: Value, ctx: &ToolContext) -> ToolResult;
 }
 
-/// Shared state the tools run against.
+/// Shared state the tools run against, and the capabilities its caller holds.
 ///
 /// Clones share state: an autocomplete index built through one clone is seen
 /// by every other. A host creates one context per session (or per process)
 /// and passes it to every call.
-#[derive(Clone, Default)]
+///
+/// # Capability grants
+///
+/// [`ToolRegistry::call`] runs a tool only if the context grants the tool's
+/// [`required_capability`](ToolSpec::required_capability), and otherwise
+/// returns [`ToolError::PermissionDenied`]. The rule:
+///
+/// - A new context grants the built-in capabilities
+///   ([`capability::BUILTIN`](crate::capability::BUILTIN)), so the built-in
+///   tools run as they always have. A host narrows that with
+///   [`ToolContext::with_grants`].
+/// - Every other capability, in particular the one each imported external
+///   MCP tool needs, is granted only explicitly, with
+///   [`ToolContext::grant`] or [`ToolContext::with_grants`].
+///
+/// Grants are a value of the context, not shared state: granting on a clone
+/// leaves the original unchanged. The context only records grants; deciding
+/// them (terraphim-ai#3589) is the host's job.
+#[derive(Clone)]
 pub struct ToolContext {
     pub(crate) autocomplete: Arc<RwLock<AutocompleteState>>,
     pub(crate) catalogue: Arc<Vec<terraphim_types::McpToolEntry>>,
+    grants: Arc<BTreeSet<String>>,
     #[cfg(feature = "native")]
     pub(crate) native: crate::tools::native::NativeContext,
 }
 
+impl Default for ToolContext {
+    fn default() -> Self {
+        Self {
+            autocomplete: Arc::default(),
+            catalogue: Arc::default(),
+            grants: Arc::new(
+                crate::spec::capability::BUILTIN
+                    .iter()
+                    .map(|&capability| capability.to_owned())
+                    .collect(),
+            ),
+            #[cfg(feature = "native")]
+            native: Default::default(),
+        }
+    }
+}
+
 impl ToolContext {
-    /// A context with no configuration attached. Enough for the `pure` tools.
+    /// A context with no configuration attached, granting the built-in
+    /// capabilities. Enough for the `pure` tools.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Grant `capability` as well as those already granted.
+    pub fn grant(mut self, capability: impl Into<String>) -> Self {
+        Arc::make_mut(&mut self.grants).insert(capability.into());
+        self
+    }
+
+    /// Grant exactly `capabilities`, replacing every earlier grant
+    /// (including the built-in default). An empty set refuses every call.
+    pub fn with_grants<I, S>(mut self, capabilities: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.grants = Arc::new(capabilities.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Whether `capability` is granted.
+    pub fn is_granted(&self, capability: &str) -> bool {
+        self.grants.contains(capability)
+    }
+
+    /// The granted capabilities, sorted.
+    pub fn grants(&self) -> impl Iterator<Item = &str> {
+        self.grants.iter().map(String::as_str)
+    }
+
+    /// `Ok(())` if the context grants the capability `spec` needs, else
+    /// [`ToolError::PermissionDenied`]. [`ToolRegistry::call`] checks this
+    /// before every call; a [`Tool`] that forwards calls outside this process
+    /// checks it again inside [`Tool::call`].
+    pub fn authorise(&self, spec: &ToolSpec) -> Result<(), ToolError> {
+        if self.is_granted(&spec.required_capability) {
+            Ok(())
+        } else {
+            Err(ToolError::PermissionDenied {
+                tool: spec.name.clone(),
+                capability: spec.required_capability.clone(),
+            })
+        }
     }
 }
 
@@ -104,7 +183,9 @@ pub enum RegistryError {
 /// An ordered set of tools, keyed by name.
 ///
 /// [`ToolRegistry::list`] returns tools in registration order, so a host's
-/// `tools/list` is stable.
+/// `tools/list` is stable. [`ToolRegistry::call`] is the only way to run a
+/// registered tool, and it enforces the context's capability grants (see
+/// [`ToolContext`]); the registry hands out specs, never the tools.
 #[derive(Default, Clone)]
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn Tool>>,
@@ -151,9 +232,18 @@ impl ToolRegistry {
         self.tools.iter().map(|tool| tool.spec()).collect()
     }
 
-    /// The tool with this name.
-    pub fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
+    fn get(&self, name: &str) -> Option<&Arc<dyn Tool>> {
         self.by_name.get(name).map(|&index| &self.tools[index])
+    }
+
+    /// The spec of the tool with this name.
+    pub fn spec(&self, name: &str) -> Option<&ToolSpec> {
+        self.get(name).map(|tool| tool.spec())
+    }
+
+    /// Whether a tool with this name is registered.
+    pub fn contains(&self, name: &str) -> bool {
+        self.by_name.contains_key(name)
     }
 
     /// Number of registered tools.
@@ -166,12 +256,15 @@ impl ToolRegistry {
         self.tools.is_empty()
     }
 
-    /// Call a tool by name. [`ToolError::NotFound`] if it is not registered.
+    /// Call a tool by name. [`ToolError::NotFound`] if it is not registered;
+    /// [`ToolError::PermissionDenied`] (and the tool does not run) if `ctx`
+    /// does not grant its [`required_capability`](ToolSpec::required_capability).
     pub async fn call(&self, name: &str, args: Value, ctx: &ToolContext) -> ToolResult {
-        match self.get(name) {
-            Some(tool) => tool.call(args, ctx).await,
-            None => Err(ToolError::NotFound(name.to_owned())),
-        }
+        let tool = self
+            .get(name)
+            .ok_or_else(|| ToolError::NotFound(name.to_owned()))?;
+        ctx.authorise(tool.spec())?;
+        tool.call(args, ctx).await
     }
 }
 

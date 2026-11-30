@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use terraphim_mcp::client::McpClient;
+use terraphim_mcp::client::{McpClient, external_capability};
 use terraphim_mcp::server::{HttpConfig, McpServer, ServerIdentity, ToolGate, ToolProfile};
 use terraphim_tools::{ToolContext, ToolError, ToolRegistry, ToolSpec};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -176,14 +176,14 @@ async fn list_and_call_over_streamable_http() {
     );
     let local = ToolRegistry::with_builtin_tools();
     for spec in &specs {
-        let local = local.get(&spec.name).unwrap().spec();
+        let local = local.spec(&spec.name).unwrap();
         assert_eq!(spec.description, local.description);
         assert_eq!(spec.input_schema_json(), local.input_schema_json());
     }
 
     let mut registry = ToolRegistry::new();
     client.register_tools(&mut registry, "").await.unwrap();
-    let ctx = ToolContext::new();
+    let ctx = ToolContext::new().grant(external_capability("local"));
 
     // tools/call runs the tool on the server.
     let output = registry
@@ -231,10 +231,7 @@ async fn a_tool_outside_the_profile_is_unknown() {
         .build();
     let registry = ToolRegistry::with_builtin_tools();
     for name in read_only.tool_names() {
-        assert!(
-            registry.get(name).unwrap().spec().annotations.read_only,
-            "{name}"
-        );
+        assert!(registry.spec(name).unwrap().annotations.read_only, "{name}");
     }
     assert!(read_only.tool_names().len() < registry.len());
 }

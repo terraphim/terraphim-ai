@@ -162,7 +162,8 @@ impl ToolGate for AgentToolsDisabled {
 /// `terraphim_mcp_server` starts: the configuration state, the selected
 /// role's path scorer, the server's own tools as the `mcp_tool_search`
 /// catalogue (under `server_name`), and the selected role's autocomplete
-/// index built up front (a role that cannot have one is skipped).
+/// index built up front (a role that cannot have one is skipped). The
+/// context grants exactly the capabilities of the registry's tools.
 pub async fn builtin_tools(
     mut config: Config,
     server_name: &str,
@@ -177,7 +178,15 @@ pub async fn builtin_tools(
         ctx = ctx.with_kg_scorer(scorer);
     }
     let registry = ToolRegistry::with_builtin_tools();
-    let ctx = ctx.with_tool_catalogue(registry.catalogue(server_name));
+    // Grant exactly the capabilities of the tools served, rather than
+    // relying on the context's built-in default.
+    let served = registry
+        .list()
+        .into_iter()
+        .map(|spec| spec.required_capability.clone());
+    let ctx = ctx
+        .with_grants(served)
+        .with_tool_catalogue(registry.catalogue(server_name));
     // `init_autocomplete_default` (lib.rs:553-563).
     let _ = registry
         .call("build_autocomplete_index", json!({}), &ctx)

@@ -41,8 +41,10 @@ impl ToolAnnotations {
 
 /// Capability strings checked by the capability plane (terraphim-ai#3589).
 ///
-/// The registry records the capability each tool needs; it does not grant or
-/// check it. The host does that before [`crate::ToolRegistry::call`].
+/// Each [`ToolSpec`] records the capability its tool needs and
+/// [`crate::ToolRegistry::call`] refuses a call whose
+/// [`crate::ToolContext`] does not grant it. Granting is the host's
+/// decision; a new context grants [`capability::BUILTIN`](crate::capability::BUILTIN).
 pub mod capability {
     /// Read the knowledge graph, thesauri and autocomplete indices.
     pub const KG_READ: &str = "terraphim.kg.read";
@@ -62,6 +64,20 @@ pub mod capability {
     pub const SESSIONS_READ: &str = "terraphim.sessions.read";
     /// Run code or commands in the terraphim_rlm execution environment.
     pub const RLM_EXECUTE: &str = "terraphim.rlm.execute";
+
+    /// Every capability above: what the built-in tools need, and what a new
+    /// [`crate::ToolContext`] grants.
+    pub const BUILTIN: &[&str] = &[
+        KG_READ,
+        KG_WRITE,
+        DOCUMENTS_SEARCH,
+        CONFIG_WRITE,
+        FS_READ,
+        NET_FETCH,
+        TOOLS_SEARCH,
+        SESSIONS_READ,
+        RLM_EXECUTE,
+    ];
 }
 
 /// Everything a host needs to advertise a tool.
@@ -83,6 +99,7 @@ pub struct ToolSpec {
     /// Behavioural hints.
     pub annotations: ToolAnnotations,
     /// The capability (see [`capability`]) a caller needs to run the tool.
+    /// [`crate::ToolRegistry::call`] enforces it.
     pub required_capability: String,
 }
 

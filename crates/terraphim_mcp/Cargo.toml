@@ -49,7 +49,8 @@ required-features = ["native"]
 
 [dependencies]
 # rmcp 3.9 is the floor (RUSTSEC-2026-0462); default features are off so
-# chrono stays out of the graph. This is the only crate that imports rmcp.
+# chrono stays out of the graph. The target is that this is the only crate
+# importing rmcp; terraphim_rlm (rmcp 0.9) migrates onto it next (#3633).
 rmcp = { version = "3.12", default-features = false, features = [
     "server",
     "client",

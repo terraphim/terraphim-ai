@@ -61,6 +61,10 @@ pub(crate) fn tool_error_to_mcp(error: ToolError) -> ErrorData {
         ToolError::InvalidParams(message) => ErrorData::invalid_params(message, None),
         ToolError::Internal(message) => ErrorData::internal_error(message, None),
         ToolError::NotFound(_) => ErrorData::method_not_found::<CallToolRequestMethod>(),
+        ToolError::PermissionDenied { tool, capability } => ErrorData::invalid_request(
+            format!("permission denied: tool `{tool}` needs capability `{capability}`"),
+            Some(serde_json::json!({"tool": tool, "capability": capability})),
+        ),
     }
 }
 
@@ -190,6 +194,11 @@ mod tests {
         assert_eq!(code(ToolError::InvalidParams("x".into())), -32602);
         assert_eq!(code(ToolError::NotFound("x".into())), -32601);
         assert_eq!(code(ToolError::Internal("x".into())), -32603);
+        let denied = ToolError::PermissionDenied {
+            tool: "t".into(),
+            capability: "c".into(),
+        };
+        assert_eq!(code(denied), -32600);
     }
 
     #[test]

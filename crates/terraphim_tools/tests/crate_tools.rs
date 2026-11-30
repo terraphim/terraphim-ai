@@ -65,7 +65,7 @@ fn the_new_tools_are_listed_after_the_mcp_server_tools_with_their_capabilities()
     let tail = &names[names.len() - expected.len()..];
     assert_eq!(tail, expected.iter().map(|(n, _)| *n).collect::<Vec<_>>());
     for (name, cap) in expected {
-        let spec = registry.get(name).unwrap().spec();
+        let spec = registry.spec(name).unwrap();
         assert_eq!(spec.required_capability, *cap);
         assert!(cap.starts_with("terraphim."));
         assert!(spec.annotations.read_only && !spec.annotations.destructive);
