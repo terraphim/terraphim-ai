@@ -120,3 +120,33 @@ fn tokens_are_opaque_to_the_detection() {
     // The token's label is not typed text, so the hit is the one in the text.
     assert!(detection.tokens[0].range.end <= utf16_len(&format!("before {term}")));
 }
+
+#[test]
+fn a_real_term_after_a_token_is_placed_past_the_token() {
+    let engine = engine();
+    let term = terms()
+        .iter()
+        .find(|term| {
+            term.chars().count() > 8
+                && detect::detect(engine, &text_value(term))
+                    .tokens
+                    .first()
+                    .is_some_and(|candidate| candidate.range.start == 0)
+        })
+        .expect("the thesaurus holds a term detected at its own place");
+    let value: Value = vec![
+        Segment::Text("x ".to_string()),
+        Segment::Token(terraphim_ui_core::Token::new(
+            "t1", "concept", "opaque", "opaque",
+        )),
+        Segment::Text(term.clone()),
+    ];
+    let detection = detect::detect(engine, &value);
+    let candidate = detection.tokens.first().expect("the term is detected");
+    // "x " is two units and the token one, so the term starts at three.
+    assert_eq!(candidate.range.start, 3, "{term}");
+    let removed = terraphim_ui_core::edit::remove(&value, candidate.range)
+        .expect("the range lies inside the value");
+    // Removing the hit leaves the token in place.
+    assert_eq!(removed.value[1], value[1], "{term}");
+}

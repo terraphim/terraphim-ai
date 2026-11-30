@@ -1,9 +1,9 @@
 //! Detection of knowledge-graph terms in a value.
 //!
-//! The detection runs over the typed text of a value, that is over its text
-//! segments; a pinned token is opaque here, because it already carries the
-//! concept it stands for. Every hit is reported with a range in the value's
-//! own coordinates, where a token counts as one unit.
+//! The detection runs over the typed text of a value, one text segment at a
+//! time; a pinned token is opaque here, because it already carries the
+//! concept it stands for, and no hit crosses one. Every hit is reported with
+//! a range in the value's own coordinates, where a token counts as one unit.
 //!
 //! # Candidates and decorations
 //!
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use terraphim_lsp_core::KgEngine;
 
 use crate::offset::Utf16Range;
-use crate::value::{Value, typed_view};
+use crate::value::{Segment, Value, typed_view};
 
 /// What the detection found in a value.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -76,14 +76,9 @@ pub struct Decoration {
 /// into the value's coordinates and sorts them into candidates and
 /// decorations.
 pub fn detect(engine: &KgEngine, value: &Value) -> Detection {
-    let view = typed_view(value);
-    let analysis = engine.analyse(&view.text);
     let mut detection = Detection::default();
     let mut seen: HashSet<u64> = HashSet::new();
-    for hit in &analysis.matches {
-        let typed = Utf16Range::new(hit.range.start.utf16, hit.range.end.utf16);
-        let range = view.value_range(typed);
-        let label = hit.description.clone().unwrap_or_else(|| hit.nterm.clone());
+    for hit in hits(engine, value) {
         let known = !engine
             .concept_index()
             .synonyms_of(hit.concept_id)
@@ -91,20 +86,20 @@ pub fn detect(engine: &KgEngine, value: &Value) -> Detection {
         if known && seen.insert(hit.concept_id) {
             detection.tokens.push(TokenCandidate {
                 concept_id: hit.concept_id,
-                nterm: hit.nterm.clone(),
-                term: hit.term.clone(),
-                text: hit.text.clone(),
-                label,
-                range,
+                nterm: hit.nterm,
+                term: hit.term,
+                text: hit.text,
+                label: hit.label,
+                range: hit.range,
             });
         } else {
             detection.decorations.push(Decoration {
                 concept_id: hit.concept_id,
-                nterm: hit.nterm.clone(),
-                term: hit.term.clone(),
-                text: hit.text.clone(),
-                label,
-                range,
+                nterm: hit.nterm,
+                term: hit.term,
+                text: hit.text,
+                label: hit.label,
+                range: hit.range,
             });
         }
     }
@@ -116,25 +111,30 @@ pub fn detect(engine: &KgEngine, value: &Value) -> Detection {
 ///
 /// The auto-pin policy uses this, because a user may pin any occurrence of
 /// a concept, not only the first one.
+///
+/// Each text segment is analysed on its own. A token is a hard boundary, so
+/// no hit spans one, and each hit is placed by the span it was found in,
+/// never by a typed offset that two spans share.
 pub fn hits(engine: &KgEngine, value: &Value) -> Vec<Hit> {
     let view = typed_view(value);
-    let analysis = engine.analyse(&view.text);
-    analysis
-        .matches
-        .iter()
-        .map(|hit| {
-            let typed = Utf16Range::new(hit.range.start.utf16, hit.range.end.utf16);
-            Hit {
+    let texts = value.iter().filter_map(Segment::text);
+    let mut found = Vec::new();
+    // `typed_view` makes one span per text segment, in order.
+    for (text, span) in texts.zip(&view.spans) {
+        for hit in engine.analyse(text).matches {
+            let (start, end) = (hit.range.start.utf16, hit.range.end.utf16);
+            found.push(Hit {
                 concept_id: hit.concept_id,
-                nterm: hit.nterm.clone(),
-                term: hit.term.clone(),
-                text: hit.text.clone(),
-                label: hit.description.clone().unwrap_or_else(|| hit.nterm.clone()),
-                typed,
-                range: view.value_range(typed),
-            }
-        })
-        .collect()
+                label: hit.description.unwrap_or_else(|| hit.nterm.clone()),
+                nterm: hit.nterm,
+                term: hit.term,
+                text: hit.text,
+                typed: Utf16Range::new(span.typed.start + start, span.typed.start + end),
+                range: Utf16Range::new(span.value.start + start, span.value.start + end),
+            });
+        }
+    }
+    found
 }
 
 /// One knowledge-graph hit.
@@ -182,6 +182,37 @@ mod tests {
         assert_eq!(detection.tokens[0].range, Utf16Range::new(2, 8));
         assert_eq!(detection.decorations.len(), 1);
         assert_eq!(detection.decorations[0].range, Utf16Range::new(15, 21));
+    }
+
+    fn opaque(id: &str) -> Segment {
+        Segment::Token(crate::value::Token::new(id, "concept", "opaque", "opaque"))
+    }
+
+    #[test]
+    fn a_hit_after_a_token_starts_past_the_token() {
+        let value = vec![
+            Segment::Text("x ".to_string()),
+            opaque("t1"),
+            Segment::Text("decision".to_string()),
+        ];
+        let detection = detect(&engine(), &value);
+        assert_eq!(detection.tokens.len(), 1);
+        assert_eq!(detection.tokens[0].range, Utf16Range::new(3, 11));
+        let found = hits(&engine(), &value);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].typed, Utf16Range::new(2, 10));
+        assert_eq!(found[0].range, Utf16Range::new(3, 11));
+    }
+
+    #[test]
+    fn a_term_split_by_a_token_does_not_match() {
+        let value = vec![
+            Segment::Text("deci".to_string()),
+            opaque("t1"),
+            Segment::Text("sion".to_string()),
+        ];
+        assert_eq!(detect(&engine(), &value), Detection::default());
+        assert!(hits(&engine(), &value).is_empty());
     }
 
     #[test]

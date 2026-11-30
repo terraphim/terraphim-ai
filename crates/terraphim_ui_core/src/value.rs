@@ -120,8 +120,8 @@ pub fn plain_text(value: &Value) -> String {
 pub fn token_by_id<'a>(value: &'a Value, id: &str) -> Option<&'a Token> {
     value
         .iter()
-        .find_map(|segment| segment.token())
-        .filter(|token| token.id == id)
+        .filter_map(Segment::token)
+        .find(|token| token.id == id)
 }
 
 /// The typed text of `value`, with the mapping back into the value.
@@ -174,8 +174,26 @@ impl TypedView {
     }
 
     /// The value range of a typed-text range.
+    ///
+    /// Where two spans meet, one typed offset stands for two value offsets:
+    /// the end of the span before a token and the start of the span after
+    /// it. A non-empty range covers text, so its start belongs to the span
+    /// that holds its first unit and its end to the span that holds its last
+    /// unit. An empty range is a caret and maps as [`Self::value_offset`]
+    /// does.
     pub fn value_range(&self, typed: Utf16Range) -> Utf16Range {
-        Utf16Range::new(self.value_offset(typed.start), self.value_offset(typed.end))
+        if typed.is_empty() {
+            return Utf16Range::empty(self.value_offset(typed.start));
+        }
+        let start = self
+            .spans
+            .iter()
+            .find(|span| typed.start < span.typed.end)
+            .map_or_else(
+                || self.value_offset(typed.start),
+                |span| span.value.start + (typed.start - span.typed.start),
+            );
+        Utf16Range::new(start, self.value_offset(typed.end))
     }
 }
 
@@ -257,5 +275,43 @@ mod tests {
             Some("decision")
         );
         assert!(token_by_id(&value, "missing").is_none());
+    }
+
+    #[test]
+    fn token_lookup_finds_a_token_after_the_first() {
+        let mut value = sample();
+        value.push(Segment::Token(Token::new(
+            "t2", "concept", "eraser", "Eraser",
+        )));
+        assert_eq!(
+            token_by_id(&value, "t2").map(|t| t.value.as_str()),
+            Some("eraser")
+        );
+    }
+
+    #[test]
+    fn a_range_starting_after_a_token_maps_past_the_token() {
+        // "x " is two units, the token one, so "decision" starts at three.
+        let value = vec![
+            Segment::Text("x ".to_string()),
+            Segment::Token(Token::new("t1", "concept", "opaque", "opaque")),
+            Segment::Text("decision".to_string()),
+        ];
+        let view = typed_view(&value);
+        assert_eq!(view.text, "x decision");
+        assert_eq!(
+            view.value_range(Utf16Range::new(2, 10)),
+            Utf16Range::new(3, 11)
+        );
+        // A range ending at the boundary stays before the token.
+        assert_eq!(
+            view.value_range(Utf16Range::new(0, 2)),
+            Utf16Range::new(0, 2)
+        );
+        // An empty range keeps the caret mapping.
+        assert_eq!(
+            view.value_range(Utf16Range::new(2, 2)),
+            Utf16Range::new(2, 2)
+        );
     }
 }
