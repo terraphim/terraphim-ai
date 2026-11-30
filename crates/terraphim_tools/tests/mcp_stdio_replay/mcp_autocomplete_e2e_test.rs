@@ -17,7 +17,7 @@ use terraphim_persistence::{DeviceStorage, Persistable};
 use crate::support::{CallResult, HermeticRoot, Server, repo_root};
 
 /// `create_autocomplete_test_config` (mcp_autocomplete_e2e_test.rs:78).
-async fn create_autocomplete_test_config(root: &HermeticRoot) -> String {
+pub(crate) async fn create_autocomplete_test_config(root: &HermeticRoot) -> String {
     let _ = DeviceStorage::init_memory_only().await;
     let docs_src_path = repo_root().join("docs/src");
     let kg_path = docs_src_path.join("kg");
