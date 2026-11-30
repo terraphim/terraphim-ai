@@ -1,7 +1,7 @@
 [package]
 name = "terraphim_mcp"
 # Fresh crate, semver 0.x while the MCP edge settles (terraphim-ai#3633).
-version = "0.1.0"
+version = "0.2.0"
 publish = ["terraphim"]
 edition.workspace = true
 rust-version.workspace = true
@@ -25,6 +25,9 @@ native = [
     "dep:terraphim_automata",
     "dep:terraphim_types",
     "dep:tracing-subscriber",
+    # The harness's `--resources-dir` mode polls for files.
+    "tokio/time",
+    "tokio/fs",
 ]
 # The streamable HTTP server transport, served by axum.
 http-server = [
@@ -44,7 +47,7 @@ http-client = [
 # integration tests over real stdio (tests/mcp_stdio_replay) and serves as the
 # real external MCP server of the client tests.
 name = "terraphim_tools_mcp_harness"
-path = "src/bin/terraphim_tools_mcp_harness.rs"
+path = "src/bin/terraphim_tools_mcp_harness/main.rs"
 required-features = ["native"]
 
 [dependencies]
@@ -57,7 +60,7 @@ rmcp = { version = "3.12", default-features = false, features = [
     "transport-io",
     "transport-child-process",
 ] }
-terraphim_tools = { version = "0.2.0", path = "../terraphim_tools", default-features = false, features = ["pure"], registry = "terraphim" }
+terraphim_tools = { version = "0.3.0", path = "../terraphim_tools", default-features = false, features = ["pure"], registry = "terraphim" }
 async-trait = { workspace = true }
 schemars = "1.2"
 serde_json = { workspace = true }
@@ -76,6 +79,8 @@ tokio-util = { version = "0.7", optional = true, default-features = false }
 
 [dev-dependencies]
 anyhow = { workspace = true }
+# Checks structured results against the output schemas the server lists.
+jsonschema = { version = "0.28", default-features = false }
 tempfile = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
 terraphim_persistence = { version = "1.20.2", default-features = false, features = ["memory"], registry = "terraphim" }

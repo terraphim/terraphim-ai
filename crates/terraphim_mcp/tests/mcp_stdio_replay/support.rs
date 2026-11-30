@@ -153,7 +153,9 @@ impl Server {
         self
     }
 
-    fn send(&mut self, message: &Value) {
+    /// Write one JSON-RPC message (a request or a notification) without
+    /// waiting for an answer.
+    pub fn send(&mut self, message: &Value) {
         writeln!(self.stdin, "{message}").expect("write to the harness");
         self.stdin.flush().expect("flush the harness stdin");
     }
@@ -171,7 +173,8 @@ impl Server {
         self.wait_for(id)
     }
 
-    fn wait_for(&mut self, id: u64) -> Value {
+    /// Wait for the response to request `id`.
+    pub fn wait_for(&mut self, id: u64) -> Value {
         let deadline = Instant::now() + self.timeout;
         loop {
             if let Some(response) = self.pending.remove(&id) {
