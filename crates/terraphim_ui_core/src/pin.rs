@@ -8,7 +8,9 @@
 //! # The rules
 //!
 //! - A concept match is pinned when one or two non-letter characters follow
-//!   it at the caret: the user has finished the word and moved on. The
+//!   it at the caret: the user has finished the word and moved on. The limit
+//!   counts characters (Unicode scalar values), not UTF-16 units, so an emoji
+//!   outside the Basic Multilingual Plane is one character. The
 //!   match, the delimiters and the caret must lie in one text segment; a
 //!   pinned token between them ends the word as surely as it ends detection.
 //! - Nothing is pinned while an input method editor is composing, because the
@@ -156,10 +158,13 @@ impl<'a> AutoPinPolicy<'a> {
             if !in_segment {
                 continue;
             }
-            let gap = input.caret - hit.range.end;
-            // One or two delimiter characters must stand between the match
+            // One or two non-letter characters must stand between the match
             // and the caret: the word is finished and the user has moved on.
-            if !(1..=2).contains(&gap) {
+            // The limit counts characters, not UTF-16 units, so a character
+            // outside the Basic Multilingual Plane counts once. Two characters
+            // span at most four units, which rules out distant matches cheaply.
+            let gap_units = input.caret - hit.range.end;
+            if !(1..=4).contains(&gap_units) {
                 continue;
             }
             let between = slice_utf16(
@@ -170,7 +175,9 @@ impl<'a> AutoPinPolicy<'a> {
             let Some(between) = between else {
                 continue;
             };
-            if between.chars().any(char::is_alphabetic) {
+            if !(1..=2).contains(&between.chars().count())
+                || between.chars().any(char::is_alphabetic)
+            {
                 continue;
             }
             let closer = best
@@ -395,12 +402,80 @@ mod tests {
         assert!(policy.on_input(input).is_none());
     }
 
+    /// The caret at the end of a one-segment value.
+    fn input_at_end<'v>(value: &'v Value) -> PinInput<'v> {
+        let caret = crate::value::utf16_len_of(value);
+        input(value, caret, 0)
+    }
+
     #[test]
-    fn three_delimiters_offer_nothing() {
+    fn three_delimiters_at_the_end_of_the_text_offer_nothing() {
         let engine = engine();
         let mut policy = AutoPinPolicy::new(&engine);
         let value = text_value("a decision,  ");
-        assert!(policy.on_input(input(&value, 14, 0)).is_none());
+        assert!(policy.on_input(input_at_end(&value)).is_none());
+    }
+
+    #[test]
+    fn an_astral_delimiter_and_a_space_are_two_characters_and_pin() {
+        let engine = engine();
+        let mut policy = AutoPinPolicy::new(&engine);
+        // Two characters, three UTF-16 units.
+        let value = text_value("decision\u{1F600} ");
+        let action = policy.on_input(input_at_end(&value));
+        match action {
+            Some(PinAction::Pin { range, .. }) => assert_eq!(range, Utf16Range::new(0, 8)),
+            other => panic!("expected a pin, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn one_astral_delimiter_pins() {
+        let engine = engine();
+        let mut policy = AutoPinPolicy::new(&engine);
+        let value = text_value("decision\u{1F600}");
+        assert!(matches!(
+            policy.on_input(input_at_end(&value)),
+            Some(PinAction::Pin { .. })
+        ));
+    }
+
+    #[test]
+    fn two_astral_delimiters_are_two_characters_and_pin() {
+        let engine = engine();
+        let mut policy = AutoPinPolicy::new(&engine);
+        // Two characters, four UTF-16 units.
+        let value = text_value("decision\u{1F600}\u{1F600}");
+        let mut at_end = input_at_end(&value);
+        at_end.last_char = Some('\u{1F600}');
+        assert!(matches!(
+            policy.on_input(at_end),
+            Some(PinAction::Pin { .. })
+        ));
+    }
+
+    #[test]
+    fn three_delimiter_characters_with_an_astral_one_offer_nothing() {
+        let engine = engine();
+        let mut policy = AutoPinPolicy::new(&engine);
+        // Three characters, four UTF-16 units.
+        let value = text_value("decision\u{1F600}, ");
+        assert!(policy.on_input(input_at_end(&value)).is_none());
+    }
+
+    #[test]
+    fn a_letter_in_the_delimiter_gap_offers_nothing() {
+        let engine = engine();
+        let mut policy = AutoPinPolicy::new(&engine);
+        // The last character reported is not a letter, but a letter stands
+        // between the term and the caret: once in the Basic Multilingual
+        // Plane, once outside it.
+        let value = text_value("decision\u{e9} ");
+        assert!(policy.on_input(input_at_end(&value)).is_none());
+        let value = text_value("decision\u{1D400}");
+        let mut at_end = input_at_end(&value);
+        at_end.last_char = Some(',');
+        assert!(policy.on_input(at_end).is_none());
     }
 
     #[test]

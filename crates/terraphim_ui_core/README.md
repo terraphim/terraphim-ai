@@ -64,8 +64,11 @@ form of `Value`, which carries every field.
 ## The auto-pin policy
 
 - A concept match is pinned when one or two non-letter characters follow it
-  at the caret. The match, those characters and the caret must lie in one
-  text segment: a pinned token between them ends the word.
+  at the caret. The limit counts characters (Unicode scalar values), not
+  UTF-16 units: an emoji outside the Basic Multilingual Plane is one
+  character, though it spans two units of the value. The match, those
+  characters and the caret must lie in one text segment: a pinned token
+  between them ends the word.
 - Nothing is pinned while an input method editor is composing.
 - A pin can be taken back within the revert window (2500 milliseconds by
   default) with the Escape key, or at any time by undoing. Either way the
