@@ -272,12 +272,12 @@ async fn update_config(args: Value, ctx: &ToolContext) -> ToolResult {
     }
 }
 
-/// Why a role cannot back a knowledge-graph tool, if it cannot.
+/// Why a role cannot back a knowledge-graph tool, if it cannot. `feature`
+/// names the tool in the message ("Autocomplete", "Graph connectivity check").
 async fn kg_role_problem(
     ctx: &ToolContext,
     role_name: &RoleName,
-    what: &str,
-    requirement: &str,
+    feature: &str,
 ) -> Result<Option<String>, ToolError> {
     let config_state = ctx.require_config_state()?;
     let Some(role) = config_state.get_role(role_name).await else {
@@ -290,7 +290,7 @@ async fn kg_role_problem(
     if role.relevance_function != RelevanceFunction::TerraphimGraph {
         return Ok(Some(format!(
             "Role '{}' does not use knowledge graph ranking (TerraphimGraph). {} is only available for roles with knowledge graph-based ranking. Current relevance function: {:?}",
-            role_name, what, role.relevance_function
+            role_name, feature, role.relevance_function
         )));
     }
     let kg_is_configured = role
@@ -300,7 +300,7 @@ async fn kg_role_problem(
     if !kg_is_configured {
         return Ok(Some(format!(
             "Role '{}' does not have a properly configured knowledge graph. {} requires a role with defined automata_path or local knowledge graph.",
-            role_name, requirement
+            role_name, feature
         )));
     }
     Ok(None)
@@ -322,7 +322,7 @@ async fn build_autocomplete_index(args: Value, ctx: &ToolContext) -> ToolResult 
     let role_name = ctx
         .role_or_selected(Args::new(args).opt_str("role"))
         .await?;
-    if let Some(problem) = kg_role_problem(ctx, &role_name, "Autocomplete", "Autocomplete").await? {
+    if let Some(problem) = kg_role_problem(ctx, &role_name, "Autocomplete").await? {
         return Ok(ToolOutput::error_text(problem));
     }
     let config_state = ctx.require_config_state()?;
@@ -643,14 +643,7 @@ async fn is_all_terms_connected_by_path(args: Value, ctx: &ToolContext) -> ToolR
     let args = Args::new(args);
     let text = args.required_str("text")?;
     let role_name = ctx.role_or_selected(args.opt_str("role")).await?;
-    if let Some(problem) = kg_role_problem(
-        ctx,
-        &role_name,
-        "Graph connectivity check",
-        "Graph connectivity check",
-    )
-    .await?
-    {
+    if let Some(problem) = kg_role_problem(ctx, &role_name, "Graph connectivity check").await? {
         return Ok(ToolOutput::error_text(problem));
     }
     let config_state = ctx.require_config_state()?;

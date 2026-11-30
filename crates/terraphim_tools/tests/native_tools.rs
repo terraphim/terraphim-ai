@@ -605,6 +605,26 @@ async fn find_files_ranks_paths_and_applies_the_kg_boost() {
     );
 }
 
+#[tokio::test]
+async fn find_files_survives_a_negative_limit() {
+    // The server read `limit` with `as usize`, so -1 is usize::MAX; the
+    // over-fetch multiplication must not overflow and panic the caller.
+    let registry = ToolRegistry::with_builtin_tools();
+    let output = call(
+        &registry,
+        &ToolContext::new(),
+        "terraphim_find_files",
+        json!({"query": "registry", "path": format!("{}/src", crate_dir()), "limit": -1}),
+    )
+    .await;
+    assert!(!output.is_error(), "{:?}", output.texts());
+    assert!(
+        scored_paths(&output)
+            .iter()
+            .any(|(_, path)| path == "registry.rs")
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn file_tools_refuse_a_non_utf8_tree() {

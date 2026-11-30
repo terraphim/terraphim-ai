@@ -280,8 +280,10 @@ async fn find_files(args: Value, ctx: &ToolContext) -> ToolResult {
             max_threads: 0,
             pagination: PaginationArgs {
                 offset: 0,
-                // Over-fetch so knowledge-graph re-ranking has material to work with.
-                limit: max_results * 4,
+                // Over-fetch so knowledge-graph re-ranking has material to work
+                // with. Saturating: a negative `limit` arrives as a huge usize
+                // (the server's `as usize` reading), and `* 4` would overflow.
+                limit: max_results.saturating_mul(4),
             },
             ..Default::default()
         },
