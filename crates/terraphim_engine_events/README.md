@@ -1,14 +1,13 @@
 # terraphim_engine_events
 
-Shared `EngineEvent` vocabulary for Terraphim engine surfaces. This crate is
-the Desktop P1 freeze of the shared TACP/`EngineEvent` contract: the Zed and
-VS Code consumers (approved R1 alignment) pin their compatibility sets
-against these types and the golden serialisation vectors in
-`tests/golden/`.
+Deprecated one-release compatibility facade for the shared TACP
+`EngineEvent` vocabulary. New code must depend on
+[`protocol-engine-events`](https://git.terraphim.cloud/terraphim/agent-communication-protocol)
+directly. The facade re-exports its canonical event types, while retaining
+the original golden serialisation vectors in `tests/golden/`.
 
-It currently carries the evolution lifecycle family (`evo.*`) from the
-Terraphim Agent Communication Protocol specification, section 5.1
-(`terraphim/agent-communication-protocol`, issue #28, commit dc31489):
+The canonical contract carries the evolution lifecycle family (`evo.*`) from
+the Terraphim Agent Communication Protocol specification, section 5.1:
 
 | Wire name     | Variant             |
 |---------------|---------------------|
@@ -17,16 +16,9 @@ Terraphim Agent Communication Protocol specification, section 5.1
 | `evo.reject`  | `EvolutionRejected` |
 | `evo.applied` | `EvolutionApplied`  |
 
-Serialisation convention: internally tagged on `type` with the exact dotted
-TACP message-type name, snake_case payload fields, and
-`terraphim_types::shared_learning::TrustLevel` re-used (not redeclared) for
-`trust_level`.
+Serialisation uses a `type` tag with the exact dotted TACP message-type name
+for evolution payloads and preserves the original vector format.
 
-Normative constraint 3 of spec 5.1 (`evo.applied` MUST NOT be emitted before
-a matching `evo.approve`) is enforced in the type system:
-`EvolutionApplied` has private fields and its only constructor,
-`EvolutionApplied::from_approval`, requires an `EvolutionApprove` reference.
-
-The `terraphim_app_server` crate is expected to adopt this vocabulary as the
-seed of its full `EngineEvent` enum; see Gitea issue
-terraphim/terraphim-ai#3232.
+`EvolutionApplied` retains private identity fields and its
+`EvolutionApplied::from_approval` constructor, which requires an
+`EvolutionApprove` reference.

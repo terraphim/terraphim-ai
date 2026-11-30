@@ -5717,6 +5717,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "protocol-core"
+version = "1.0.0"
+source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
+checksum = "0980d5268d2fed1e163db06c47566f7ed94ee995f6b6787b2a3a12220e1c9240"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9 (registry+https://github.com/rust-lang/crates.io-index)",
+ "thiserror 1.0.69",
+ "uuid",
+]
+
+[[package]]
+name = "protocol-engine-events"
+version = "1.0.0"
+source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
+checksum = "69f085652b721f5b9f6b572031e42fb107b4cbd7b49b6c32358122c8f5312b5b"
+dependencies = [
+ "protocol-core",
+ "serde",
+]
+
+[[package]]
 name = "pulldown-cmark"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8599,11 +8623,11 @@ dependencies = [
 
 [[package]]
 name = "terraphim_engine_events"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
- "serde",
+ "protocol-core",
+ "protocol-engine-events",
  "serde_json",
- "terraphim_types",
 ]
 
 [[package]]

@@ -4,6 +4,8 @@
 //! compatibility jobs (Zed, VS Code) diff against them, so any change to a
 //! fixture is a wire-format change and must be treated as such.
 
+#![allow(deprecated)]
+
 use terraphim_engine_events::{
     Disposition, EngineEvent, EvolutionApplied, EvolutionApprove, EvolutionPropose,
     EvolutionReject, TargetKind, TrustLevel,
