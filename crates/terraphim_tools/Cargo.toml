@@ -2,6 +2,7 @@
 name = "terraphim_tools"
 # Fresh crate, semver 0.x while the registry API settles (terraphim-ai#3632).
 version = "0.1.0"
+publish = ["terraphim"]
 edition.workspace = true
 rust-version.workspace = true
 authors = ["Terraphim Team <team@terraphim.ai>"]
@@ -65,8 +66,8 @@ thiserror = { workspace = true }
 tokio = { version = "1", default-features = false, features = ["sync"] }
 terraphim_automata = { version = "1.21.0", default-features = false, registry = "terraphim" }
 terraphim_types = { version = "1.21.0", default-features = false, registry = "terraphim" }
-terraphim_lsp_core = { version = "2.0.0", path = "../terraphim_lsp_core" }
-terraphim_mcp_search = { version = "0.1.3", path = "../terraphim_mcp_search" }
+terraphim_lsp_core = { version = "2.0.0", path = "../terraphim_lsp_core", registry = "terraphim" }
+terraphim_mcp_search = { version = "0.1.3", path = "../terraphim_mcp_search", registry = "terraphim" }
 
 terraphim_config = { version = "1.20.2", optional = true, registry = "terraphim" }
 terraphim_service = { version = "1.21.1", optional = true, default-features = false, registry = "terraphim" }
