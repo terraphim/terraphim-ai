@@ -36,8 +36,16 @@ impl Default for HttpConfig {
 
 impl McpServer {
     /// An axum router serving this server's streamable HTTP endpoint at
-    /// `config.path`, for a host that mounts it beside its own routes.
-    /// Cancelling `shutdown` ends every session.
+    /// exactly `config.path` (a missing leading `/` is added), for a host
+    /// that mounts it beside its own routes. Cancelling `shutdown` ends every
+    /// session.
+    ///
+    /// The endpoint has no authentication: anyone who can reach it can call
+    /// every tool the profile exposes, and all clients share one
+    /// [`ToolContext`](terraphim_tools::ToolContext). The `Host` check only
+    /// stops DNS rebinding. Bind to loopback, restrict the tools with a
+    /// [`ToolProfile`](super::ToolProfile) and a [`ToolGate`](super::ToolGate),
+    /// or put the router behind an authenticating layer.
     pub fn http_router(self, config: &HttpConfig, shutdown: CancellationToken) -> axum::Router {
         let rmcp_config = StreamableHttpServerConfig::default()
             .with_allowed_hosts(config.allowed_hosts.clone())
@@ -48,11 +56,17 @@ impl McpServer {
             Arc::new(LocalSessionManager::default()),
             rmcp_config,
         );
-        axum::Router::new().nest_service(&config.path, service)
+        let path = if config.path.starts_with('/') {
+            config.path.clone()
+        } else {
+            format!("/{}", config.path)
+        };
+        axum::Router::new().route_service(&path, service)
     }
 
     /// Serve the streamable HTTP endpoint on `listener` until `shutdown`
-    /// completes, then end every session and return.
+    /// completes, then end every session and return. See
+    /// [`McpServer::http_router`] for what the endpoint does not protect.
     pub async fn serve_http(
         self,
         listener: tokio::net::TcpListener,

@@ -135,17 +135,27 @@ async fn imports_every_tool_of_a_spawned_server_and_calls_through_the_registry()
 }
 
 #[tokio::test]
-async fn a_taken_name_stops_registration() {
+async fn a_taken_name_registers_nothing() {
     let root = tempfile::tempdir().unwrap();
     let client = McpClient::spawn("harness", harness_command(root.path()))
         .await
         .unwrap();
     let mut registry = ToolRegistry::with_builtin_tools();
     let before = registry.len();
-    // No prefix: the first external tool collides with the built-in one.
+    // No prefix: every external tool collides with a built-in one.
     let error = client.register_tools(&mut registry, "").await.unwrap_err();
     assert!(error.to_string().contains("already registered"), "{error}");
     assert_eq!(registry.len(), before);
+
+    // One clash among free names: still nothing is registered.
+    let mut registry = ToolRegistry::new();
+    let first = client.tool_specs("").await.unwrap().remove(0).name;
+    let clash = ToolRegistry::with_builtin_tools();
+    registry
+        .register_arc(clash.get(&first).unwrap().clone())
+        .unwrap();
+    assert!(client.register_tools(&mut registry, "").await.is_err());
+    assert_eq!(registry.len(), 1);
 }
 
 #[tokio::test]

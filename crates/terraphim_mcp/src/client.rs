@@ -171,18 +171,27 @@ impl McpClient {
 
     /// Register every tool the server lists into `registry`, named `prefix`
     /// plus the server's tool name (an empty prefix keeps the names). Returns
-    /// the registered names, in the server's order. Registration stops at the
-    /// first name already taken; the tools before it stay registered.
+    /// the registered names, in the server's order. Registration is all or
+    /// nothing: if any name is already taken (or the server lists a name
+    /// twice), nothing is registered and the error names it.
     pub async fn register_tools(
         &self,
         registry: &mut ToolRegistry,
         prefix: &str,
     ) -> Result<Vec<String>, ClientError> {
-        let mut names = Vec::new();
-        for tool in self.remote_tools(prefix).await? {
-            let name = tool.spec.name.clone();
-            registry.register(tool)?;
-            names.push(name);
+        let tools = self.remote_tools(prefix).await?;
+        let mut names: Vec<String> = Vec::with_capacity(tools.len());
+        for tool in &tools {
+            let name = &tool.spec.name;
+            if registry.get(name).is_some() || names.contains(name) {
+                return Err(RegistryError::Duplicate(name.clone()).into());
+            }
+            names.push(name.clone());
+        }
+        for tool in tools {
+            registry
+                .register(tool)
+                .expect("names were checked free above");
         }
         Ok(names)
     }

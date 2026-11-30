@@ -49,12 +49,16 @@ impl Running {
 }
 
 async fn start(server: McpServer) -> Running {
+    start_with(server, HttpConfig::default()).await
+}
+
+async fn start_with(server: McpServer, config: HttpConfig) -> Running {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         server
-            .serve_http(listener, &HttpConfig::default(), async {
+            .serve_http(listener, &config, async {
                 let _ = stopped.await;
             })
             .await
@@ -233,4 +237,18 @@ async fn a_tool_outside_the_profile_is_unknown() {
         );
     }
     assert!(read_only.tool_names().len() < registry.len());
+}
+
+#[tokio::test]
+async fn the_endpoint_can_sit_at_the_root() {
+    let config = HttpConfig {
+        path: "/".to_owned(),
+        ..HttpConfig::default()
+    };
+    let running = start_with(server(), config).await;
+    let client = McpClient::connect_http("root", format!("http://{}/", running.addr))
+        .await
+        .expect("connect at the root");
+    assert_eq!(client.tool_specs("").await.unwrap().len(), 3);
+    running.stop().await;
 }
