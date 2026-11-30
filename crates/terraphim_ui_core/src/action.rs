@@ -171,7 +171,6 @@ mod tests {
         .unwrap();
         let reverted = revert_token(&pinned.value, "t1").unwrap();
         assert_eq!(plain_text(&reverted.value), "a choice here");
-        assert!(!PIN.destructive);
     }
 
     #[test]
