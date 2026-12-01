@@ -8842,7 +8842,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_mcp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8851,6 +8851,7 @@ dependencies = [
  "jsonschema",
  "reqwest 0.13.4",
  "rmcp 3.12.0",
+ "rustix 1.1.4",
  "schemars 1.2.2",
  "serde_json",
  "tempfile",

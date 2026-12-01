@@ -16,7 +16,8 @@
 //!   [`ToolContext`] carrying the request's cancellation signal (see
 //!   [`ToolContext::cancelled`]) and its [`RequestMetadata`] (see
 //!   [`ToolContext::request`]): [`Transport::Stdio`](terraphim_tools::Transport::Stdio)
-//!   with no headers over stdio,
+//!   with no headers over stdio (or any stream given to
+//!   [`McpServer::serve_io`]),
 //!   [`Transport::Http`](terraphim_tools::Transport::Http) with the HTTP
 //!   request's headers over streamable HTTP.
 //! - `resources/list` and `resources/read` forward to the provider; without
@@ -348,9 +349,59 @@ impl McpServer {
 
     /// Serve one MCP session over this process's stdin and stdout until the
     /// client disconnects. Logs must go to stderr: stdout carries JSON-RPC.
+    ///
+    /// This is [`serve_io`](Self::serve_io) over [`tokio::io::stdin`] and
+    /// [`tokio::io::stdout`]. A host whose code may print to stdout should
+    /// isolate the stream as `serve_io` describes instead.
     pub async fn serve_stdio(self) -> Result<(), ServeError> {
+        self.serve_io(tokio::io::stdin(), tokio::io::stdout()).await
+    }
+
+    /// Serve one MCP session over a caller-provided byte stream until the
+    /// peer disconnects: newline-delimited JSON-RPC is read from `reader`
+    /// and written to `writer`. The session's requests carry
+    /// [`RequestMetadata::stdio`], as over [`serve_stdio`](Self::serve_stdio).
+    ///
+    /// # Isolating stdout
+    ///
+    /// Over stdio, any byte another part of the process writes to stdout
+    /// (a stray `println!` in code shared with a CLI, a library's progress
+    /// output) lands in the JSON-RPC stream and corrupts it. A host that
+    /// cannot rule that out gives the protocol a private duplicate of the
+    /// real stdout and points the process's stdout somewhere harmless:
+    ///
+    /// 1. duplicate file descriptor 1 (for example
+    ///    `std::io::stdout().as_fd().try_clone_to_owned()`); the duplicate
+    ///    still refers to the pipe the client reads;
+    /// 2. point descriptor 1 at stderr (`dup2(2, 1)`, for example
+    ///    `rustix::stdio::dup2_stdout(std::io::stderr())`), so that every
+    ///    later write to stdout, from Rust or from C, goes to stderr;
+    /// 3. serve over stdin and the duplicate:
+    ///
+    /// ```ignore
+    /// let protocol_out = std::io::stdout().as_fd().try_clone_to_owned()?;
+    /// rustix::stdio::dup2_stdout(std::io::stderr())?;
+    /// let writer = tokio::fs::File::from_std(std::fs::File::from(protocol_out));
+    /// server.serve_io(tokio::io::stdin(), writer).await?;
+    /// ```
+    ///
+    /// Do this before anything else can print, and before any thread that
+    /// might print is started. The client then sees only JSON-RPC on its
+    /// end of the pipe, and the stray output appears among the logs. (The
+    /// snippet is not compiled here because `rustix` is not a dependency of
+    /// this crate; `tests/stdout_isolation.rs` runs exactly these steps in a
+    /// real child process.)
+    ///
+    /// The same call serves an in-process session over
+    /// [`tokio::io::duplex`] halves, or a socket split into its read and
+    /// write halves.
+    pub async fn serve_io<R, W>(self, reader: R, writer: W) -> Result<(), ServeError>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send + 'static,
+        W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+    {
         let service = self
-            .serve(rmcp::transport::stdio())
+            .serve((reader, writer))
             .await
             .map_err(|e| ServeError::Session(e.to_string()))?;
         service

@@ -1,7 +1,7 @@
 [package]
 name = "terraphim_mcp"
 # Fresh crate, semver 0.x while the MCP edge settles (terraphim-ai#3633).
-version = "0.3.0"
+version = "0.3.1"
 publish = ["terraphim"]
 edition.workspace = true
 rust-version.workspace = true
@@ -89,5 +89,15 @@ anyhow = { workspace = true }
 # Checks structured results against the output schemas the server lists.
 jsonschema = { version = "0.28", default-features = false }
 tempfile = { workspace = true }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "fs", "io-util", "io-std", "process"] }
 terraphim_persistence = { version = "1.20.2", default-features = false, features = ["memory"], registry = "terraphim" }
+
+[target.'cfg(unix)'.dev-dependencies]
+# Points the stdout-isolation test's child at stderr with a safe dup2.
+rustix = { version = "1.1", default-features = false, features = ["std", "stdio"] }
+
+[[test]]
+# Re-executes itself as the MCP server child, so it owns its main: libtest's
+# own output on stdout would otherwise precede the isolation it tests.
+name = "stdout_isolation"
+harness = false
