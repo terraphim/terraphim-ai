@@ -48,6 +48,38 @@ async fn native_ci_workflow_compiles_under_the_default_runner_policy() {
     assert!(!plan.routes.is_empty());
 }
 
+/// Both native lint lanes must give workspace Clippy longer than the RCH
+/// five-minute compile default, within the twenty-minute standalone lint job.
+/// Changing a lint budget must not also change a test or build step.
+#[test]
+fn workspace_clippy_has_its_own_remote_compile_budget() {
+    for lane in ["native-ci.yml", "native-clippy.yml"] {
+        let yaml = std::fs::read_to_string(workflow_path().with_file_name(lane)).unwrap();
+        let workflow = parse_single_workflow_yaml(&yaml).unwrap();
+        let mut lint_steps = 0;
+        for step in workflow.steps {
+            let budget = step.command.split_whitespace().find_map(|word| {
+                word.strip_prefix("RCH_BUILD_TIMEOUT_SEC=")
+                    .map(|s| s.parse::<u32>().expect("numeric RCH compile budget"))
+            });
+            if step.command.contains("cargo clippy --workspace") {
+                lint_steps += 1;
+                assert!(
+                    budget.is_some_and(|seconds| (301..1200).contains(&seconds)),
+                    "{lane}"
+                );
+            } else {
+                assert_eq!(
+                    budget, None,
+                    "unexpected compile budget on {}",
+                    step.command
+                );
+            }
+        }
+        assert_eq!(lint_steps, 1, "{lane} must run workspace Clippy");
+    }
+}
+
 /// The workflow must be dispatchable for exact-SHA verification and must cover
 /// pull requests, so branch protection can require an observed PR-event context.
 #[tokio::test]
