@@ -1,9 +1,7 @@
 //! The MCP edge of Terraphim.
 //!
-//! The target (terraphim-ai#3633) is that this is the only crate importing
-//! `rmcp`. It is not yet: `terraphim_rlm` still depends on rmcp 0.9 for its
-//! optional MCP server, and migrating it onto this crate is the next #3633
-//! step.
+//! This is the only crate in the workspace importing `rmcp`
+//! (terraphim-ai#3633); `terraphim_rlm` serves its MCP tools through it.
 //!
 //! - [`server`]: an MCP server over a [`terraphim_tools::ToolRegistry`].
 //!   [`server::McpServer`] lists and calls the registry's tools, filtered by a
