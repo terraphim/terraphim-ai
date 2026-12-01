@@ -1,6 +1,8 @@
 [package]
 name = "terraphim_rlm"
-version.workspace = true
+# Own version, not the workspace one: 2.0.0 because the `mcp` feature's API
+# moved from rmcp 0.9 types to terraphim_tools types (terraphim-ai#3633).
+version = "2.0.0"
 edition.workspace = true
 rust-version.workspace = true
 authors = ["Terraphim AI Team <team@terraphim.ai>"]
@@ -37,9 +39,12 @@ terraphim_types = { version = "1.21.0", optional = true, registry = "terraphim" 
 terraphim_rolegraph = { version = "1.20.2", optional = true, registry = "terraphim" }
 terraphim_agent_supervisor = { version = "1.19.2", optional = true }
 # Local MCP search engine. Used by the mcp_search_tools tool to look up tools
-# from a caller-supplied corpus. Gated under the same `mcp` feature as rmcp
-# so it only compiles when MCP is enabled.
-terraphim_mcp_search = { path = "../terraphim_mcp_search", version = "0.1.0", optional = true }
+# from a caller-supplied corpus. Gated under the `mcp` feature so it only
+# compiles when MCP is enabled.
+# `registry` is required for publishing: without it cargo resolves this against
+# crates.io, which carries an unrelated 0.2.0 that does not match `^0.1.0`.
+# The `terraphim` registry has 0.1.0-0.1.3; the local path (0.1.3) wins in-repo.
+terraphim_mcp_search = { path = "../terraphim_mcp_search", version = "0.1.0", registry = "terraphim", optional = true }
 
 # Firecracker-rust core for VM and snapshot management (private repo).
 # Uncomment when building with --features firecracker on a machine with
@@ -59,8 +64,12 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 bollard = { version = "0.21", optional = true }
 reqwest = { workspace = true, optional = true }
 
-# MCP (Model Context Protocol)
-rmcp = { version = "2.2.0", features = ["server"], optional = true }
+# MCP (Model Context Protocol). The tools are protocol-free terraphim_tools
+# `Tool`s (feature `mcp`); terraphim_mcp, the only crate importing rmcp, serves
+# them over stdio for the `terraphim_rlm mcp` subcommand (feature `mcp-server`).
+# Consumed from the `terraphim` registry on this main (no in-tree crates).
+terraphim_tools = { version = "0.3.1", registry = "terraphim", default-features = false, features = ["pure"], optional = true }
+terraphim_mcp = { version = "0.3.1", registry = "terraphim", default-features = false, optional = true }
 
 # Utilities
 parking_lot = "0.12"
@@ -84,7 +93,7 @@ required-features = ["cli"]
 
 [features]
 default = ["full"]
-full = ["llm", "kg-validation", "supervision", "llm-bridge", "docker-backend", "apple-container-backend", "e2b-backend", "mcp", "cli"]
+full = ["llm", "kg-validation", "supervision", "llm-bridge", "docker-backend", "apple-container-backend", "e2b-backend", "mcp", "mcp-server", "cli"]
 llm = ["dep:terraphim_service", "dep:terraphim_config"]
 kg-validation = ["dep:terraphim_automata", "dep:terraphim_types", "dep:terraphim_rolegraph"]
 supervision = ["dep:terraphim_agent_supervisor"]
@@ -95,7 +104,9 @@ docker-backend = ["dep:bollard"]
 apple-container-backend = []
 firecracker = ["dep:terraphim-firecracker"]
 e2b-backend = ["dep:reqwest"]
-mcp = ["dep:rmcp", "dep:terraphim_mcp_search", "dep:terraphim_types"]
+mcp = ["dep:terraphim_tools", "dep:terraphim_mcp_search", "dep:terraphim_types"]
+# `terraphim_rlm mcp`: serve the `mcp` tools over stdio through terraphim_mcp.
+mcp-server = ["mcp", "cli", "dep:terraphim_mcp"]
 cli = ["dep:clap", "dep:env_logger"]
 
 [dev-dependencies]
