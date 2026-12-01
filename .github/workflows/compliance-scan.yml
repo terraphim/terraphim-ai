@@ -18,7 +18,7 @@ env:
 jobs:
   cargo-deny:
     name: cargo deny check
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 15
 
     steps:

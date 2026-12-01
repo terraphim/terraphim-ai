@@ -1,3 +1,3 @@
 self-hosted-runner:
   labels:
-    - bigbox
+    - linux-laptop-gpu

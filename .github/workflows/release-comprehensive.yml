@@ -214,20 +214,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Linux builds -- run on bigbox self-hosted runner for faster Docker
-          # access (cross uses Docker for musl targets) and to keep paid runner
-          # minutes for the macOS notarise + Windows builds that bigbox can't host.
-          - os: [self-hosted, bigbox]
+          # Linux builds -- run on the linux-laptop-gpu self-hosted runner for
+          # Docker access (cross uses Docker for musl targets) and to keep paid
+          # runner minutes for the macOS notarise + Windows builds.
+          - os: [self-hosted, linux-laptop-gpu]
             target: x86_64-unknown-linux-gnu
             use_cross: false
-          - os: [self-hosted, bigbox]
+          - os: [self-hosted, linux-laptop-gpu]
             target: x86_64-unknown-linux-musl
             use_cross: true
-          - os: [self-hosted, bigbox]
+          - os: [self-hosted, linux-laptop-gpu]
             target: aarch64-unknown-linux-musl
             use_cross: true
           # NOTE: armv7 removed - neo_frizbee dependency doesn't support 32-bit
-          # - os: [self-hosted, bigbox]
+          # - os: [self-hosted, linux-laptop-gpu]
           #   target: armv7-unknown-linux-musleabihf
           #   use_cross: true
           # macOS builds -- both run on self-hosted Apple Silicon Mac
@@ -324,8 +324,8 @@ jobs:
       - name: Setup zig for cross builds
         if: matrix.use_cross
         run: |
-          # Mount bigbox's zig installation into cross containers
-          # Bigbox has zig 0.16.0 installed at /usr/local/zig-x86_64-linux-0.16.0/
+          # Mount the runner host's zig installation into cross containers
+          # The runner host (linux-laptop-gpu) has zig 0.16.0 installed at /usr/local/zig-x86_64-linux-0.16.0/
           ZIG_INSTALL="/usr/local/zig-x86_64-linux-0.16.0"
           ZIG_BIN="$ZIG_INSTALL/zig"
           ZIG_OPTS="-v $ZIG_INSTALL:$ZIG_INSTALL"
@@ -652,7 +652,7 @@ jobs:
     needs: [resolve-release-source, verify-versions]
     if: needs.verify-versions.result == 'success'
     continue-on-error: true
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     steps:
       - name: Disable Rust wrappers for self-hosted release builds
         shell: bash
@@ -732,7 +732,7 @@ jobs:
        (github.event_name == 'workflow_dispatch' && inputs.managed_packages == 'enabled')) &&
       needs.verify-versions.result == 'success' &&
       needs.build-binaries.result == 'success'
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     strategy:
       fail-fast: false
       matrix:

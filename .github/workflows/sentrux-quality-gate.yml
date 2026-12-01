@@ -12,7 +12,7 @@ env:
 jobs:
   quality-check:
     name: Structural Quality Check
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 5
     
     steps:

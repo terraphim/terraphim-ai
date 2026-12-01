@@ -18,8 +18,8 @@ concurrency:
 jobs:
   vm-infrastructure:
     name: Firecracker VM lifecycle proof
-    # bigbox runners co-locate with fcctl-web at 127.0.0.1:8080 — must use bigbox label
-    runs-on: [self-hosted, bigbox]
+    # linux-laptop-gpu runners co-locate with the CI-only fcctl-web at 127.0.0.1:8080
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 5
     env:
       FCCTL_URL: http://127.0.0.1:8080
@@ -97,24 +97,16 @@ jobs:
 
   rust-build:
     name: Rust build + test
-    # Must run on bigbox: sccache binary lives at /home/alex/.local/bin and the
-    # SeaweedFS S3 cache is bound to fcbr0 (172.26.0.1:8333), reachable only
-    # from this host. Mac runners would fail on both counts.
-    runs-on: [self-hosted, bigbox]
+    # Runs on linux-laptop-gpu, next to the CI-only fcctl-web; sccache comes
+    # from PATH with a local-disk cache.
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 30
     # Route all rustc invocations through sccache backed by SeaweedFS S3 on
     # fcbr0. See .docs/adr-rust-build-cache-seaweedfs.md. Env is applied to
     # every step so cargo fmt/clippy/build/test all share the cache.
     env:
-      RUSTC_WRAPPER: /home/alex/.local/bin/sccache
-      SCCACHE_BUCKET: rust-cache
+      RUSTC_WRAPPER: sccache
       SCCACHE_SERVER_PORT: "4231"
-      SCCACHE_ENDPOINT: http://172.26.0.1:8333
-      SCCACHE_S3_USE_SSL: "false"
-      SCCACHE_REGION: us-east-1
-      SCCACHE_S3_KEY_PREFIX: terraphim-ai
-      AWS_ACCESS_KEY_ID: any
-      AWS_SECRET_ACCESS_KEY: any
       # sccache cannot cache incremental compilations; cargo dev profile
       # defaults to incremental=true. Disable to push more rustc invocations
       # through sccache. Cold-cache run showed 438 calls skipped for this
@@ -127,28 +119,26 @@ jobs:
       - name: sccache start and zero stats
         run: |
 
-          /home/alex/.local/bin/sccache --start-server || true
-          /home/alex/.local/bin/sccache --zero-stats
+          sccache --start-server || true
+          sccache --zero-stats
 
       # zlob is default on terraphim_file_search + terraphim_mcp_server, so
       # fff-core/build.rs never hits its CI-detection panic branch and we
       # don't need the old `unset CI` workaround. zig 0.16 is installed on
-      # bigbox; see .cargo/config.toml for the Darwin `dynamic_lookup`
+      # the runner host; see .cargo/config.toml for the Darwin `dynamic_lookup`
       # linker workaround on local Mac dev.
       #
-      # All cargo invocations are dispatched via `rch exec --` so they
-      # share rchd's queue + slot accounting with ADF agents (see
-      # .docs/adr-rch-build-queue-not-firecracker-ci.md). Fail-open: if
-      # rchd is down or no slot is available, rch falls through to local
-      # cargo with no behaviour change.
+      # All cargo invocations run locally on the runner host. They went
+      # through `rch exec --` until 2026-12-01, when CI left bigbox (the
+      # laptop's only rch worker); see .docs/adr-rch-build-queue-not-firecracker-ci.md.
       - name: cargo fmt --check
-        run: /home/alex/.local/bin/rch exec -- cargo fmt -- --check
+        run: cargo fmt -- --check
 
       - name: cargo clippy
-        run: /home/alex/.local/bin/rch exec -- cargo clippy -- -D warnings
+        run: cargo clippy -- -D warnings
 
       - name: cargo build --workspace
-        run: /home/alex/.local/bin/rch exec -- cargo build --workspace
+        run: cargo build --workspace
 
       - name: Install cargo-nextest
         run: |
@@ -161,8 +151,8 @@ jobs:
         # Only test_chat_command is skipped: it requires LLM API credentials
         # not present in CI. All other failures must be fixed at the source,
         # not skipped. nextest uses filter expressions instead of --skip.
-        run: /home/alex/.local/bin/rch exec -- cargo nextest run --workspace --profile ci -E 'not test(test_chat_command)'
+        run: cargo nextest run --workspace --profile ci -E 'not test(test_chat_command)'
 
       - name: sccache stats
         if: always()
-        run: /home/alex/.local/bin/sccache --show-stats
+        run: sccache --show-stats
