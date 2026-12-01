@@ -32,6 +32,8 @@ async function request(message) {
 async function connect() {
   if (busy || saved) return;
   busy = true;
+  byId("retry").disabled = true;
+  byId("save").disabled = true;
   try {
     const result = await request({action: "destinations"});
     const choice = byId("destination");
@@ -41,7 +43,7 @@ async function connect() {
     choice.value = previous;
     status(result.warning || (result.notes.length ? "" : "Choose a task workspace containing a Markdown note in Desktop."));
   } catch (error) { status(error.message); }
-  finally { busy = false; }
+  finally { busy = false; byId("retry").disabled = false; byId("save").disabled = false; }
 }
 
 byId("editor").addEventListener("input", () => remember().catch(() => status("Chrome could not keep your edits. Check browser storage.")));
