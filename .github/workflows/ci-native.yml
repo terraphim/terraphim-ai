@@ -94,6 +94,10 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "No apt-get on this runner host; its build packages are provisioned out of band (linux-laptop-gpu: pacman)."
+            exit 0
+          fi
           sudo apt-get update -qq
           # Install webkit2gtk packages - try 4.1 first (Ubuntu 22.04+), fall back to 4.0
           sudo apt-get install -yqq --no-install-recommends \
