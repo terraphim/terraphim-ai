@@ -76,7 +76,7 @@ async fn workspace_clippy_has_its_own_remote_compile_budget() {
                         .expect("RCH needs a process-level compile budget")
                         .parse::<u32>()
                         .unwrap();
-                    assert!((301..1200).contains(&seconds), "{lane}");
+                    assert_eq!(seconds, 900, "{lane}");
                 } else {
                     assert_eq!(budget, None, "unexpected compile budget on {}", step.name);
                 }
