@@ -60,7 +60,7 @@ rmcp = { version = "3.12", default-features = false, features = [
     "transport-io",
     "transport-child-process",
 ] }
-terraphim_tools = { version = "0.3.0", path = "../terraphim_tools", default-features = false, features = ["pure"], registry = "terraphim" }
+terraphim_tools = { version = "0.3.1", path = "../terraphim_tools", default-features = false, features = ["pure"], registry = "terraphim" }
 async-trait = { workspace = true }
 schemars = "1.2"
 serde_json = { workspace = true }

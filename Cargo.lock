@@ -9396,7 +9396,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_tools"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-trait",
