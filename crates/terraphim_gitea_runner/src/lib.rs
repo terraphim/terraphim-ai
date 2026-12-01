@@ -93,7 +93,7 @@ fn native_ci_workflow_declares_targeted_package_default_policy_tests() {
     );
     assert_eq!(
         count(
-            "CARGO_HTTP_TIMEOUT=600 cargo test -p terraphim_gitea_runner --offline --no-fail-fast"
+            "CARGO_HTTP_TIMEOUT=600 cargo test -p terraphim_gitea_runner --offline --no-fail-fast -- --test-threads=1"
         ),
         1
     );
@@ -126,7 +126,7 @@ fn native_ci_workflow_declares_targeted_package_default_policy_tests() {
         direct_cargo_test_lines,
         [
             "cargo test --workspace --offline --lib --no-fail-fast",
-            "cargo test -p terraphim_gitea_runner --offline --no-fail-fast",
+            "cargo test -p terraphim_gitea_runner --offline --no-fail-fast -- --test-threads=1",
             "cargo test -p terraphim_llm_runner --offline --no-fail-fast",
         ]
     );
