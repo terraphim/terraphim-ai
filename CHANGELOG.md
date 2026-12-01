@@ -51,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **terraphim-lsp: no prose feature on an Acora program** (#3648). A document opened with the language identifier `acora`, or named `*.acora`, gets no hover, inlay hint, completion, folding range or code action, no Lab run and no diagnostic other than the Acora compiler's, whether `acora.enabled` is on or off; every `workspace/executeCommand` command that names such a document is refused with `InvalidParams`. Before, "Trim: Make the cuts" sent a `workspace/applyEdit` that deleted program text. Markdown files, including those of an Acora module, are unchanged.
+- **terraphim-lsp 1.24.1: no prose feature on an Acora program** (#3648). A document opened with the language identifier `acora`, or named `*.acora`, gets no hover, inlay hint, completion, folding range or code action, no Lab run and no diagnostic other than the Acora compiler's, whether `acora.enabled` is on or off; every `workspace/executeCommand` command that names such a document is refused with `InvalidParams`. Before, "Trim: Make the cuts" sent a `workspace/applyEdit` that deleted program text. Markdown files, including those of an Acora module, are unchanged.
 - **Unsafe `set_var` SAFETY comment** added explicit `SAFETY` comment to `set_var` call in `terraphim_tinyclaw` test, documenting the single-threaded invariant (Refs #2492, PR #2971, 2026-06-25)
 - **Merge-coordinator const asserts** runtime `assert!()` calls in `merge_coordinator/gitea.rs` converted to compile-time `const {}` blocks, eliminating clippy `assertions_on_constants` warnings (2026-06-25)
 - **Weather report clippy fix** nested `if` collapsed to satisfy `clippy::collapsible_if` (2026-06-25)

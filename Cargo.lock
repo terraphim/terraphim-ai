@@ -8807,7 +8807,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_lsp"
-version = "1.24.0"
+version = "1.24.1"
 dependencies = [
  "criterion",
  "env_logger",
