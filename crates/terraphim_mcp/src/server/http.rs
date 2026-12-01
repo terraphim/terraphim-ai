@@ -45,7 +45,10 @@ impl McpServer {
     /// [`ToolContext`](terraphim_tools::ToolContext). The `Host` check only
     /// stops DNS rebinding. Bind to loopback, restrict the tools with a
     /// [`ToolProfile`](super::ToolProfile) and a [`ToolGate`](super::ToolGate),
-    /// or put the router behind an authenticating layer.
+    /// or put the router behind an authenticating layer. Tools see each
+    /// request's headers through
+    /// [`ToolContext::request`](terraphim_tools::ToolContext::request), so a
+    /// tool can also check a caller's bearer token itself.
     pub fn http_router(self, config: &HttpConfig, shutdown: CancellationToken) -> axum::Router {
         let rmcp_config = StreamableHttpServerConfig::default()
             .with_allowed_hosts(config.allowed_hosts.clone())

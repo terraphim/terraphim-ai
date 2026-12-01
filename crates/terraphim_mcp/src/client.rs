@@ -85,10 +85,9 @@ pub enum ClientError {
         /// Why.
         message: String,
     },
-    /// The server's response to `initialize` was larger than
-    /// [`HttpClientConfig::max_json_response_size`], so the client stopped
-    /// reading it and did not connect.
-    #[cfg(feature = "http-client")]
+    /// The server's streamable HTTP response to `initialize` was larger than
+    /// the client's limit (`HttpClientConfig::max_json_response_size`), so
+    /// the client stopped reading it and did not connect.
     #[error("MCP handshake with `{label}` failed: the response exceeded {max_size} bytes")]
     ResponseTooLarge {
         /// The server's label.
@@ -96,7 +95,7 @@ pub enum ClientError {
         /// The limit it exceeded, in bytes.
         max_size: usize,
     },
-    /// An [`HttpClientConfig`] header is not a valid HTTP header.
+    /// A header of the client's `HttpClientConfig` is not a valid HTTP header.
     #[error("invalid HTTP header `{name}` for `{label}`: {message}")]
     InvalidHeader {
         /// The server's label.
@@ -120,8 +119,8 @@ type Connection = RunningService<RoleClient, ()>;
 /// [`HttpClientConfig::max_json_response_size`] of
 /// `HttpClientConfig::default()` (or
 /// [`HttpClientConfig::DEFAULT_MAX_JSON_RESPONSE_SIZE`]) for the response
-/// size limit a client gets without configuring one. `Debug` redacts the
-/// bearer token.
+/// size limit a client gets without configuring one. `Debug` shows the
+/// names of the extra headers but neither their values nor the bearer token.
 #[cfg(feature = "http-client")]
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -134,9 +133,10 @@ pub struct HttpClientConfig {
     /// Sent as `Authorization: Bearer <token>` with every request (the token
     /// without the `Bearer ` prefix). Default: none.
     pub bearer_token: Option<String>,
-    /// Extra headers sent with every request, as `(name, value)`. Headers
-    /// the transport sets itself (such as `Mcp-Session-Id` or `Accept`) are
-    /// refused when a request is sent. Default: none.
+    /// Extra headers sent with every request, as `(name, value)`; a later
+    /// header of the same name (without regard to case) replaces an earlier
+    /// one. Headers the transport sets itself (such as `Mcp-Session-Id` or
+    /// `Accept`) are refused when a request is sent. Default: none.
     pub headers: Vec<(String, String)>,
 }
 
@@ -223,7 +223,14 @@ impl std::fmt::Debug for HttpClientConfig {
                 "bearer_token",
                 &self.bearer_token.as_ref().map(|_| "<redacted>"),
             )
-            .field("headers", &self.headers)
+            .field(
+                "headers",
+                &self
+                    .headers
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>(),
+            )
             .finish()
     }
 }
@@ -279,7 +286,10 @@ mod tests {
             .with_max_json_response_size(1024)
             .with_bearer_token("tok")
             .with_header("X-Tenant", "acme");
-        assert!(!format!("{config:?}").contains("tok\""));
+        let shown = format!("{config:?}");
+        assert!(!shown.contains("\"tok\""), "{shown}");
+        assert!(!shown.contains("acme"), "{shown}");
+        assert!(shown.contains("X-Tenant"), "{shown}");
         let rmcp = config
             .into_rmcp("t", "http://127.0.0.1:1/mcp".into())
             .unwrap();
