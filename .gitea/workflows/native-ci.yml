@@ -53,7 +53,9 @@ jobs:
       # RCH gives compilation five minutes by default. Cold workspace Clippy
       # reached that limit on the native worker (#3658). Bound this compile
       # separately from the Cargo tests and the outer workflow deadline.
-      - run: RCH_BUILD_TIMEOUT_SEC=900 CARGO_HTTP_TIMEOUT=600 cargo clippy --workspace --offline --all-targets -- -D warnings
+      - run: CARGO_HTTP_TIMEOUT=600 cargo clippy --workspace --offline --all-targets -- -D warnings
+        env:
+          RCH_BUILD_TIMEOUT_SEC: "900"
       - run: CARGO_HTTP_TIMEOUT=600 cargo build --workspace --offline
       # Deliberate scope: the workspace `--lib` command remains the stable baseline.
       # Targeted package-default runner/companion commands close known deterministic contract gaps.
