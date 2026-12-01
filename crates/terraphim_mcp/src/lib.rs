@@ -17,9 +17,12 @@
 //!   [`terraphim_tools::ToolContext::cancelled`]. Every `tools/call` carries
 //!   its [`terraphim_tools::RequestMetadata`] (the transport and, over HTTP,
 //!   the request's headers), read through
-//!   [`terraphim_tools::ToolContext::request`]. Transports: stdio and, with
-//!   the `http-server` feature, streamable HTTP. rmcp 3 no longer has the
-//!   legacy SSE transport.
+//!   [`terraphim_tools::ToolContext::request`]. Transports: stdio
+//!   ([`server::McpServer::serve_stdio`]), any caller-provided byte stream
+//!   ([`server::McpServer::serve_io`], which also documents how to keep
+//!   stray stdout output out of the JSON-RPC stream) and, with the
+//!   `http-server` feature, streamable HTTP. rmcp 3 no longer has the legacy
+//!   SSE transport.
 //! - [`client`]: connects to an external MCP server (a spawned process or,
 //!   with the `http-client` feature, a streamable HTTP endpoint) and registers
 //!   its tools into a [`terraphim_tools::ToolRegistry`] as open-world specs
