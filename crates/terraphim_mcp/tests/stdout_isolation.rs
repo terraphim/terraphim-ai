@@ -133,7 +133,10 @@ mod unix {
 
         // Hang up; the child's session ends and the child exits cleanly.
         let received = session.finish().await;
-        let status = child.wait().await.unwrap();
+        let status = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait())
+            .await
+            .expect("the child exits once the client hangs up")
+            .unwrap();
         let stderr = stderr_reader.await.unwrap();
         assert!(
             status.success(),
@@ -175,13 +178,31 @@ fn main() {
         std::process::exit(code);
     }
 
+    // Honour the libtest arguments that matter without a harness: `--list`,
+    // `--ignored` (this test is not ignored) and a name filter.
+    const NAME: &str = "junk_on_stdout_never_reaches_the_protocol_pipe";
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--list") {
+        println!("{NAME}: test");
+        return;
+    }
+    let filtered_out = args.iter().any(|arg| arg == "--ignored")
+        || args
+            .iter()
+            .filter(|arg| !arg.starts_with('-'))
+            .any(|filter| !NAME.contains(filter.as_str()));
+    if filtered_out {
+        println!("running 0 tests");
+        return;
+    }
+
     println!("running 1 test");
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(unix::parent());
-    println!("test junk_on_stdout_never_reaches_the_protocol_pipe ... ok");
+    println!("test {NAME} ... ok");
 }
 
 #[cfg(not(unix))]
