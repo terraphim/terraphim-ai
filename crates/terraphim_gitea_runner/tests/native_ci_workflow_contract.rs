@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use terraphim_gitea_runner::TaxonomyPlanner;
-use terraphim_gitea_runner::policy::PolicyPlanner;
+use terraphim_gitea_runner::policy::{CommandRoute, PolicyPlanner};
 use terraphim_github_runner::parse_single_workflow_yaml;
 
 /// Repository-root-relative path to the authoritative workflow.
@@ -46,6 +46,44 @@ async fn native_ci_workflow_compiles_under_the_default_runner_policy() {
              invoke repository scripts as `bash ./scripts/<name>.sh`",
         );
     assert!(!plan.routes.is_empty());
+}
+
+/// Both native lint lanes must give workspace Clippy longer than the RCH
+/// five-minute compile default, within the twenty-minute standalone lint job.
+/// Changing a lint budget must not also change a test or build step.
+#[tokio::test]
+async fn workspace_clippy_has_its_own_remote_compile_budget() {
+    for lane in ["native-ci.yml", "native-clippy.yml"] {
+        let yaml = std::fs::read_to_string(workflow_path().with_file_name(lane)).unwrap();
+        // The deployed env-prefixed command uses the host's Cargo shim. Bare
+        // Cargo exercises the explicit RCH rewrite with the same step environment.
+        let bare_cargo = yaml.replace("CARGO_HTTP_TIMEOUT=600 cargo clippy", "cargo clippy");
+        for (input, expected_route) in [
+            (&yaml, CommandRoute::Host),
+            (&bare_cargo, CommandRoute::Rch),
+        ] {
+            let plan = TaxonomyPlanner::default_policy(true)
+                .compile(parse_single_workflow_yaml(input).unwrap())
+                .await
+                .unwrap();
+            let mut lint_steps = 0;
+            for (route, step) in plan.routes.iter().zip(&plan.workflow.steps) {
+                let budget = step.environment.get("RCH_BUILD_TIMEOUT_SEC");
+                if step.command.contains("cargo clippy --workspace") {
+                    assert_eq!(*route, expected_route);
+                    lint_steps += 1;
+                    let seconds = budget
+                        .expect("RCH needs a process-level compile budget")
+                        .parse::<u32>()
+                        .unwrap();
+                    assert!((301..1200).contains(&seconds), "{lane}");
+                } else {
+                    assert_eq!(budget, None, "unexpected compile budget on {}", step.name);
+                }
+            }
+            assert_eq!(lint_steps, 1, "{lane} must run workspace Clippy");
+        }
+    }
 }
 
 /// The workflow must be dispatchable for exact-SHA verification and must cover

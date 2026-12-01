@@ -50,7 +50,12 @@ jobs:
       # runner already resolves both registries online, so the resolver issue
       # above no longer applies; the --offline steps below stay unchanged.
       - run: CARGO_HTTP_TIMEOUT=600 CARGO_NET_RETRY=5 cargo fetch --locked
+      # RCH gives compilation five minutes by default. Cold workspace Clippy
+      # reached that limit on the native worker (#3658). Bound this compile
+      # separately from the Cargo tests and the outer workflow deadline.
       - run: CARGO_HTTP_TIMEOUT=600 cargo clippy --workspace --offline --all-targets -- -D warnings
+        env:
+          RCH_BUILD_TIMEOUT_SEC: "900"
       - run: CARGO_HTTP_TIMEOUT=600 cargo build --workspace --offline
       # Deliberate scope: the workspace `--lib` command remains the stable baseline.
       # Targeted package-default runner/companion commands close known deterministic contract gaps.
