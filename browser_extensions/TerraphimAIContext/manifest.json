@@ -3,13 +3,16 @@
   "name": "Terraphim AI Context",
   "short_name": "Terraphim",
   "description": "Searches for the selected text in Terraphim AI, Atomic Server or Logseq",
-  "version": "0.0.2",
-  "minimum_chrome_version": "38",
+  "version": "0.0.3",
+  "minimum_chrome_version": "102",
   "permissions": [
     "contextMenus",
     "tabs",
     "storage",
-    "notifications"
+    "notifications",
+    "activeTab",
+    "scripting",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "http://localhost/*",
@@ -28,5 +31,14 @@
   },
   "action": {
     "default_popup": "background.html"
+  },
+  "commands": {
+    "capture-linked-task": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y",
+        "mac": "Command+Shift+Y"
+      },
+      "description": "Capture selection as a linked task"
+    }
   }
 }
