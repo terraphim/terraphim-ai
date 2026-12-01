@@ -387,7 +387,10 @@ impl McpServer {
     ///
     /// Do this before anything else can print, and before any thread that
     /// might print is started. The client then sees only JSON-RPC on its
-    /// end of the pipe, and the stray output appears among the logs.
+    /// end of the pipe, and the stray output appears among the logs. (The
+    /// snippet is not compiled here because `rustix` is not a dependency of
+    /// this crate; `tests/stdout_isolation.rs` runs exactly these steps in a
+    /// real child process.)
     ///
     /// The same call serves an in-process session over
     /// [`tokio::io::duplex`] halves, or a socket split into its read and
