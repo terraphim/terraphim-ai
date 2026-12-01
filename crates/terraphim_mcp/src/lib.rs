@@ -14,7 +14,10 @@
 //!   [`terraphim_tools::ToolOutput::structured_content`], an
 //!   [`server::AnnotationPolicy`] choosing which tools list their hints, and
 //!   request cancellation passed to tools through
-//!   [`terraphim_tools::ToolContext::cancelled`]. Transports: stdio and, with
+//!   [`terraphim_tools::ToolContext::cancelled`]. Every `tools/call` carries
+//!   its [`terraphim_tools::RequestMetadata`] (the transport and, over HTTP,
+//!   the request's headers), read through
+//!   [`terraphim_tools::ToolContext::request`]. Transports: stdio and, with
 //!   the `http-server` feature, streamable HTTP. rmcp 3 no longer has the
 //!   legacy SSE transport.
 //! - [`client`]: connects to an external MCP server (a spawned process or,
@@ -36,7 +39,10 @@
 //!   a directory through the extension points).
 //! - `http-server` (default): [`server::McpServer::serve_http`] and
 //!   [`server::McpServer::http_router`].
-//! - `http-client` (default): [`client::McpClient::connect_http`].
+//! - `http-client` (default): [`client::McpClient::connect_http`] and
+//!   [`client::McpClient::connect_http_with`], configured by
+//!   [`client::HttpClientConfig`] (bearer token, extra headers and the
+//!   response size limit).
 
 #![forbid(unsafe_code)]
 

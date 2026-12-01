@@ -10,6 +10,7 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
+use crate::request::RequestMetadata;
 use crate::result::{ToolError, ToolResult};
 use crate::spec::ToolSpec;
 use crate::tools::autocomplete::AutocompleteState;
@@ -58,12 +59,22 @@ pub trait Tool: Send + Sync {
 /// [`ToolContext::is_cancelled`] or awaits [`ToolContext::cancelled`] at the
 /// points where stopping is safe. A context without a token is never
 /// cancelled.
+///
+/// # Request metadata
+///
+/// A protocol edge attaches the [`RequestMetadata`] of each call it runs
+/// ([`ToolContext::with_request`]): the transport the call arrived on and,
+/// for HTTP, the request's headers. A tool reads it with
+/// [`ToolContext::request`], for example to forward the caller's bearer
+/// token or to refuse an anonymous remote write. A context made in-process,
+/// not by a protocol edge, has none.
 #[derive(Clone)]
 pub struct ToolContext {
     pub(crate) autocomplete: Arc<RwLock<AutocompleteState>>,
     pub(crate) catalogue: Arc<Vec<terraphim_types::McpToolEntry>>,
     grants: Arc<BTreeSet<String>>,
     cancellation: Option<CancellationToken>,
+    request: Option<RequestMetadata>,
     #[cfg(feature = "native")]
     pub(crate) native: crate::tools::native::NativeContext,
 }
@@ -80,6 +91,7 @@ impl Default for ToolContext {
                     .collect(),
             ),
             cancellation: None,
+            request: None,
             #[cfg(feature = "native")]
             native: Default::default(),
         }
@@ -144,6 +156,19 @@ impl ToolContext {
         }
     }
 
+    /// This context, with `request` as the metadata of the calls run in it.
+    /// Replaces any earlier metadata.
+    pub fn with_request(mut self, request: RequestMetadata) -> Self {
+        self.request = Some(request);
+        self
+    }
+
+    /// The metadata of the call: its transport and, for HTTP, its headers.
+    /// `None` when the call did not come through a protocol edge.
+    pub fn request(&self) -> Option<&RequestMetadata> {
+        self.request.as_ref()
+    }
+
     /// `Ok(())` if the context grants the capability `spec` needs, else
     /// [`ToolError::PermissionDenied`]. [`ToolRegistry::call`] checks this
     /// before every call; a [`Tool`] that forwards calls outside this process
@@ -162,7 +187,9 @@ impl ToolContext {
 
 impl std::fmt::Debug for ToolContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ToolContext").finish_non_exhaustive()
+        f.debug_struct("ToolContext")
+            .field("request", &self.request)
+            .finish_non_exhaustive()
     }
 }
 

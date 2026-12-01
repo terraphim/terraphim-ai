@@ -51,10 +51,12 @@ compile_error!("enable the `pure` or `native` feature of terraphim_tools");
 
 mod args;
 mod registry;
+mod request;
 mod result;
 mod spec;
 mod tools;
 
 pub use registry::{RegistryError, Tool, ToolContext, ToolRegistry};
+pub use request::{HttpHeaders, RequestMetadata, Transport};
 pub use result::{Content, ResourceText, ToolError, ToolOutput, ToolResult};
 pub use spec::{ToolAnnotations, ToolSpec, capability};

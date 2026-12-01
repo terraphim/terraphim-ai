@@ -14,7 +14,11 @@
 //!   a [`ToolError`] is a JSON-RPC error. A tool the profile hides answers as
 //!   an unknown tool does. The tool runs in a clone of the server's
 //!   [`ToolContext`] carrying the request's cancellation signal (see
-//!   [`ToolContext::cancelled`]).
+//!   [`ToolContext::cancelled`]) and its [`RequestMetadata`] (see
+//!   [`ToolContext::request`]): [`Transport::Stdio`](terraphim_tools::Transport::Stdio)
+//!   with no headers over stdio,
+//!   [`Transport::Http`](terraphim_tools::Transport::Http) with the HTTP
+//!   request's headers over streamable HTTP.
 //! - `resources/list` and `resources/read` forward to the provider; without
 //!   one they are unknown methods.
 //!
@@ -43,7 +47,7 @@ use rmcp::model::{
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::Value;
-use terraphim_tools::{ToolContext, ToolError, ToolRegistry, ToolSpec};
+use terraphim_tools::{RequestMetadata, ToolContext, ToolError, ToolRegistry, ToolSpec};
 
 #[cfg(feature = "http-server")]
 pub use http::HttpConfig;
@@ -312,7 +316,8 @@ impl McpServer {
     }
 
     /// Run a call as `tools/call` does: profile, gate, then the registry,
-    /// in the server's [`ToolContext`] (which has no cancellation signal).
+    /// in the server's [`ToolContext`] as given: no cancellation signal, and
+    /// no [`RequestMetadata`] unless the host attached one.
     pub async fn call(
         &self,
         name: &str,
@@ -389,7 +394,12 @@ impl ServerHandler for McpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let args = Value::Object(request.arguments.unwrap_or_default());
-        let ctx = self.inner.ctx.clone().with_cancellation(context.ct);
+        let ctx = self
+            .inner
+            .ctx
+            .clone()
+            .with_request(request_metadata(&context))
+            .with_cancellation(context.ct);
         convert::output_to_result(self.call_in(&request.name, args, &ctx).await).map(Into::into)
     }
 
@@ -429,4 +439,24 @@ impl ServerHandler for McpServer {
             .map(|contents| convert::contents_to_result(contents).into())
             .map_err(convert::resource_error_to_mcp)
     }
+}
+
+/// The metadata of the request `context` belongs to. rmcp's streamable HTTP
+/// server puts the HTTP request's head into every request's extensions; a
+/// request without one arrived on stdio, the only other transport
+/// [`McpServer`] serves.
+fn request_metadata(context: &RequestContext<RoleServer>) -> RequestMetadata {
+    #[cfg(feature = "http-server")]
+    if let Some(parts) = context.extensions.get::<axum::http::request::Parts>() {
+        return RequestMetadata::http(
+            parts
+                .headers
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_bytes()))
+                .collect(),
+        );
+    }
+    #[cfg(not(feature = "http-server"))]
+    let _ = context;
+    RequestMetadata::stdio()
 }
