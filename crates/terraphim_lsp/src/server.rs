@@ -219,6 +219,14 @@ struct OpenDocument {
     generation: u64,
 }
 
+impl OpenDocument {
+    /// Whether this document, open as `uri`, is an Acora program
+    /// ([`acora::is_program`]).
+    fn is_acora_program(&self, uri: &Url) -> bool {
+        acora::is_program(&self.language_id, uri)
+    }
+}
+
 /// A "Make the cuts" edit sent to the client with `workspace/applyEdit`.
 ///
 /// The preview ends when the client confirms the edit (`applied: true`) and
@@ -639,13 +647,40 @@ impl TerraphimLspServer {
             .unwrap_or_else(PoisonError::into_inner) = settings;
     }
 
-    /// The current text of an open document.
-    async fn document_text(&self, uri: &Url) -> Option<String> {
-        self.documents
-            .read()
-            .await
+    /// Whether `uri` is an Acora program ([`acora::is_program`]): by the
+    /// language identifier it was opened with, or by its name (the only
+    /// evidence for a document that is not open).
+    async fn is_acora_program(&self, uri: &Url) -> bool {
+        let documents = self.documents.read().await;
+        let language_id = documents
             .get(uri)
-            .map(|document| document.text.clone())
+            .map_or("", |document| document.language_id.as_ref());
+        acora::is_program(language_id, uri)
+    }
+
+    /// The open document `uri` when the prose features apply to it: `None`
+    /// for an Acora program, whose text they would misread and could delete,
+    /// and for a document that is not open.
+    async fn prose_document(&self, uri: &Url) -> Option<OpenDocument> {
+        let documents = self.documents.read().await;
+        documents
+            .get(uri)
+            .filter(|document| !document.is_acora_program(uri))
+            .cloned()
+    }
+
+    /// The single argument of a prose command, refused with `InvalidParams`
+    /// when its document is an Acora program. Every command is parsed here,
+    /// so a client that sends one directly is refused before it runs.
+    async fn prose_argument<T>(&self, command: &str, arguments: Vec<Value>) -> Result<T>
+    where
+        T: serde::de::DeserializeOwned + commands::DocumentCommand,
+    {
+        let argument: T = commands::single_argument(command, arguments)?;
+        if self.is_acora_program(argument.uri()).await {
+            return Err(commands::not_prose(command, argument.uri()));
+        }
+        Ok(argument)
     }
 
     /// Record the latest text and version of a document. Requested Lab
@@ -743,6 +778,11 @@ impl TerraphimLspServer {
     /// overtaken by an edit or a newer request are dropped; whatever
     /// overtook them recomputes.
     async fn refresh_lab_and_publish(&self, uri: &Url) {
+        if self.is_acora_program(uri).await {
+            // No Lab run on a program; what the Acora mode holds is pushed.
+            self.push_open(uri).await;
+            return;
+        }
         let job = {
             let documents = self.documents.read().await;
             documents.get(uri).map(|document| self.lab_job(document))
@@ -1140,6 +1180,9 @@ impl TerraphimLspServer {
         // automatic rewrites of the same snapshot before sending anything.
         if !self.apply_edit.load(Ordering::Relaxed) || !self.versioned_edits.load(Ordering::Relaxed)
         {
+            return;
+        }
+        if self.is_acora_program(uri).await {
             return;
         }
         // Snapshot, computation and reservation share one lock. No task can
@@ -2180,9 +2223,10 @@ impl LanguageServer for TerraphimLspServer {
     }
 
     async fn folding_range(&self, params: FoldingRangeParams) -> Result<Option<Vec<FoldingRange>>> {
-        let Some(text) = self.document_text(&params.text_document.uri).await else {
+        let Some(document) = self.prose_document(&params.text_document.uri).await else {
             return Ok(None);
         };
+        let text = document.text;
         let fold = split_annotation_block(&text)
             .block
             .and_then(|block| block.fold_lines(&text));
@@ -2241,7 +2285,7 @@ impl LanguageServer for TerraphimLspServer {
         let uri = params.text_document_position_params.text_document.uri;
         let position = params.text_document_position_params.position;
 
-        let Some(document) = self.documents.read().await.get(&uri).cloned() else {
+        let Some(document) = self.prose_document(&uri).await else {
             return Ok(None);
         };
         let text = document.text;
@@ -2343,7 +2387,7 @@ impl LanguageServer for TerraphimLspServer {
             return Ok(None);
         }
         let uri = params.text_document.uri;
-        let Some(document) = self.documents.read().await.get(&uri).cloned() else {
+        let Some(document) = self.prose_document(&uri).await else {
             return Ok(None);
         };
         let mut actions = Vec::new();
@@ -2383,53 +2427,73 @@ impl LanguageServer for TerraphimLspServer {
         if !self.settings().inlay_hints {
             return Ok(None);
         }
-        let Some(text) = self.document_text(&params.text_document.uri).await else {
+        let Some(document) = self.prose_document(&params.text_document.uri).await else {
             return Ok(None);
         };
-        let hints = self.inlay_hints(&text, params.range);
+        let hints = self.inlay_hints(&document.text, params.range);
         Ok((!hints.is_empty()).then_some(hints))
     }
 
     async fn execute_command(&self, params: ExecuteCommandParams) -> Result<Option<Value>> {
         match params.command.as_str() {
             commands::ADD_ALTERNATIVE => {
-                let args = commands::single_argument(&params.command, params.arguments)?;
+                let args = self
+                    .prose_argument(&params.command, params.arguments)
+                    .await?;
                 self.add_alternative(args).await
             }
             commands::LAB_MARK => {
-                let args = commands::single_argument(&params.command, params.arguments)?;
+                let args = self
+                    .prose_argument(&params.command, params.arguments)
+                    .await?;
                 self.lab_mark(args).await
             }
             commands::LAB_CLEAR => {
-                let args = commands::single_argument(&params.command, params.arguments)?;
+                let args = self
+                    .prose_argument(&params.command, params.arguments)
+                    .await?;
                 self.lab_clear(args).await
             }
             commands::TRIM_PREVIEW => {
-                let args = commands::single_argument(&params.command, params.arguments)?;
+                let args = self
+                    .prose_argument(&params.command, params.arguments)
+                    .await?;
                 self.trim_preview(args).await
             }
             commands::TRIM_CLEAR => {
-                let args = commands::single_argument(&params.command, params.arguments)?;
+                let args = self
+                    .prose_argument(&params.command, params.arguments)
+                    .await?;
                 self.trim_clear(args).await
             }
             commands::TRIM_KEEP => {
-                let args = commands::single_argument(&params.command, params.arguments)?;
+                let args = self
+                    .prose_argument(&params.command, params.arguments)
+                    .await?;
                 self.trim_keep(args).await
             }
             commands::TRIM_MAKE_CUTS => {
-                let args = commands::single_argument(&params.command, params.arguments)?;
+                let args = self
+                    .prose_argument(&params.command, params.arguments)
+                    .await?;
                 self.trim_make_cuts(args).await
             }
             commands::TRIM_NEXT => {
-                let args = commands::single_argument(&params.command, params.arguments)?;
+                let args = self
+                    .prose_argument(&params.command, params.arguments)
+                    .await?;
                 self.trim_next(args).await
             }
             commands::EXPORT => {
-                let args = commands::single_argument(&params.command, params.arguments)?;
+                let args = self
+                    .prose_argument(&params.command, params.arguments)
+                    .await?;
                 self.export(args).await
             }
             commands::EXPORT_KNOWLEDGE_GRAPH => {
-                let args = commands::single_argument(&params.command, params.arguments)?;
+                let args = self
+                    .prose_argument(&params.command, params.arguments)
+                    .await?;
                 self.export_graph(args).await
             }
             other => Err(commands::invalid_params(format!(
@@ -2442,9 +2506,10 @@ impl LanguageServer for TerraphimLspServer {
         let uri = params.text_document_position.text_document.uri;
         let position = params.text_document_position.position;
 
-        let Some(text) = self.document_text(&uri).await else {
+        let Some(document) = self.prose_document(&uri).await else {
             return Ok(None);
         };
+        let text = document.text;
 
         let word = word_at_position(&text, position);
         let items = build_completions(&self.kg().thesaurus, &word);
@@ -2545,7 +2610,13 @@ impl Publisher {
     /// findings, Lab marks, trim candidates and, in the opt-in Acora mode,
     /// what the Acora compiler last reported for this file. Pushed and pulled
     /// diagnostics both come from here, so they always agree.
+    ///
+    /// An Acora program gets the last of these and nothing else: the rest
+    /// read a document as prose.
     fn diagnostics_for(&self, uri: &Url, document: &OpenDocument) -> Vec<Diagnostic> {
+        if document.is_acora_program(uri) {
+            return self.acora_diagnostics(uri);
+        }
         let text = document.text.as_str();
         let settings = self.settings();
         let analysis = analyse_kg_document(text, &self.kg().engine);

@@ -244,6 +244,14 @@ until their `*.clear` command. Ghost hints and unknown-term warnings follow
 Off unless `acora.enabled` is `true`. The server re-implements no Acora
 rule: every diagnostic is what `acorac check --json` printed.
 
+**Programs are not prose.** A document opened with the language identifier
+`acora`, or named `*.acora`, is an Acora program whether the mode is on or
+off. It gets no hover, inlay hint, completion, folding range or code action,
+no Lab run and no diagnostic other than the compiler's, and every
+`workspace/executeCommand` command that names it is refused with
+`InvalidParams`, so no edit of program text is ever offered or sent. The
+Markdown files of a module are prose and keep every feature.
+
 **Which documents.** A `.acora` document is checked as its own entry. A
 Markdown document is checked when it belongs to an Acora module: an entry in
 its directory, or in one of the four directories above it, names it in a
@@ -291,8 +299,9 @@ if the file is not open, it is attached to the pull of an open document of
 the module as a related document (`relatedDocuments`; an empty one withdraws
 it once it is fixed or the mode is turned off), and
 `interFileDependencies` is advertised when the mode is on at `initialize`.
-Acora diagnostics are added to the server's other diagnostics for the same
-document; neither replaces the other.
+On a Markdown file of a module, Acora diagnostics are added to the server's
+other diagnostics for the same document; neither replaces the other. An
+Acora program has no other diagnostics (see "Programs are not prose" above).
 
 **When the module cannot be checked.** This is never shown as a clean
 result. The entry gets one Error on its first line, and

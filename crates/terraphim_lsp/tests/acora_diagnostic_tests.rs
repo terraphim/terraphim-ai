@@ -825,8 +825,13 @@ async fn acora_and_terraphim_diagnostics_share_a_document() {
         return;
     };
     let module = Module::copy_of_policy_example(&checkout);
-    let text = module.replace("ops.acora", "import std;", "import nosuch;");
-    let entry = module.uri("ops.acora");
+    // A Markdown file of the module: prose, which the mode also checks. (An
+    // Acora program gets the compiler's diagnostic alone, #3648; see
+    // `acora_prose_gate_tests.rs`.)
+    let original = module.read("commands.md");
+    let text = format!("{original}verb:: again\n");
+    module.write("commands.md", &text);
+    let entry = module.uri("commands.md");
     let unknown = |diagnostics: &[Diagnostic]| -> Vec<Diagnostic> {
         diagnostics
             .iter()
@@ -861,7 +866,8 @@ async fn acora_and_terraphim_diagnostics_share_a_document() {
     assert_eq!(latest.len(), expected.len() + 1);
 
     // Fixing the Acora error leaves the others exactly as they were.
-    let fixed = module.replace("ops.acora", "import nosuch;", "import std;");
+    module.write("commands.md", &original);
+    let fixed = original;
     pulling.change(&entry, &fixed, 2).await;
     pulling.save(&entry).await;
     let items = pulling.pull(&entry).await.0;

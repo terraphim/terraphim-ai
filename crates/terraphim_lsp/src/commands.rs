@@ -205,6 +205,42 @@ pub struct DocumentArgs {
     pub uri: Url,
 }
 
+/// The arguments of a command that acts on one document. Every command
+/// does, so the server can refuse a document it must not touch before any
+/// command runs.
+pub trait DocumentCommand {
+    /// The document the command acts on.
+    fn uri(&self) -> &Url;
+}
+
+macro_rules! document_commands {
+    ($($arguments:ty),* $(,)?) => {$(
+        impl DocumentCommand for $arguments {
+            fn uri(&self) -> &Url {
+                &self.uri
+            }
+        }
+    )*};
+}
+
+document_commands!(
+    AddAlternativeArgs,
+    LabMarkArgs,
+    TrimPreviewArgs,
+    TrimKeepArgs,
+    TrimMakeCutsArgs,
+    TrimNextArgs,
+    ExportArgs,
+    DocumentArgs,
+);
+
+/// The refusal of a prose command on an Acora program.
+pub fn not_prose(command: &str, uri: &Url) -> Error {
+    invalid_params(format!(
+        "{command} applies to prose; {uri} is an Acora program"
+    ))
+}
+
 /// Parse a command's single object argument.
 pub fn single_argument<T: serde::de::DeserializeOwned>(
     command: &str,
