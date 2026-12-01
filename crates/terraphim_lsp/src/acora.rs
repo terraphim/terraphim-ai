@@ -536,6 +536,24 @@ pub fn is_entry(path: &Path) -> bool {
     has_extension(path, &["acora"])
 }
 
+/// The language identifier editors give an Acora program.
+pub const LANGUAGE_ID: &str = "acora";
+
+/// Whether a document is an Acora program rather than prose: it was opened
+/// with the language identifier [`LANGUAGE_ID`], or it is named as an entry
+/// ([`is_entry`], what the mode itself checks as a program). Pass an empty
+/// `language_id` for a document that is not open.
+///
+/// The Markdown files of an Acora module are prose and are not programs,
+/// although the mode checks them.
+pub fn is_program(language_id: &str, uri: &Url) -> bool {
+    language_id == LANGUAGE_ID
+        || is_entry(
+            &uri.to_file_path()
+                .unwrap_or_else(|()| PathBuf::from(uri.path())),
+        )
+}
+
 fn is_markdown(path: &Path) -> bool {
     has_extension(path, &["md", "markdown"])
 }
