@@ -63,6 +63,10 @@ pub enum Commands {
         #[arg(long)]
         session_id: String,
     },
+    /// Serve the RLM tools as an MCP server over stdin and stdout, in one
+    /// session created at startup (the default for calls without `session_id`)
+    #[cfg(feature = "mcp-server")]
+    Mcp,
 }
 
 /// Session management actions.
