@@ -11,13 +11,18 @@
 //! what a host builds on the protocol-free extension points instead: the
 //! directory's files as resources and two tools with output schemas and
 //! annotations (see [`resources`]). Without it the harness serves tools only.
+//!
+//! `--request-echo` serves only the `request_echo` tool (see
+//! [`request_echo`]), which answers with the request metadata its call sees.
 
+mod request_echo;
 mod resources;
 
 use std::path::PathBuf;
 
 use terraphim_mcp::server::startup::{self, AgentToolsDisabled, ConfigProfile};
-use terraphim_mcp::server::{AnnotationPolicy, McpServer};
+use terraphim_mcp::server::{AnnotationPolicy, McpServer, ServerIdentity};
+use terraphim_tools::{ToolContext, ToolRegistry};
 
 #[derive(Debug)]
 struct Args {
@@ -26,6 +31,7 @@ struct Args {
     config_dir: Option<PathBuf>,
     resources_dir: Option<PathBuf>,
     resources_page_size: usize,
+    request_echo: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -35,6 +41,7 @@ fn parse_args() -> Result<Args, String> {
         config_dir: None,
         resources_dir: None,
         resources_page_size: 50,
+        request_echo: false,
     };
     let mut argv = std::env::args().skip(1);
     while let Some(arg) = argv.next() {
@@ -47,6 +54,7 @@ fn parse_args() -> Result<Args, String> {
                 }
             }
             "-v" | "--verbose" => args.verbose = true,
+            "--request-echo" => args.request_echo = true,
             "--config-dir" => {
                 args.config_dir = Some(argv.next().ok_or("--config-dir needs a directory")?.into());
             }
@@ -90,6 +98,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .without_time()
         .with_writer(std::io::stderr)
         .init();
+
+    if args.request_echo {
+        let mut registry = ToolRegistry::new();
+        registry.register(request_echo::RequestEcho::new())?;
+        let ctx = ToolContext::new().with_grants([request_echo::CAPABILITY]);
+        McpServer::builder(registry, ctx)
+            .identity(ServerIdentity::new(
+                "terraphim_tools_mcp_harness",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .build()
+            .serve_stdio()
+            .await?;
+        return Ok(());
+    }
 
     let config = startup::resolve_config(args.profile, args.config_dir.as_deref())?;
     const NAME: &str = "terraphim_tools_mcp_harness";

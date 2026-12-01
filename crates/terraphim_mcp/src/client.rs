@@ -85,12 +85,235 @@ pub enum ClientError {
         /// Why.
         message: String,
     },
+    /// The server's response to `initialize` was larger than
+    /// [`HttpClientConfig::max_json_response_size`], so the client stopped
+    /// reading it and did not connect.
+    #[cfg(feature = "http-client")]
+    #[error("MCP handshake with `{label}` failed: the response exceeded {max_size} bytes")]
+    ResponseTooLarge {
+        /// The server's label.
+        label: String,
+        /// The limit it exceeded, in bytes.
+        max_size: usize,
+    },
+    /// An [`HttpClientConfig`] header is not a valid HTTP header.
+    #[error("invalid HTTP header `{name}` for `{label}`: {message}")]
+    InvalidHeader {
+        /// The server's label.
+        label: String,
+        /// The header's name.
+        name: String,
+        /// Why.
+        message: String,
+    },
     /// Registering a tool failed, for example its name is taken.
     #[error(transparent)]
     Registry(#[from] RegistryError),
 }
 
 type Connection = RunningService<RoleClient, ()>;
+
+/// Settings of a streamable HTTP client connection
+/// ([`McpClient::connect_http_with`]).
+///
+/// The default keeps every rmcp default. Read
+/// [`HttpClientConfig::max_json_response_size`] of
+/// `HttpClientConfig::default()` (or
+/// [`HttpClientConfig::DEFAULT_MAX_JSON_RESPONSE_SIZE`]) for the response
+/// size limit a client gets without configuring one. `Debug` redacts the
+/// bearer token.
+#[cfg(feature = "http-client")]
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HttpClientConfig {
+    /// The most bytes one complete JSON response body may have, checked
+    /// before decoding (the `initialize` response included). A larger
+    /// response fails the request, and the client stops reading it. Default:
+    /// [`HttpClientConfig::DEFAULT_MAX_JSON_RESPONSE_SIZE`].
+    pub max_json_response_size: usize,
+    /// Sent as `Authorization: Bearer <token>` with every request (the token
+    /// without the `Bearer ` prefix). Default: none.
+    pub bearer_token: Option<String>,
+    /// Extra headers sent with every request, as `(name, value)`. Headers
+    /// the transport sets itself (such as `Mcp-Session-Id` or `Accept`) are
+    /// refused when a request is sent. Default: none.
+    pub headers: Vec<(String, String)>,
+}
+
+#[cfg(feature = "http-client")]
+impl HttpClientConfig {
+    /// rmcp's default limit on a JSON response body: 16 MiB. A test in this
+    /// crate checks it still equals rmcp's own default.
+    pub const DEFAULT_MAX_JSON_RESPONSE_SIZE: usize = 16 * 1024 * 1024;
+
+    /// The default configuration.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set [`HttpClientConfig::max_json_response_size`].
+    pub fn with_max_json_response_size(mut self, bytes: usize) -> Self {
+        self.max_json_response_size = bytes;
+        self
+    }
+
+    /// Set [`HttpClientConfig::bearer_token`].
+    pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {
+        self.bearer_token = Some(token.into());
+        self
+    }
+
+    /// Add one of [`HttpClientConfig::headers`].
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    fn into_rmcp(
+        self,
+        label: &str,
+        url: String,
+    ) -> Result<
+        rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig,
+        ClientError,
+    > {
+        let invalid = |name: &str, message: String| ClientError::InvalidHeader {
+            label: label.to_owned(),
+            name: name.to_owned(),
+            message,
+        };
+        let mut headers = std::collections::HashMap::with_capacity(self.headers.len());
+        for (name, value) in &self.headers {
+            let header_name = http::HeaderName::try_from(name.as_str())
+                .map_err(|e| invalid(name, e.to_string()))?;
+            let header_value = http::HeaderValue::try_from(value.as_str())
+                .map_err(|e| invalid(name, e.to_string()))?;
+            headers.insert(header_name, header_value);
+        }
+        let mut config =
+            rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
+                url,
+            )
+            .custom_headers(headers)
+            .max_json_response_size(self.max_json_response_size);
+        if let Some(token) = self.bearer_token {
+            config = config.auth_header(token);
+        }
+        Ok(config)
+    }
+}
+
+#[cfg(feature = "http-client")]
+impl Default for HttpClientConfig {
+    fn default() -> Self {
+        Self {
+            max_json_response_size: Self::DEFAULT_MAX_JSON_RESPONSE_SIZE,
+            bearer_token: None,
+            headers: Vec::new(),
+        }
+    }
+}
+
+#[cfg(feature = "http-client")]
+impl std::fmt::Debug for HttpClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpClientConfig")
+            .field("max_json_response_size", &self.max_json_response_size)
+            .field(
+                "bearer_token",
+                &self.bearer_token.as_ref().map(|_| "<redacted>"),
+            )
+            .field("headers", &self.headers)
+            .finish()
+    }
+}
+
+/// The response size limit `error` reports exceeding, if that is why the
+/// streamable HTTP handshake failed.
+#[cfg(feature = "http-client")]
+fn response_limit(error: &rmcp::service::ClientInitializeError) -> Option<usize> {
+    use rmcp::service::ClientInitializeError;
+    use rmcp::transport::streamable_http_client::StreamableHttpError;
+    match error {
+        ClientInitializeError::TransportError { error, .. } => {
+            let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error.error.as_ref());
+            while let Some(current) = source {
+                if let Some(StreamableHttpError::<reqwest::Error>::ResponseBodyTooLarge {
+                    max_size,
+                }) = current.downcast_ref()
+                {
+                    return Some(*max_size);
+                }
+                source = current.source();
+            }
+            None
+        }
+        ClientInitializeError::LegacyFallbackFailed { discover, fallback } => {
+            response_limit(discover).or_else(|| response_limit(fallback))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(all(test, feature = "http-client"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_limit_is_rmcps() {
+        let rmcp_default =
+            rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::default();
+        assert_eq!(
+            HttpClientConfig::DEFAULT_MAX_JSON_RESPONSE_SIZE,
+            rmcp_default.max_json_response_size
+        );
+        assert_eq!(
+            HttpClientConfig::default().max_json_response_size,
+            rmcp_default.max_json_response_size
+        );
+    }
+
+    #[test]
+    fn the_config_reaches_rmcp() {
+        let config = HttpClientConfig::new()
+            .with_max_json_response_size(1024)
+            .with_bearer_token("tok")
+            .with_header("X-Tenant", "acme");
+        assert!(!format!("{config:?}").contains("tok\""));
+        let rmcp = config
+            .into_rmcp("t", "http://127.0.0.1:1/mcp".into())
+            .unwrap();
+        assert_eq!(rmcp.max_json_response_size, 1024);
+        assert_eq!(rmcp.auth_header.as_deref(), Some("tok"));
+        assert_eq!(
+            rmcp.custom_headers
+                .get(&http::HeaderName::from_static("x-tenant"))
+                .unwrap(),
+            "acme"
+        );
+        assert_eq!(&*rmcp.uri, "http://127.0.0.1:1/mcp");
+    }
+
+    #[test]
+    fn an_invalid_header_is_refused() {
+        let error = HttpClientConfig::new()
+            .with_header("bad name", "v")
+            .into_rmcp("t", "http://127.0.0.1:1/mcp".into())
+            .unwrap_err();
+        assert!(
+            matches!(&error, ClientError::InvalidHeader { name, .. } if name == "bad name"),
+            "{error}"
+        );
+        let error = HttpClientConfig::new()
+            .with_header("x-ok", "line\nbreak")
+            .into_rmcp("t", "http://127.0.0.1:1/mcp".into())
+            .unwrap_err();
+        assert!(
+            matches!(error, ClientError::InvalidHeader { .. }),
+            "{error}"
+        );
+    }
+}
 
 /// A connection to one external MCP server.
 pub struct McpClient {
@@ -120,16 +343,29 @@ impl McpClient {
     }
 
     /// Connect to a streamable HTTP MCP endpoint, such as
-    /// `http://127.0.0.1:8080/mcp`.
+    /// `http://127.0.0.1:8080/mcp`, with the default [`HttpClientConfig`].
     #[cfg(feature = "http-client")]
     pub async fn connect_http(
         label: impl Into<String>,
         url: impl Into<String>,
     ) -> Result<Self, ClientError> {
+        Self::connect_http_with(label, url, HttpClientConfig::default()).await
+    }
+
+    /// Connect to a streamable HTTP MCP endpoint with `config`: its bearer
+    /// token, extra headers and response size limit apply to every request
+    /// of the session, the `initialize` handshake included.
+    #[cfg(feature = "http-client")]
+    pub async fn connect_http_with(
+        label: impl Into<String>,
+        url: impl Into<String>,
+        config: HttpClientConfig,
+    ) -> Result<Self, ClientError> {
+        let label = label.into();
         let url: String = url.into();
-        let transport =
-            rmcp::transport::StreamableHttpClientTransport::from_uri(Arc::<str>::from(url));
-        Self::connect(label.into(), transport).await
+        let rmcp_config = config.into_rmcp(&label, url)?;
+        let transport = rmcp::transport::StreamableHttpClientTransport::from_config(rmcp_config);
+        Self::connect(label, transport).await
     }
 
     async fn connect<T, E, A>(label: String, transport: T) -> Result<Self, ClientError>
@@ -137,13 +373,19 @@ impl McpClient {
         T: rmcp::transport::IntoTransport<RoleClient, E, A>,
         E: std::error::Error + Send + Sync + 'static,
     {
-        let connection =
-            ().serve(transport)
-                .await
-                .map_err(|e| ClientError::Handshake {
+        let connection = ().serve(transport).await.map_err(|e| {
+            #[cfg(feature = "http-client")]
+            if let Some(max_size) = response_limit(&e) {
+                return ClientError::ResponseTooLarge {
                     label: label.clone(),
-                    message: e.to_string(),
-                })?;
+                    max_size,
+                };
+            }
+            ClientError::Handshake {
+                label: label.clone(),
+                message: e.to_string(),
+            }
+        })?;
         Ok(Self {
             label,
             connection: Arc::new(connection),

@@ -80,7 +80,7 @@ reqwest = { workspace = true, optional = true }
 # them over stdio for the `terraphim_rlm mcp` subcommand (feature `mcp-server`).
 # `registry` is required for publishing, as for terraphim_mcp_search above.
 terraphim_tools = { version = "0.3.0", path = "../terraphim_tools", registry = "terraphim", default-features = false, features = ["pure"], optional = true }
-terraphim_mcp = { version = "0.2.0", path = "../terraphim_mcp", registry = "terraphim", default-features = false, optional = true }
+terraphim_mcp = { version = "0.3.0", path = "../terraphim_mcp", registry = "terraphim", default-features = false, optional = true }
 
 # Utilities
 parking_lot = "0.12"
