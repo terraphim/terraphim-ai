@@ -23,7 +23,7 @@ jobs:
   # Quick change detection
   changes:
     name: Detect Changes
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 1
     outputs:
       rust-changed: ${{ steps.changes.outputs.rust }}
@@ -96,7 +96,7 @@ jobs:
   # Build frontend (frontend-only changes)
   build-frontend:
     name: Build Frontend
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 20
     needs: changes
     if: needs.changes.outputs.frontend-changed == 'true'
@@ -152,11 +152,11 @@ jobs:
           retention-days: 1
 
   # Rust formatting (quick check — no sccache needed)
-  # Optimal stack: bigbox + sccache+SeaweedFS + rch dispatch.
+  # Stack: linux-laptop-gpu runner + local-disk sccache; builds run locally.
   # See .docs/walkthrough-ci-build-pipeline.md.
   rust-format:
     name: Rust Format Check
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 2
     needs: changes
     if: needs.changes.outputs.rust-changed == 'true'
@@ -188,20 +188,13 @@ jobs:
   # Rust linting (clippy) — runs in parallel with rust-format
   rust-clippy:
     name: Rust Clippy
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 10
     needs: changes
     if: needs.changes.outputs.rust-changed == 'true'
     env:
-      RUSTC_WRAPPER: /home/alex/.local/bin/sccache
-      SCCACHE_BUCKET: rust-cache
+      RUSTC_WRAPPER: sccache
       SCCACHE_SERVER_PORT: "4231"
-      SCCACHE_ENDPOINT: http://172.26.0.1:8333
-      SCCACHE_S3_USE_SSL: "false"
-      SCCACHE_REGION: us-east-1
-      SCCACHE_S3_KEY_PREFIX: terraphim-ai
-      AWS_ACCESS_KEY_ID: any
-      AWS_SECRET_ACCESS_KEY: any
 
     steps:
       - name: Fix workspace permissions
@@ -232,8 +225,8 @@ jobs:
 
       - name: sccache start and zero stats
         run: |
-          /home/alex/.local/bin/sccache --start-server || true
-          /home/alex/.local/bin/sccache --zero-stats
+          sccache --start-server || true
+          sccache --zero-stats
 
       - name: Cache Cargo registry and index
         uses: actions/cache@v4
@@ -249,31 +242,24 @@ jobs:
             ${{ runner.os }}-cargo-
 
       - name: Clippy Check
-        run: /home/alex/.local/bin/rch exec -- cargo clippy --workspace --all-targets --features zlob -- -D warnings
+        run: cargo clippy --workspace --all-targets --features zlob -- -D warnings
         env:
           RUST_BACKTRACE: 1
 
       - name: sccache stats
         if: always()
-        run: /home/alex/.local/bin/sccache --show-stats
+        run: sccache --show-stats
 
   # Rust compilation verification — cargo test --no-run catches linker and codegen errors
   rust-compile:
     name: Rust Compile Check
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 15
     needs: changes
     if: needs.changes.outputs.rust-changed == 'true'
     env:
-      RUSTC_WRAPPER: /home/alex/.local/bin/sccache
-      SCCACHE_BUCKET: rust-cache
+      RUSTC_WRAPPER: sccache
       SCCACHE_SERVER_PORT: "4231"
-      SCCACHE_ENDPOINT: http://172.26.0.1:8333
-      SCCACHE_S3_USE_SSL: "false"
-      SCCACHE_REGION: us-east-1
-      SCCACHE_S3_KEY_PREFIX: terraphim-ai
-      AWS_ACCESS_KEY_ID: any
-      AWS_SECRET_ACCESS_KEY: any
 
     steps:
       - name: Fix workspace permissions
@@ -298,6 +284,10 @@ jobs:
 
       - name: Install system dependencies
         run: |
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "No apt-get on this runner host; its build packages are provisioned out of band (linux-laptop-gpu: pacman)."
+            exit 0
+          fi
           sudo apt-get update -qq
           sudo apt-get install -yqq --no-install-recommends libclang-dev clang
 
@@ -308,8 +298,8 @@ jobs:
 
       - name: sccache start and zero stats
         run: |
-          /home/alex/.local/bin/sccache --start-server || true
-          /home/alex/.local/bin/sccache --zero-stats
+          sccache --start-server || true
+          sccache --zero-stats
 
       - name: Cache Cargo registry and index
         uses: actions/cache@v4
@@ -329,29 +319,22 @@ jobs:
 
       - name: Compile workspace (test build — catches all codegen errors)
         run: |
-          /home/alex/.local/bin/rch exec -- cargo test --workspace --all-targets --no-run --features zlob
+          cargo test --workspace --all-targets --no-run --features zlob
 
       - name: sccache stats
         if: always()
-        run: /home/alex/.local/bin/sccache --show-stats
+        run: sccache --show-stats
 
   # Rustdoc documentation check (gate on warnings)
   rustdoc:
     name: Rustdoc Check
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 5
     needs: changes
     if: needs.changes.outputs.rust-changed == 'true'
     env:
-      RUSTC_WRAPPER: /home/alex/.local/bin/sccache
-      SCCACHE_BUCKET: rust-cache
+      RUSTC_WRAPPER: sccache
       SCCACHE_SERVER_PORT: "4231"
-      SCCACHE_ENDPOINT: http://172.26.0.1:8333
-      SCCACHE_S3_USE_SSL: "false"
-      SCCACHE_REGION: us-east-1
-      SCCACHE_S3_KEY_PREFIX: terraphim-ai
-      AWS_ACCESS_KEY_ID: any
-      AWS_SECRET_ACCESS_KEY: any
 
     steps:
       - name: Fix workspace permissions
@@ -381,8 +364,8 @@ jobs:
 
       - name: sccache start and zero stats
         run: |
-          /home/alex/.local/bin/sccache --start-server || true
-          /home/alex/.local/bin/sccache --zero-stats
+          sccache --start-server || true
+          sccache --zero-stats
 
       - name: Cache Cargo registry and index
         uses: actions/cache@v4
@@ -401,16 +384,16 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: |
-          /home/alex/.local/bin/rch exec -- cargo doc --no-deps --workspace --features zlob
+          cargo doc --no-deps --workspace --features zlob
 
       - name: sccache stats
         if: always()
-        run: /home/alex/.local/bin/sccache --show-stats
+        run: sccache --show-stats
 
   # Frontend linting and type checking
   frontend-check:
     name: Frontend Check
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 3
     needs: changes
     if: needs.changes.outputs.frontend-changed == 'true'
@@ -460,20 +443,13 @@ jobs:
   # Quick unit tests for changed code
   rust-tests:
     name: Rust Unit Tests
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 8
     needs: [changes, rust-format, rust-compile]
     if: needs.changes.outputs.rust-changed == 'true' && needs.rust-format.result == 'success' && needs.rust-compile.result == 'success'
     env:
-      RUSTC_WRAPPER: /home/alex/.local/bin/sccache
-      SCCACHE_BUCKET: rust-cache
+      RUSTC_WRAPPER: sccache
       SCCACHE_SERVER_PORT: "4231"
-      SCCACHE_ENDPOINT: http://172.26.0.1:8333
-      SCCACHE_S3_USE_SSL: "false"
-      SCCACHE_REGION: us-east-1
-      SCCACHE_S3_KEY_PREFIX: terraphim-ai
-      AWS_ACCESS_KEY_ID: any
-      AWS_SECRET_ACCESS_KEY: any
 
     steps:
       - name: Fix workspace permissions
@@ -498,6 +474,10 @@ jobs:
 
       - name: Install system dependencies
         run: |
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "No apt-get on this runner host; its build packages are provisioned out of band (linux-laptop-gpu: pacman)."
+            exit 0
+          fi
           sudo apt-get update -qq
           sudo apt-get install -yqq --no-install-recommends libclang-dev clang
 
@@ -509,8 +489,8 @@ jobs:
       - name: sccache start and zero stats
         run: |
 
-          /home/alex/.local/bin/sccache --start-server || true
-          /home/alex/.local/bin/sccache --zero-stats
+          sccache --start-server || true
+          sccache --zero-stats
 
       - name: Cache Cargo registry and index
         uses: actions/cache@v4
@@ -541,31 +521,24 @@ jobs:
           # Run unit tests via nextest (rocksdb feature disabled in CI, zlob enabled for fff-search)
           # slow-timeout/fail-fast live in .config/nextest.toml [profile.default] (inherited by [profile.ci]).
           # Runaway ceiling guarded by scripts/ci-check-nextest-timeout.sh (#2997).
-          /home/alex/.local/bin/rch exec -- cargo nextest run --workspace --profile ci --lib --bins --features zlob
+          cargo nextest run --workspace --profile ci --lib --bins --features zlob
 
       - name: sccache stats
         if: always()
-        run: /home/alex/.local/bin/sccache --show-stats
+        run: sccache --show-stats
 
   # Deterministic flaky-test reproduction (issue #2999).
   # Manual dispatch only: run on PRs touching test code when a flake is reported.
   # Uses [profile.flaky-repro] (serial + retries=5) for reproducible ordering.
   flaky-test-repro:
     name: Flaky Test Reproduction
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 20
     needs: [changes, rust-format]
     if: github.event_name == 'workflow_dispatch' && needs.changes.outputs.rust-changed == 'true' && needs.rust-format.result == 'success'
     env:
-      RUSTC_WRAPPER: /home/alex/.local/bin/sccache
-      SCCACHE_BUCKET: rust-cache
+      RUSTC_WRAPPER: sccache
       SCCACHE_SERVER_PORT: "4231"
-      SCCACHE_ENDPOINT: http://172.26.0.1:8333
-      SCCACHE_S3_USE_SSL: "false"
-      SCCACHE_REGION: us-east-1
-      SCCACHE_S3_KEY_PREFIX: terraphim-ai
-      AWS_ACCESS_KEY_ID: any
-      AWS_SECRET_ACCESS_KEY: any
 
     steps:
       - name: Fix workspace permissions
@@ -590,6 +563,10 @@ jobs:
 
       - name: Install system dependencies
         run: |
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "No apt-get on this runner host; its build packages are provisioned out of band (linux-laptop-gpu: pacman)."
+            exit 0
+          fi
           sudo apt-get update -qq
           sudo apt-get install -yqq --no-install-recommends libclang-dev clang
 
@@ -600,8 +577,8 @@ jobs:
 
       - name: sccache start and zero stats
         run: |
-          /home/alex/.local/bin/sccache --start-server || true
-          /home/alex/.local/bin/sccache --zero-stats
+          sccache --start-server || true
+          sccache --zero-stats
 
       - name: Cache Cargo registry and index
         uses: actions/cache@v4
@@ -634,33 +611,26 @@ jobs:
           TEST_FILTER="${{ github.event.inputs.test-name }}"
           if [[ -n "${TEST_FILTER}" ]]; then
             echo "Reproducing flake with filter: ${TEST_FILTER}"
-            /home/alex/.local/bin/rch exec -- cargo nextest run --workspace --profile flaky-repro --features zlob "${TEST_FILTER}"
+            cargo nextest run --workspace --profile flaky-repro --features zlob "${TEST_FILTER}"
           else
             echo "Running full workspace serially with retries (no filter supplied)"
-            /home/alex/.local/bin/rch exec -- cargo nextest run --workspace --profile flaky-repro --lib --bins --features zlob
+            cargo nextest run --workspace --profile flaky-repro --lib --bins --features zlob
           fi
 
       - name: sccache stats
         if: always()
-        run: /home/alex/.local/bin/sccache --show-stats
+        run: sccache --show-stats
 
   # Ranking regression gate (WIG-1 lead measure)
   ranking-regression-gate:
     name: Ranking Regression Gate
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 5
     needs: changes
     if: needs.changes.outputs.rust-changed == 'true'
     env:
-      RUSTC_WRAPPER: /home/alex/.local/bin/sccache
-      SCCACHE_BUCKET: rust-cache
+      RUSTC_WRAPPER: sccache
       SCCACHE_SERVER_PORT: "4231"
-      SCCACHE_ENDPOINT: http://172.26.0.1:8333
-      SCCACHE_S3_USE_SSL: "false"
-      SCCACHE_REGION: us-east-1
-      SCCACHE_S3_KEY_PREFIX: terraphim-ai
-      AWS_ACCESS_KEY_ID: any
-      AWS_SECRET_ACCESS_KEY: any
 
     steps:
       - name: Fix workspace permissions
@@ -684,8 +654,8 @@ jobs:
 
       - name: sccache start and zero stats
         run: |
-          /home/alex/.local/bin/sccache --start-server || true
-          /home/alex/.local/bin/sccache --zero-stats
+          sccache --start-server || true
+          sccache --zero-stats
 
       - name: Cache Cargo registry and index
         uses: actions/cache@v4
@@ -716,25 +686,18 @@ jobs:
 
       - name: sccache stats
         if: always()
-        run: /home/alex/.local/bin/sccache --show-stats
+        run: sccache --show-stats
 
   # WASM build verification
   wasm-build:
     name: WASM Build Check
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 3
     needs: changes
     if: needs.changes.outputs.rust-changed == 'true'
     env:
-      RUSTC_WRAPPER: /home/alex/.local/bin/sccache
-      SCCACHE_BUCKET: rust-cache
+      RUSTC_WRAPPER: sccache
       SCCACHE_SERVER_PORT: "4231"
-      SCCACHE_ENDPOINT: http://172.26.0.1:8333
-      SCCACHE_S3_USE_SSL: "false"
-      SCCACHE_REGION: us-east-1
-      SCCACHE_S3_KEY_PREFIX: terraphim-ai-wasm
-      AWS_ACCESS_KEY_ID: any
-      AWS_SECRET_ACCESS_KEY: any
 
     steps:
       - name: Fix workspace permissions
@@ -765,8 +728,8 @@ jobs:
       - name: sccache start and zero stats
         run: |
 
-          /home/alex/.local/bin/sccache --start-server || true
-          /home/alex/.local/bin/sccache --zero-stats
+          sccache --start-server || true
+          sccache --zero-stats
 
       - name: Install wasm-pack
         run: |
@@ -776,16 +739,16 @@ jobs:
 
       - name: Build WASM
         run: |
-          /home/alex/.local/bin/rch exec -- ./scripts/build-wasm.sh web dev
+          ./scripts/build-wasm.sh web dev
 
       - name: sccache stats
         if: always()
-        run: /home/alex/.local/bin/sccache --show-stats
+        run: sccache --show-stats
 
   # Security audit
   security-audit:
     name: Security Audit
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 2
     needs: changes
     if: needs.changes.outputs.rust-changed == 'true'
@@ -833,7 +796,7 @@ jobs:
   # Job summary
   pr-summary:
     name: PR Validation Summary
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 1
     needs: [changes, build-frontend, rust-format, rustdoc, rust-clippy, rust-compile, rust-tests, frontend-check, wasm-build, ranking-regression-gate, security-audit]
     if: always()

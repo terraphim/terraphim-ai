@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   setup:
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 15
     outputs:
       cache-key: ${{ steps.cache.outputs.key }}
@@ -66,21 +66,14 @@ jobs:
           fi
       
   lint-and-format:
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 30
     needs: [setup]
-    # Optimal stack: bigbox + sccache+SeaweedFS + rch dispatch.
+    # Stack: linux-laptop-gpu runner + local-disk sccache; builds run locally.
     # See .docs/walkthrough-ci-build-pipeline.md.
     env:
-      RUSTC_WRAPPER: /home/alex/.local/bin/sccache
-      SCCACHE_BUCKET: rust-cache
+      RUSTC_WRAPPER: sccache
       SCCACHE_SERVER_PORT: "4231"
-      SCCACHE_ENDPOINT: http://172.26.0.1:8333
-      SCCACHE_S3_USE_SSL: "false"
-      SCCACHE_REGION: us-east-1
-      SCCACHE_S3_KEY_PREFIX: terraphim-ai
-      AWS_ACCESS_KEY_ID: any
-      AWS_SECRET_ACCESS_KEY: any
       CARGO_INCREMENTAL: "0"
     steps:
       - name: Pre-checkout cleanup
@@ -101,6 +94,10 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "No apt-get on this runner host; its build packages are provisioned out of band (linux-laptop-gpu: pacman)."
+            exit 0
+          fi
           sudo apt-get update -qq
           # Install webkit2gtk packages - try 4.1 first (Ubuntu 22.04+), fall back to 4.0
           sudo apt-get install -yqq --no-install-recommends \
@@ -153,14 +150,12 @@ jobs:
       - name: sccache start and zero stats
         run: |
 
-          /home/alex/.local/bin/sccache --start-server || true
-          /home/alex/.local/bin/sccache --zero-stats
+          sccache --start-server || true
+          sccache --zero-stats
 
       - name: Run format and linting checks
-        # rch exec dispatches the underlying cargo invocations through
-        # rchd's queue, sharing slots with ADF agents.
-        run: /home/alex/.local/bin/rch exec -- ./scripts/ci-check-format.sh
+        run: ./scripts/ci-check-format.sh
 
       - name: sccache stats
         if: always()
-        run: /home/alex/.local/bin/sccache --show-stats
+        run: sccache --show-stats

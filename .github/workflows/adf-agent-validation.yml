@@ -1,8 +1,8 @@
 name: ADF Agent Validation
 
+# Manual only since 2026-12-01: it validates the live ADF orchestrator config
+# on bigbox (/opt/ai-dark-factory), and Actions runners no longer run on bigbox.
 on:
-  schedule:
-    - cron: "0 2 * * *"
   workflow_dispatch:
     inputs:
       config_path:
@@ -25,7 +25,7 @@ env:
 jobs:
   agent-validation:
     name: Validate All ADF Agents
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 30
     steps:
       - name: Checkout code
@@ -50,18 +50,24 @@ jobs:
           fi
 
           if [ -f "$CONFIG_PATH" ]; then
+            set +e
             ./target/release/adf agent validate-all --config "$CONFIG_PATH" --format json $SKIP_MODEL > adf-validation-report.json 2>&1
             EXIT_CODE=$?
+            set -e
             echo "exit_code=$EXIT_CODE" >> $GITHUB_OUTPUT
             echo "report_file=adf-validation-report.json" >> $GITHUB_OUTPUT
           else
+            # A missing config is a failure, not a skip: the live ADF config lives on
+            # bigbox, which Actions runners no longer reach. Pass config_path for a
+            # config that exists on the runner host.
             echo "config_file_not_found=true" >> $GITHUB_OUTPUT
             echo "exit_code=1" >> $GITHUB_OUTPUT
-            echo "WARNING: Config file $CONFIG_PATH not found, skipping validation" >> $GITHUB_STEP_SUMMARY
+            echo "ERROR: config file $CONFIG_PATH not found on this runner; nothing was validated" | tee -a $GITHUB_STEP_SUMMARY
+            exit 1
           fi
 
       - name: Upload validation report
-        if: env.exit_code != '1' || env.config_file_not_found != 'true'
+        if: always() && steps.validate.outputs.config_file_not_found != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: adf-validation-report
@@ -69,7 +75,7 @@ jobs:
           retention-days: 7
 
       - name: Parse and display results
-        if: env.exit_code != '1' || env.config_file_not_found != 'true'
+        if: always() && steps.validate.outputs.config_file_not_found != 'true'
         run: |
           if command -v jq &> /dev/null; then
             TOTAL=$(jq '.total // 0' adf-validation-report.json 2>/dev/null || echo "0")
@@ -104,7 +110,7 @@ jobs:
           fi
 
       - name: Fail if validation failed
-        if: env.exit_code == '1' && env.config_file_not_found != 'true'
+        if: steps.validate.outputs.exit_code != '0' && steps.validate.outputs.config_file_not_found != 'true'
         run: |
           echo "Validation failed. One or more agents have runnable=false in one or more trigger modes."
           echo "See the uploaded artifact for full details."

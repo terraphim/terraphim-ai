@@ -28,7 +28,7 @@ jobs:
   # Build setup and metadata
   setup:
     name: Build Setup
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 3
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -89,19 +89,12 @@ jobs:
   # Ensures every push to main/develop is fmt-clean and clippy-clean.
   rust-format:
     name: Rust Format and Lint
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 5
     needs: setup
     env:
-      RUSTC_WRAPPER: /home/alex/.local/bin/sccache
-      SCCACHE_BUCKET: rust-cache
+      RUSTC_WRAPPER: sccache
       SCCACHE_SERVER_PORT: "4231"
-      SCCACHE_ENDPOINT: http://172.26.0.1:8333
-      SCCACHE_S3_USE_SSL: "false"
-      SCCACHE_REGION: us-east-1
-      SCCACHE_S3_KEY_PREFIX: terraphim-ai
-      AWS_ACCESS_KEY_ID: any
-      AWS_SECRET_ACCESS_KEY: any
 
     steps:
       - name: Fix target directory permissions
@@ -123,31 +116,31 @@ jobs:
 
       - name: sccache start and zero stats
         run: |
-          /home/alex/.local/bin/sccache --start-server || true
-          /home/alex/.local/bin/sccache --zero-stats
+          sccache --start-server || true
+          sccache --zero-stats
 
       - name: Rustfmt Check
-        run: /home/alex/.local/bin/rch exec -- cargo fmt --all -- --check
+        run: cargo fmt --all -- --check
 
       - name: Clippy Check
         # Soft-fail: terraphim_service registry crate has known compilation errors
         # that need crate republishing before this can be made blocking.
         continue-on-error: true
-        run: /home/alex/.local/bin/rch exec -- cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
         env:
           RUST_BACKTRACE: 1
 
       - name: sccache stats
         if: always()
-        run: /home/alex/.local/bin/sccache --show-stats
+        run: sccache --show-stats
 
   # Rust build with comprehensive caching
-  # Optimal stack: bigbox runner + sccache backed by SeaweedFS S3 on fcbr0 +
-  # rch dispatch for queue/slot accounting shared with ADF agents. See
-  # .docs/walkthrough-ci-build-pipeline.md and the two ADRs it links.
+  # Stack: linux-laptop-gpu runner + local-disk sccache; builds run locally.
+  # Until 2026-12-01 this ran on bigbox with a SeaweedFS-backed sccache and
+  # rch dispatch; see .docs/walkthrough-ci-build-pipeline.md for that history.
   rust-build:
     name: Rust Build (${{ matrix.target }})
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 30
     needs: [setup, frontend-build, rust-format]
     strategy:
@@ -155,15 +148,8 @@ jobs:
       matrix:
         target: ${{ fromJson(needs.setup.outputs.targets) }}
     env:
-      RUSTC_WRAPPER: /home/alex/.local/bin/sccache
-      SCCACHE_BUCKET: rust-cache
+      RUSTC_WRAPPER: sccache
       SCCACHE_SERVER_PORT: "4231"
-      SCCACHE_ENDPOINT: http://172.26.0.1:8333
-      SCCACHE_S3_USE_SSL: "false"
-      SCCACHE_REGION: us-east-1
-      SCCACHE_S3_KEY_PREFIX: terraphim-ai
-      AWS_ACCESS_KEY_ID: any
-      AWS_SECRET_ACCESS_KEY: any
 
     steps:
       - name: Fix target directory permissions
@@ -212,8 +198,8 @@ jobs:
       - name: sccache start and zero stats
         run: |
 
-          /home/alex/.local/bin/sccache --start-server || true
-          /home/alex/.local/bin/sccache --zero-stats
+          sccache --start-server || true
+          sccache --zero-stats
 
       - name: Cache Cargo registry and dependencies (self-hosted)
         uses: actions/cache@v4
@@ -246,11 +232,10 @@ jobs:
           echo "Cleaned terraphim_server to ensure fresh UI embedding"
 
       - name: Build release binaries
-        # Dispatched through rch so this build queues alongside ADF agents
-        # via rchd's slot accounting. Fail-open: if rchd is down, rch falls
-        # through to local cargo.
+        # Builds locally on the runner host. rch dispatch was removed on
+        # 2026-12-01: the laptop's only rch worker is bigbox.
         run: |
-          /home/alex/.local/bin/rch exec -- cargo build --release --target ${{ matrix.target }} --workspace
+          cargo build --release --target ${{ matrix.target }} --workspace
 
           # Verify key binaries exist
           ls -la target/${{ matrix.target }}/release/terraphim*
@@ -292,19 +277,19 @@ jobs:
           # terraphim_automata/medical required: SHA-256 checksum verification tests
           # slow-timeout/fail-fast live in .config/nextest.toml [profile.default] (inherited by [profile.ci]).
           # Runaway ceiling guarded by scripts/ci-check-nextest-timeout.sh (#2997).
-          /home/alex/.local/bin/rch exec -- cargo nextest run --release --target ${{ matrix.target }} --workspace --profile ci --features "self_update/signatures,terraphim_automata/medical"
+          cargo nextest run --release --target ${{ matrix.target }} --workspace --profile ci --features "self_update/signatures,terraphim_automata/medical"
 
       - name: Test terraphim_grep with code-search feature
         run: |
-          /home/alex/.local/bin/rch exec -- cargo test -p terraphim_grep --features code-search
+          cargo test -p terraphim_grep --features code-search
 
       - name: Check terraphim_grep benchmarks with code-search feature
         run: |
-          /home/alex/.local/bin/rch exec -- cargo check -p terraphim_grep --benches --features code-search
+          cargo check -p terraphim_grep --benches --features code-search
 
       - name: sccache stats
         if: always()
-        run: /home/alex/.local/bin/sccache --show-stats
+        run: sccache --show-stats
 
       - name: Upload binary artifacts
         uses: actions/upload-artifact@v4
@@ -341,7 +326,7 @@ jobs:
   # Frontend build
   frontend-build:
     name: Frontend Build
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 15
     needs: setup
 
@@ -392,19 +377,12 @@ jobs:
   wasm-build:
     name: WASM Build
     continue-on-error: true
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 12
     needs: setup
     env:
-      RUSTC_WRAPPER: /home/alex/.local/bin/sccache
-      SCCACHE_BUCKET: rust-cache
+      RUSTC_WRAPPER: sccache
       SCCACHE_SERVER_PORT: "4231"
-      SCCACHE_ENDPOINT: http://172.26.0.1:8333
-      SCCACHE_S3_USE_SSL: "false"
-      SCCACHE_REGION: us-east-1
-      SCCACHE_S3_KEY_PREFIX: terraphim-ai-wasm
-      AWS_ACCESS_KEY_ID: any
-      AWS_SECRET_ACCESS_KEY: any
 
     steps:
       - name: Fix target directory permissions
@@ -425,8 +403,8 @@ jobs:
       - name: sccache start and zero stats
         run: |
 
-          /home/alex/.local/bin/sccache --start-server || true
-          /home/alex/.local/bin/sccache --zero-stats
+          sccache --start-server || true
+          sccache --zero-stats
 
       - name: Install wasm-pack
         # Soft-fail: wasm-pack installation fails on some runner configurations
@@ -438,10 +416,8 @@ jobs:
 
       - name: Build WASM for web
         continue-on-error: true
-        # rch exec wraps the script so the underlying cargo invocations
-        # share the rchd queue with other CI + ADF builds.
         run: |
-          /home/alex/.local/bin/rch exec -- ./scripts/build-wasm.sh web release
+          ./scripts/build-wasm.sh web release
 
           # Show WASM artifacts
           ls -la crates/terraphim_automata/wasm/pkg/
@@ -449,11 +425,11 @@ jobs:
 
       - name: Build WASM for Node.js
         run: |
-          /home/alex/.local/bin/rch exec -- ./scripts/build-wasm.sh nodejs release
+          ./scripts/build-wasm.sh nodejs release
 
       - name: sccache stats
         if: always()
-        run: /home/alex/.local/bin/sccache --show-stats
+        run: sccache --show-stats
 
       - name: Upload WASM artifacts
         uses: actions/upload-artifact@v4
@@ -465,7 +441,7 @@ jobs:
   # Docker image build
   docker-build:
     name: Docker Build
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 45
     needs: [setup, rust-build, frontend-build]
     if: needs.setup.outputs.is-release == 'true' || github.event.inputs.deploy-staging == 'true'
@@ -531,7 +507,7 @@ jobs:
   # Integration tests
   integration-tests:
     name: Integration Tests
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 20
     needs: [rust-build, frontend-build]
     if: github.ref == 'refs/heads/main' || needs.setup.outputs.is-release == 'true'
@@ -589,7 +565,7 @@ jobs:
   # Security scanning
   security-scan:
     name: Security Scan
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 5
     needs: setup
     if: github.ref == 'refs/heads/main' || needs.setup.outputs.is-release == 'true'
@@ -633,7 +609,7 @@ jobs:
   # Build summary
   build-summary:
     name: Build Summary
-    runs-on: [self-hosted, bigbox]
+    runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 2
     needs: [setup, rust-format, rust-build, frontend-build, wasm-build, docker-build, integration-tests]
     if: always()

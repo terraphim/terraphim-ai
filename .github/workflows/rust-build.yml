@@ -54,6 +54,10 @@ jobs:
     steps:
       - name: Install system dependencies
         run: |
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "No apt-get on this runner host; its build packages are provisioned out of band (linux-laptop-gpu: pacman)."
+            exit 0
+          fi
           apt-get update -qq
           apt-get install -yqq --no-install-recommends \
             build-essential \
@@ -88,15 +92,28 @@ jobs:
       - name: Setup cross-compilation toolchain
         if: matrix.target != 'x86_64-unknown-linux-gnu'
         run: |  # pragma: allowlist secret
+          if ! command -v apt-get >/dev/null 2>&1; then
+            # No apt-get (linux-laptop-gpu, Arch): the cross compiler must already be installed.
+            case "${{ matrix.target }}" in
+              aarch64-unknown-linux-gnu) need=aarch64-linux-gnu-gcc ;;
+              armv7-unknown-linux-*) need=arm-linux-gnueabihf-gcc ;;
+              *musl*) need=musl-gcc ;;
+              *) need="" ;;
+            esac
+            if [ -n "$need" ] && ! command -v "$need" >/dev/null 2>&1; then
+              echo "::error::$need is not installed on this runner host and there is no apt-get to install it"
+              exit 1
+            fi
+          fi
           case "${{ matrix.target }}" in
             "aarch64-unknown-linux-gnu")
-              apt-get install -yqq gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+              command -v apt-get >/dev/null 2>&1 && apt-get install -yqq gcc-aarch64-linux-gnu libc6-dev-arm64-cross
               echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> $GITHUB_ENV  # pragma: allowlist secret
               echo "CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++" >> $GITHUB_ENV  # pragma: allowlist secret
               echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
               ;;
             "armv7-unknown-linux-musleabihf"|"armv7-unknown-linux-gnueabihf")
-              apt-get install -yqq gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+              command -v apt-get >/dev/null 2>&1 && apt-get install -yqq gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
               echo "CC_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-gcc" >> $GITHUB_ENV  # pragma: allowlist secret
               echo "CXX_armv7_unknown_linux_gnueabihf=arm-linux-gnueabihf-g++" >> $GITHUB_ENV  # pragma: allowlist secret
               echo "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER=arm-linux-gnueabihf-gcc" >> $GITHUB_ENV
