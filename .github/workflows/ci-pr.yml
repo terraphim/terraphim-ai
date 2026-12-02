@@ -742,7 +742,7 @@ jobs:
     name: PR Validation Summary
     runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 1
-    needs: [changes, build-frontend, rust-format, rustdoc, rust-clippy, rust-compile, rust-tests, frontend-check, ranking-regression-gate, security-audit]
+    needs: [changes, build-frontend, rust-format, rustdoc, rust-clippy, rust-compile, rust-tests, flaky-test-repro, frontend-check, ranking-regression-gate, security-audit]
     if: always()
 
     steps:
@@ -765,12 +765,13 @@ jobs:
           echo "| Rust Clippy | ${{ needs.rust-clippy.result || 'skipped' }} | Linting and warnings |" >> $GITHUB_STEP_SUMMARY
           echo "| Rust Compile | ${{ needs.rust-compile.result || 'skipped' }} | Compilation verification |" >> $GITHUB_STEP_SUMMARY
           echo "| Rust Tests | ${{ needs.rust-tests.result || 'skipped' }} | Unit test execution |" >> $GITHUB_STEP_SUMMARY
+          echo "| Flaky Test Reproduction | ${{ needs.flaky-test-repro.result || 'skipped' }} | Serial nextest run (dispatch only) |" >> $GITHUB_STEP_SUMMARY
           echo "| Frontend Check | ${{ needs.frontend-check.result || 'skipped' }} | Frontend linting and types |" >> $GITHUB_STEP_SUMMARY
           echo "| Ranking Regression Gate | ${{ needs.ranking-regression-gate.result || 'skipped' }} | Kendall-tau snapshot gate (WIG-1) |" >> $GITHUB_STEP_SUMMARY
           echo "| Security Audit | ${{ needs.security-audit.result || 'skipped' }} | cargo audit -- blocks on unacknowledged RUSTSEC advisories |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
 
-          RESULTS="${{ needs.build-frontend.result }} ${{ needs.rust-format.result }} ${{ needs.rustdoc.result }} ${{ needs.rust-clippy.result }} ${{ needs.rust-compile.result }} ${{ needs.rust-tests.result }} ${{ needs.frontend-check.result }} ${{ needs.ranking-regression-gate.result }} ${{ needs.security-audit.result }}"
+          RESULTS="${{ needs.build-frontend.result }} ${{ needs.rust-format.result }} ${{ needs.rustdoc.result }} ${{ needs.rust-clippy.result }} ${{ needs.rust-compile.result }} ${{ needs.rust-tests.result }} ${{ needs.flaky-test-repro.result }} ${{ needs.frontend-check.result }} ${{ needs.ranking-regression-gate.result }} ${{ needs.security-audit.result }}"
 
           if [[ "${{ needs.changes.result }}" != "success" ]] || [[ " $RESULTS " == *" failure "* ]] || [[ " $RESULTS " == *" cancelled "* ]]; then
             echo "**PR Validation Failed**: a check failed or was cancelled. Fix it before merging." >> $GITHUB_STEP_SUMMARY
