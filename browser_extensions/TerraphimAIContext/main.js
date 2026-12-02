@@ -1,5 +1,5 @@
 // Import API utility
-importScripts('api.js');
+importScripts('api.js', 'capture-worker.js');
 
 // Global API instance
 let api = null;
@@ -16,7 +16,7 @@ async function initializeExtension() {
 }
 
 // Initialize when extension starts
-initializeExtension();
+const apiReady = initializeExtension();
 
 // Helper function to show notifications
 function showNotification(title, message) {
@@ -32,7 +32,8 @@ function showNotification(title, message) {
   }
 }
 
-chrome.contextMenus.removeAll(function () {
+chrome.runtime.onInstalled.addListener(() => chrome.contextMenus.removeAll(() => {
+  chrome.contextMenus.create({ id: "capture-linked-task", title: "Capture as linked task", contexts: ["selection"] });
   chrome.contextMenus.create({
     id: "1",
     title: "Search in Terraphim AI",
@@ -53,17 +54,17 @@ chrome.contextMenus.removeAll(function () {
     title: "Concept Refactoring in Terraphim AI",
     contexts: ["selection"],  // ContextType
   });
-  chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+}));
+
+async function handleContextMenu(info, tab) {
+    if (info.menuItemId === "capture-linked-task") {
+      await captureSelection(tab, info).catch(error => showNotification("Capture selection", error.message));
+      return;
+    }
     const { menuItemId } = info;
     const query = info.selectionText;
 
-    // Ensure API is initialized
-    if (!api) {
-      api = new TerraphimContextAPI();
-      await api.initialize();
-    }
-
-    console.log(`Context menu action ${menuItemId} clicked with text: "${query}"`);
+    await apiReady;
 
     try {
       switch (menuItemId) {
@@ -127,5 +128,6 @@ chrome.contextMenus.removeAll(function () {
     }
 
     console.log("Context menu action completed");
-  })
-})
+}
+
+chrome.contextMenus.onClicked.addListener(handleContextMenu);
