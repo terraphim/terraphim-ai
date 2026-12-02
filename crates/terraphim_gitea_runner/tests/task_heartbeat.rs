@@ -92,7 +92,7 @@ struct Recorded {
     log_stream_started: Arc<tokio::sync::Notify>,
     release_log_stream: Arc<tokio::sync::Notify>,
     heartbeat_during_blocked_log: Arc<tokio::sync::Notify>,
-    heartbeat_budget_exhausted: Arc<tokio::sync::Notify>,
+    heartbeat_budget_exhausted: Option<(usize, Arc<tokio::sync::Notify>)>,
 }
 
 type Shared = Arc<Mutex<Recorded>>;
@@ -109,8 +109,10 @@ async fn update_task(State(shared): State<Shared>, Json(body): Json<Value>) -> i
     }
 
     recorded.heartbeat_attempts += 1;
-    if recorded.heartbeat_attempts == 3 {
-        recorded.heartbeat_budget_exhausted.notify_one();
+    if let Some((attempt, exhausted)) = &recorded.heartbeat_budget_exhausted
+        && recorded.heartbeat_attempts == *attempt
+    {
+        exhausted.notify_one();
     }
     if recorded.log_stream_blocked {
         recorded.heartbeat_during_blocked_log.notify_one();
@@ -470,7 +472,7 @@ async fn harness(
         log_stream_started: Arc::new(tokio::sync::Notify::new()),
         release_log_stream: Arc::new(tokio::sync::Notify::new()),
         heartbeat_during_blocked_log: Arc::new(tokio::sync::Notify::new()),
-        heartbeat_budget_exhausted: Arc::new(tokio::sync::Notify::new()),
+        heartbeat_budget_exhausted: None,
     }));
     let url = spawn_server(shared.clone()).await;
     let worker = TaskWorker::new(
@@ -918,26 +920,35 @@ async fn persistent_heartbeat_transport_failure_is_bounded_and_fails_closed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lease_loss_during_blocked_log_delivery_preserves_rows_and_advances_index() {
-    let (shared, worker, _temp, _) = harness(HeartbeatBehavior::Reject, usize::MAX).await;
-    let (log_stream_started, heartbeat_budget_exhausted, release_log_stream) = {
+    let (shared, worker, temp, _) = harness(HeartbeatBehavior::Accept, 3).await;
+    let (log_stream_started, release_log_stream) = {
         let mut recorded = shared.lock().unwrap();
         recorded.block_log_stream = true;
         (
             recorded.log_stream_started.clone(),
-            recorded.heartbeat_budget_exhausted.clone(),
             recorded.release_log_stream.clone(),
         )
     };
-
-    let run = tokio::spawn(async move {
-        worker
-            .run(&state(), task(3395, "bash -c 'echo preserved-row'"))
-            .await
-    });
+    let gate = temp.path().join("workflow-release");
+    // Ensure startup spans several healthy heartbeats before the command emits its row.
+    let command = format!(
+        "bash -c 'until test -f \"{}\"; do sleep 0.01; done; echo preserved-row'",
+        gate.display()
+    );
+    let run = tokio::spawn(async move { worker.run(&state(), task(3395, &command)).await });
 
     tokio::time::timeout(Duration::from_secs(1), log_stream_started.notified())
         .await
         .expect("the production UpdateLog request must reach the blocked server boundary");
+    let heartbeat_budget_exhausted = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut recorded = shared.lock().unwrap();
+        recorded.behavior = HeartbeatBehavior::Reject;
+        recorded.heartbeat_budget_exhausted = Some((
+            recorded.heartbeat_attempts + 3,
+            heartbeat_budget_exhausted.clone(),
+        ));
+    }
     tokio::time::timeout(
         Duration::from_secs(1),
         heartbeat_budget_exhausted.notified(),
