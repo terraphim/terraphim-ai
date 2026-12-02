@@ -25,6 +25,11 @@ on:
           - preview
           - production
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Cancel superseded PR runs only; push, tag and release runs always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   MDBOOK_VERSION: '0.4.40'
   # 1Password secret references
@@ -40,7 +45,7 @@ env:
 jobs:
   build:
     name: Build Documentation
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     steps:
       - name: Pre-checkout cleanup
         run: |
@@ -86,7 +91,7 @@ jobs:
     name: Deploy Preview
     needs: build
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'preview')
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     permissions:
       contents: read
       deployments: write
@@ -147,7 +152,7 @@ jobs:
     name: Deploy Production
     needs: build
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'production')
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     permissions:
       contents: read
       deployments: write
@@ -199,7 +204,7 @@ jobs:
   purge-cache:
     name: Purge CDN Cache
     needs: deploy-production
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     permissions:
       id-token: write
     steps:

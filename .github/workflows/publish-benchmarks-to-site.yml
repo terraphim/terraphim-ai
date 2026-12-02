@@ -24,7 +24,7 @@ permissions:
 jobs:
   publish:
     name: Open PR on terraphim/terraphim.ai
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     timeout-minutes: 10
     permissions:
       contents: read

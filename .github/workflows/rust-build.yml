@@ -33,7 +33,7 @@ env:
 
 jobs:
   build:
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     strategy:
       fail-fast: false
       matrix:

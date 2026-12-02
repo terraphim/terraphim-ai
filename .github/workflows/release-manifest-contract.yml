@@ -59,6 +59,9 @@ on:
       - "tests/homebrew_formulas_test.py"
       - "tests/fixtures/homebrew/**"
   push:
+    # PRs already run this contract; on push only main needs it (a PR branch
+    # push ran it twice for the same commit).
+    branches: [main]
     paths:
       - ".github/actionlint.yaml"
       - ".github/workflows/release-manifest-contract.yml"
@@ -115,6 +118,11 @@ on:
       - "scripts/homebrew-outbox.sh"
       - "tests/homebrew_formulas_test.py"
       - "tests/fixtures/homebrew/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Cancel superseded PR runs only; push, tag and release runs always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

@@ -46,87 +46,104 @@ jobs:
           echo "exit_code=${DENY_EXIT}" >> "$GITHUB_OUTPUT"
           exit 0
 
+      # Every Gitea call checks its HTTP status. Before 2026-12-02 the calls
+      # used `curl -s` and parsed whatever came back, so a rejected request
+      # (no GITEA_TOKEN secret, 401) was logged as "Created compliance issue
+      # #error" and a failed lookup read as "no open issues".
       - name: Handle compliance pass
         if: steps.deny.outputs.exit_code == '0'
         env:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
         run: |
-          DATE=$(date -u '+%Y-%m-%d %H:%M UTC')
+          # No -e: a failed curl must reach the HTTP-status checks below
+          # (curl reports status 000 when it cannot connect).
+          set -uo pipefail
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          DATE=$(date -u '+%Y-%m-%d %H:%M UTC')
+          API="${GITEA_URL}/api/v1/repos/${GITEA_REPO_OWNER}/${GITEA_REPO_NAME}"
+          BODY="${RUNNER_TEMP}/gitea-body.json"
 
-          EXISTING_ISSUE=$(curl -s \
-            "${GITEA_URL}/api/v1/repos/${GITEA_REPO_OWNER}/${GITEA_REPO_NAME}/issues?state=open&labels=${COMPLIANCE_LABEL_ID}&type=issues&limit=5" \
-            -H "Authorization: token ${GITEA_TOKEN}" \
-            | python3 -c '
-          import sys, json
-          try:
-              issues = json.load(sys.stdin)
-          except Exception:
-              issues = []
-          if not isinstance(issues, list):
-              issues = []
-          for i in issues:
-              print(i["number"])
-              break
-          ' 2>/dev/null || echo "")
-
-          if [ -n "$EXISTING_ISSUE" ]; then
-            curl -s -X POST \
-              "${GITEA_URL}/api/v1/repos/${GITEA_REPO_OWNER}/${GITEA_REPO_NAME}/issues/${EXISTING_ISSUE}/comments" \
+          # gitea METHOD PATH [JSON] -> response body in $BODY, HTTP status on stdout
+          gitea() {
+            curl -sS -o "$BODY" -w '%{http_code}' -X "$1" "${API}$2" \
               -H "Content-Type: application/json" \
               -H "Authorization: token ${GITEA_TOKEN}" \
-              -d "{\"body\":\"Compliance scan PASSED on ${DATE}. Closing. [Run](${RUN_URL})\"}" > /dev/null
-            curl -s -X PATCH \
-              "${GITEA_URL}/api/v1/repos/${GITEA_REPO_OWNER}/${GITEA_REPO_NAME}/issues/${EXISTING_ISSUE}" \
-              -H "Content-Type: application/json" \
-              -H "Authorization: token ${GITEA_TOKEN}" \
-              -d '{"state":"closed"}' > /dev/null
-            echo "Closed compliance issue #${EXISTING_ISSUE} -- scan is clean"
-          else
-            echo "Compliance scan PASSED -- no open issues to close"
+              ${3:+-d "$3"}
+          }
+
+          if [ -z "${GITEA_TOKEN}" ]; then
+            echo "::warning::cargo deny passed, but the GITEA_TOKEN secret is not set, so open compliance issues on Gitea were not checked or closed."
+            exit 0
           fi
+
+          CODE=$(gitea GET "/issues?state=open&labels=${COMPLIANCE_LABEL_ID}&type=issues&limit=5")
+          if [ "$CODE" != "200" ]; then
+            echo "::warning::cargo deny passed, but listing open compliance issues on Gitea returned HTTP ${CODE}; none were closed."
+            exit 0
+          fi
+          EXISTING_ISSUE=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d[0]["number"] if isinstance(d,list) and d else "")' "$BODY")
+
+          if [ -z "$EXISTING_ISSUE" ]; then
+            echo "Compliance scan PASSED; no open compliance issue to close"
+            exit 0
+          fi
+
+          COMMENT=$(python3 -c 'import json,sys; print(json.dumps({"body": "Compliance scan PASSED on " + sys.argv[1] + ". Closing. [Run](" + sys.argv[2] + ")"}))' "$DATE" "$RUN_URL")
+          CODE=$(gitea POST "/issues/${EXISTING_ISSUE}/comments" "$COMMENT")
+          if [ "$CODE" != "201" ]; then
+            echo "::warning::Commenting on compliance issue #${EXISTING_ISSUE} returned HTTP ${CODE}"
+          fi
+          CODE=$(gitea PATCH "/issues/${EXISTING_ISSUE}" '{"state":"closed"}')
+          if [ "$CODE" != "201" ] && [ "$CODE" != "200" ]; then
+            echo "::warning::cargo deny passed, but closing compliance issue #${EXISTING_ISSUE} returned HTTP ${CODE}; it is still open."
+            exit 0
+          fi
+          echo "Closed compliance issue #${EXISTING_ISSUE}; scan is clean"
 
       - name: Handle compliance failure
         if: steps.deny.outputs.exit_code != '0'
         env:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}
         run: |
-          DATE=$(date -u '+%Y-%m-%d %H:%M UTC')
+          set -uo pipefail
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          DENY_OUTPUT=$(cat /tmp/cargo-deny-output.txt 2>/dev/null | head -100 || echo "No output captured")
-
-          EXISTING_ISSUE=$(curl -s \
-            "${GITEA_URL}/api/v1/repos/${GITEA_REPO_OWNER}/${GITEA_REPO_NAME}/issues?state=open&labels=${COMPLIANCE_LABEL_ID}&type=issues&limit=5" \
-            -H "Authorization: token ${GITEA_TOKEN}" \
-            | python3 -c '
-          import sys, json
-          try:
-              issues = json.load(sys.stdin)
-          except Exception:
-              issues = []
-          if not isinstance(issues, list):
-              issues = []
-          for i in issues:
-              print(i["number"])
-              break
-          ' 2>/dev/null || echo "")
-
+          DATE=$(date -u '+%Y-%m-%d %H:%M UTC')
+          API="${GITEA_URL}/api/v1/repos/${GITEA_REPO_OWNER}/${GITEA_REPO_NAME}"
+          BODY="${RUNNER_TEMP}/gitea-body.json"
           export DATE RUN_URL COMPLIANCE_LABEL_ID
-          if [ -n "$EXISTING_ISSUE" ]; then
-            COMMENT=$(python3 -c "
-          import json, os
-          body = 'Compliance scan still FAILING on ' + os.environ['DATE'] + '. Run: ' + os.environ['RUN_URL']
-          print(json.dumps({'body': body}))
-          ")
-            curl -s -X POST \
-              "${GITEA_URL}/api/v1/repos/${GITEA_REPO_OWNER}/${GITEA_REPO_NAME}/issues/${EXISTING_ISSUE}/comments" \
+
+          gitea() {
+            curl -sS -o "$BODY" -w '%{http_code}' -X "$1" "${API}$2" \
               -H "Content-Type: application/json" \
               -H "Authorization: token ${GITEA_TOKEN}" \
-              -d "$COMMENT" > /dev/null
-            echo "Updated existing compliance issue #${EXISTING_ISSUE}"
+              ${3:+-d "$3"}
+          }
+
+          echo "::error::cargo deny check failed (exit ${{ steps.deny.outputs.exit_code }}); see the 'Run cargo deny check' step output."
+
+          if [ -z "${GITEA_TOKEN}" ]; then
+            echo "::error::The GITEA_TOKEN secret is not set, so no Gitea compliance issue was created or updated."
+            exit 1
+          fi
+
+          CODE=$(gitea GET "/issues?state=open&labels=${COMPLIANCE_LABEL_ID}&type=issues&limit=5")
+          if [ "$CODE" != "200" ]; then
+            echo "::error::Listing open compliance issues on Gitea returned HTTP ${CODE}; no issue was created or updated."
+            exit 1
+          fi
+          EXISTING_ISSUE=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d[0]["number"] if isinstance(d,list) and d else "")' "$BODY")
+
+          if [ -n "$EXISTING_ISSUE" ]; then
+            COMMENT=$(python3 -c 'import json,os; print(json.dumps({"body": "Compliance scan still FAILING on " + os.environ["DATE"] + ". Run: " + os.environ["RUN_URL"]}))')
+            CODE=$(gitea POST "/issues/${EXISTING_ISSUE}/comments" "$COMMENT")
+            if [ "$CODE" = "201" ]; then
+              echo "Updated existing compliance issue #${EXISTING_ISSUE}"
+            else
+              echo "::error::Commenting on compliance issue #${EXISTING_ISSUE} returned HTTP ${CODE}"
+            fi
           else
             ISSUE_JSON=$(python3 - <<'PYEOF'
-          import json, os, sys
+          import json, os
           deny_output = open('/tmp/cargo-deny-output.txt').read()[:3000] if os.path.exists('/tmp/cargo-deny-output.txt') else 'No output'
           date = os.environ.get('DATE', 'unknown')
           run_url = os.environ.get('RUN_URL', '')
@@ -149,13 +166,13 @@ jobs:
           }))
           PYEOF
           )
-            NEW_ISSUE=$(curl -s -X POST \
-              "${GITEA_URL}/api/v1/repos/${GITEA_REPO_OWNER}/${GITEA_REPO_NAME}/issues" \
-              -H "Content-Type: application/json" \
-              -H "Authorization: token ${GITEA_TOKEN}" \
-              -d "$ISSUE_JSON" \
-              | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("number","error"))')
-            echo "Created compliance issue #${NEW_ISSUE}"
+            CODE=$(gitea POST "/issues" "$ISSUE_JSON")
+            NEW_ISSUE=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("number",""))' "$BODY" 2>/dev/null)
+            if [ "$CODE" = "201" ] && [ -n "$NEW_ISSUE" ]; then
+              echo "Created compliance issue #${NEW_ISSUE}"
+            else
+              echo "::error::Creating a compliance issue on Gitea returned HTTP ${CODE}; no issue was created."
+            fi
           fi
           # Fail the workflow so the run shows red in Actions tab
           exit 1

@@ -98,11 +98,11 @@ else
 fi
 
 echo -e "${BLUE}🔍 Running cargo clippy...${NC}"
-# Pre-build dependencies to avoid timeout. Use --features zlob so fff-search's
-# build.rs (which panics under CI without zlob) succeeds; matches the clippy
-# invocation below.
+# Pre-build dependencies to avoid timeout. No workspace package defines a
+# `zlob` feature, so `--features zlob` is rejected by cargo; fff-search falls
+# back to globset without it.
 echo "Pre-building dependencies..."
-if cargo build --workspace --all-targets --features zlob; then
+if cargo build --workspace --all-targets; then
     echo -e "${GREEN}  ✅ Dependencies pre-built successfully${NC}"
 else
     echo -e "${YELLOW}  ⚠️  Dependency pre-build had issues, continuing anyway${NC}"
@@ -116,7 +116,7 @@ fi
 # - useless_vec, items_after_test_module, module_inception: test organization
 # - bool_comparison, nonminimal_bool: test boolean expressions
 # - redundant_clone: performance not critical in tests
-if timeout 1200 cargo clippy --workspace --all-targets --features zlob --message-format=short -- \
+if timeout 1200 cargo clippy --workspace --all-targets --message-format=short -- \
     -D clippy::all \
     -A clippy::nursery -A clippy::pedantic \
     -A dead_code -A unused \

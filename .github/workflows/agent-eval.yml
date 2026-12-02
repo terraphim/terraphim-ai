@@ -11,11 +11,18 @@ concurrency:
 jobs:
   eval:
     name: Evaluate agent changes
-    runs-on: ubuntu-latest
+    # Self-hosted: cargo resolves the private `terraphim` registry and the
+    # `terraphim-mirror` crates.io replacement at git.terraphim.cloud, which only
+    # resolves on the LAN. On ubuntu-latest every run failed with "Could not
+    # resolve host: git.terraphim.cloud" (e.g. run 46876631895).
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
+    # This job runs the PR's own scripts/evaluate-agent.sh. The repository is
+    # public, so a fork PR would run untrusted code on the self-hosted runner;
+    # run only for PRs whose head branch is in this repository.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     # Cargo fetches from the private terraphim registry in both the baseline
     # and candidate captures; bind the registry token at job level so every
-    # step inherits it. On fork PRs GitHub withholds secrets (the binding is
-    # then empty) -- that security behaviour is intentional and unchanged.
+    # step inherits it.
     env:
       CARGO_REGISTRIES_TERRAPHIM_TOKEN: ${{ secrets.CARGO_REGISTRIES_TERRAPHIM_TOKEN }}
     steps:
@@ -28,18 +35,12 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo registry (baseline)
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ hashFiles('baseline-repo/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
-
       - name: Capture baseline metrics
         working-directory: baseline-repo
         run: |
+          # The self-hosted workspace persists between runs: start from an
+          # empty output directory so an earlier PR's metrics are never read.
+          rm -rf ../.eval
           mkdir -p ../.eval
           bash scripts/evaluate-agent.sh --mode baseline --output-dir ../.eval
 
@@ -47,15 +48,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: candidate-repo
-
-      - name: Cache Cargo registry (candidate)
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ hashFiles('candidate-repo/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
 
       - name: Capture candidate metrics and emit verdict
         working-directory: candidate-repo

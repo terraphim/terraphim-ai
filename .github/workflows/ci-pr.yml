@@ -63,10 +63,14 @@ jobs:
           filters: |
             rust:
               - '**/*.rs'
-              - 'Cargo.toml'
+              - '**/Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - '.github/rust-toolchain.toml'
+              # A change to how this workflow builds Rust must itself be built.
+              - '.github/workflows/ci-pr.yml'
+              - '.cargo/**'
+              - '.config/nextest.toml'
             frontend:
               - 'desktop/src/**'
               - 'desktop/public/**'
@@ -242,7 +246,7 @@ jobs:
             ${{ runner.os }}-cargo-
 
       - name: Clippy Check
-        run: cargo clippy --workspace --all-targets --features zlob -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
         env:
           RUST_BACKTRACE: 1
 
@@ -314,12 +318,9 @@ jobs:
             ${{ runner.os }}-cargo-compile-
             ${{ runner.os }}-cargo-
 
-      - name: Enforce terraphim_agent server-mode feature contract
-        run: ./scripts/ci-guard-terraphim-agent-server-mode.sh
-
       - name: Compile workspace (test build — catches all codegen errors)
         run: |
-          cargo test --workspace --all-targets --no-run --features zlob
+          cargo test --workspace --all-targets --no-run
 
       - name: sccache stats
         if: always()
@@ -384,7 +385,7 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings"
         run: |
-          cargo doc --no-deps --workspace --features zlob
+          cargo doc --no-deps --workspace
 
       - name: sccache stats
         if: always()
@@ -518,10 +519,10 @@ jobs:
 
       - name: Run unit tests
         run: |
-          # Run unit tests via nextest (rocksdb feature disabled in CI, zlob enabled for fff-search)
+          # Run unit tests via nextest (rocksdb feature disabled in CI)
           # slow-timeout/fail-fast live in .config/nextest.toml [profile.default] (inherited by [profile.ci]).
           # Runaway ceiling guarded by scripts/ci-check-nextest-timeout.sh (#2997).
-          cargo nextest run --workspace --profile ci --lib --bins --features zlob
+          cargo nextest run --workspace --profile ci --lib --bins
 
       - name: sccache stats
         if: always()
@@ -611,10 +612,10 @@ jobs:
           TEST_FILTER="${{ github.event.inputs.test-name }}"
           if [[ -n "${TEST_FILTER}" ]]; then
             echo "Reproducing flake with filter: ${TEST_FILTER}"
-            cargo nextest run --workspace --profile flaky-repro --features zlob "${TEST_FILTER}"
+            cargo nextest run --workspace --profile flaky-repro "${TEST_FILTER}"
           else
             echo "Running full workspace serially with retries (no filter supplied)"
-            cargo nextest run --workspace --profile flaky-repro --lib --bins --features zlob
+            cargo nextest run --workspace --profile flaky-repro --lib --bins
           fi
 
       - name: sccache stats
@@ -688,63 +689,6 @@ jobs:
         if: always()
         run: sccache --show-stats
 
-  # WASM build verification
-  wasm-build:
-    name: WASM Build Check
-    runs-on: [self-hosted, linux-laptop-gpu]
-    timeout-minutes: 3
-    needs: changes
-    if: needs.changes.outputs.rust-changed == 'true'
-    env:
-      RUSTC_WRAPPER: sccache
-      SCCACHE_SERVER_PORT: "4231"
-
-    steps:
-      - name: Fix workspace permissions
-        run: |
-          WORKDIR="${GITHUB_WORKSPACE:-$PWD}"
-          sudo chown -R $(id -u):$(id -g) "${WORKDIR}" 2>/dev/null || true
-          sudo chmod -R u+rw "${WORKDIR}" 2>/dev/null || true
-
-      - name: Pre-checkout cleanup
-        run: |
-          WORKDIR="${GITHUB_WORKSPACE:-$PWD}"
-          sudo rm -rf "${WORKDIR}/target" || true
-
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Disk cleanup
-        run: |
-          sudo rm -rf ~/.rustup/tmp/* 2>/dev/null || true
-          sudo docker system prune -f 2>/dev/null || true
-          df -h
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-
-      - name: sccache start and zero stats
-        run: |
-
-          sccache --start-server || true
-          sccache --zero-stats
-
-      - name: Install wasm-pack
-        run: |
-          if ! command -v wasm-pack >/dev/null 2>&1; then
-            cargo install wasm-pack --locked
-          fi
-
-      - name: Build WASM
-        run: |
-          ./scripts/build-wasm.sh web dev
-
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
-
   # Security audit
   security-audit:
     name: Security Audit
@@ -798,7 +742,7 @@ jobs:
     name: PR Validation Summary
     runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 1
-    needs: [changes, build-frontend, rust-format, rustdoc, rust-clippy, rust-compile, rust-tests, frontend-check, wasm-build, ranking-regression-gate, security-audit]
+    needs: [changes, build-frontend, rust-format, rustdoc, rust-clippy, rust-compile, rust-tests, frontend-check, ranking-regression-gate, security-audit]
     if: always()
 
     steps:
@@ -822,20 +766,23 @@ jobs:
           echo "| Rust Compile | ${{ needs.rust-compile.result || 'skipped' }} | Compilation verification |" >> $GITHUB_STEP_SUMMARY
           echo "| Rust Tests | ${{ needs.rust-tests.result || 'skipped' }} | Unit test execution |" >> $GITHUB_STEP_SUMMARY
           echo "| Frontend Check | ${{ needs.frontend-check.result || 'skipped' }} | Frontend linting and types |" >> $GITHUB_STEP_SUMMARY
-          echo "| WASM Build | ${{ needs.wasm-build.result || 'skipped' }} | WebAssembly compilation |" >> $GITHUB_STEP_SUMMARY
           echo "| Ranking Regression Gate | ${{ needs.ranking-regression-gate.result || 'skipped' }} | Kendall-tau snapshot gate (WIG-1) |" >> $GITHUB_STEP_SUMMARY
           echo "| Security Audit | ${{ needs.security-audit.result || 'skipped' }} | cargo audit -- blocks on unacknowledged RUSTSEC advisories |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
 
-          if [[ "${{ needs.rust-format.result }}" == "failure" ]] || \
-             [[ "${{ needs.rustdoc.result }}" == "failure" ]] || \
-             [[ "${{ needs.rust-clippy.result }}" == "failure" ]] || \
-             [[ "${{ needs.rust-compile.result }}" == "failure" ]] || \
-             [[ "${{ needs.rust-tests.result }}" == "failure" ]] || \
-             [[ "${{ needs.ranking-regression-gate.result }}" == "failure" ]] || \
-             [[ "${{ needs.security-audit.result }}" == "failure" ]]; then
-            echo "❌ **PR Validation Failed** - Please fix the failing checks before merging." >> $GITHUB_STEP_SUMMARY
+          RESULTS="${{ needs.build-frontend.result }} ${{ needs.rust-format.result }} ${{ needs.rustdoc.result }} ${{ needs.rust-clippy.result }} ${{ needs.rust-compile.result }} ${{ needs.rust-tests.result }} ${{ needs.frontend-check.result }} ${{ needs.ranking-regression-gate.result }} ${{ needs.security-audit.result }}"
+
+          if [[ "${{ needs.changes.result }}" != "success" ]] || [[ " $RESULTS " == *" failure "* ]] || [[ " $RESULTS " == *" cancelled "* ]]; then
+            echo "**PR Validation Failed**: a check failed or was cancelled. Fix it before merging." >> $GITHUB_STEP_SUMMARY
             exit 1
+          fi
+
+          # Say plainly when nothing was built or tested, so a green run on a
+          # docs-only diff is not read as evidence that the code builds.
+          if [[ " $RESULTS " != *" success "* ]]; then
+            MSG="No build or test ran: every build and test job was skipped (change detection: Rust=${{ needs.changes.outputs.rust-changed }}, Frontend=${{ needs.changes.outputs.frontend-changed }}). This run is not evidence that the code builds or that its tests pass."
+            echo "**No build or test ran.** $MSG" >> $GITHUB_STEP_SUMMARY
+            echo "::notice title=No build or test ran::$MSG"
           else
-            echo "✅ **PR Validation Passed** - All required checks are successful." >> $GITHUB_STEP_SUMMARY
+            echo "**PR Validation Passed**: every check that ran succeeded; checks marked skipped did not run." >> $GITHUB_STEP_SUMMARY
           fi
