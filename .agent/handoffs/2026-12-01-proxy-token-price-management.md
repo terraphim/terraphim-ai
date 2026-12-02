@@ -11,7 +11,7 @@
 
 - **Completed work**: The LLM proxy's end-to-end token and price management goal is met on all eight criteria — every token class captured, a vendor-verified governed price book, every request settled as priced or explicitly counted-unpriced, budgets enforced under concurrency, spend attributed to the key that incurred it with both requested and served model identities preserved, durable Prometheus visibility, independent review and merge-blocking gates on every shipped surface, and the whole chain validated on real production traffic. Twelve pull requests were merged; the tracker closed at zero open pull requests and zero open issues.
 - **Current implementation state**: Production runs the merged `main` build. The deployed governed price book is byte-identical to the repository's, so the binary and the price book ship together.
-- **Working vs blocked**: The goal works. Three items need an owner or a date rather than more code, and one needs a code change (the session budget's window semantics).
+- **Working vs blocked**: The goal works. **Five** items remain: **four** need an owner or a date rather than more code, and **one** needs a code change — replacing the session budget's lifetime accounting with a rolling window, now tracked as proxy issue #789. The other four are not yet tracked, so "the goal is met" must not be read as "nothing is outstanding".
 
 ---
 
@@ -31,7 +31,7 @@
 
 - Token capture, price resolution, settlement, budget enforcement, key attribution, Prometheus visibility, and live-traffic validation all verified against the running service.
 - Unpriced rows are counted explicitly rather than presented as free or assigned an invented price — historical rows without trustworthy provider identity stay unpriced.
-- Four surfaces that had escaped coverage are now merge-blocking: the desktop crate compile, the Windows-target compile, the Windows runtime, and the ledger's historical rows.
+- Three surfaces that had escaped coverage are now merge-blocking: the desktop crate compile, the conditional Windows-target cross-compile (compile only — no Windows binary is executed), and the ledger's historical-row coverage.
 
 ### Partially working
 
