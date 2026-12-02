@@ -37,11 +37,6 @@ jobs:
           sudo rm -rf "${{ github.workspace }}/target" "${{ github.workspace }}/desktop/dist" "${{ github.workspace }}/desktop/node_modules" "${{ github.workspace }}/terraphim_server/dist" 2>/dev/null || true
       - uses: actions/checkout@v6
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
       - name: Install uv
         uses: astral-sh/setup-uv@v7
         with:
@@ -51,7 +46,7 @@ jobs:
         working-directory: crates/terraphim_automata_py
         run: |
           unset CONDA_PREFIX
-          uv venv
+          uv venv --python 3.12 --managed-python
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             source .venv/Scripts/activate
           else
@@ -116,17 +111,12 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-
       - name: Setup virtual environment
         working-directory: crates/terraphim_automata_py
         shell: bash
         run: |
           unset CONDA_PREFIX
-          uv venv
+          uv venv --python "${{ matrix.python-version }}" --managed-python
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             source .venv/Scripts/activate
           else
@@ -206,17 +196,12 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
       - name: Setup virtual environment
         working-directory: crates/terraphim_automata_py
         shell: bash
         run: |
           unset CONDA_PREFIX
-          uv venv
+          uv venv --python 3.12 --managed-python
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             source .venv/Scripts/activate
           else
