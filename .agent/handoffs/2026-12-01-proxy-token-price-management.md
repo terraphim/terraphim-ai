@@ -20,7 +20,7 @@
 - **Canonical handover**: `terraphim/terraphim-llm-proxy` → `docs/handover-2026-12-01-proxy-token-price-management.md`
 - **Normative lessons**: `terraphim/terraphim-llm-proxy` → `docs/lessons-learned-2026-12-01.md`
 - **Compressed lessons**: `terraphim/terraphim-skills` → `lessons-learned.md`, section `2026-12-01`
-- **CTO handover and normative lessons**: `private/cto-executive-system` → `.agent/handoffs/2026-12-01-proxy-token-price-management.md`, `2026-12-01-proxy-token-price-management-lessons.md`
+- **CTO handover and normative lessons**: `private/cto-executive-system` → `.agent/handoffs/2026-12-01-proxy-token-price-management.md`, `2026-12-01-proxy-token-price-management-lessons.md` — **committed there but NOT pushed: the repository is unreachable from this host**
 - **Sibling security campaign**: `terraphim/gitea` → `.agent/handoffs/2026-12-01-gitea-advisory-campaign.md`
 
 ---
@@ -54,9 +54,13 @@
 
 ## Next Steps
 
-1. Replace the session budget's lifetime accounting with a rolling window — the current semantics refuse a long-running session permanently once it crosses the cap.
+1. Replace the session budget's lifetime accounting with a rolling window — the current semantics refuse a long-running session permanently once it crosses the cap. Tracked as proxy issue #789.
 2. Provision the Windows target on every runner host so the merge-blocking compile is uniform.
 3. Re-read the published rate for the model whose promotional pricing lapsed, rather than guessing the post-promotion number.
+4. Move the live third-party API token out of the plaintext service configuration file on the forge host into a secret file, and re-check the certificate that depends on it.
+5. Restore push access to `private/cto-executive-system` — its handover and normative lessons are committed there but the repository is unreachable from this host, so they are not pushed.
+
+Only item 1 is tracked by an issue; items 2 to 5 are not. "The goal is met" must not be read as "nothing is outstanding".
 
 ---
 
