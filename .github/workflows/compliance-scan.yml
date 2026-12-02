@@ -13,7 +13,12 @@ env:
   GITEA_URL: https://git.terraphim.cloud
   GITEA_REPO_OWNER: terraphim
   GITEA_REPO_NAME: terraphim-ai
+  # The create call takes label IDs; the issue-list filter takes label NAMES.
+  # Gitea silently ignores an unknown name, so filtering by the ID "165"
+  # returned every open issue (verified 2026-12-02).
   COMPLIANCE_LABEL_ID: "165"
+  COMPLIANCE_LABEL_NAME: "compliance%2Fadvisory"
+  COMPLIANCE_TITLE_PREFIX: "[Compliance] cargo deny failure"
 
 jobs:
   cargo-deny:
@@ -76,12 +81,13 @@ jobs:
             exit 0
           fi
 
-          CODE=$(gitea GET "/issues?state=open&labels=${COMPLIANCE_LABEL_ID}&type=issues&limit=5")
+          CODE=$(gitea GET "/issues?state=open&labels=${COMPLIANCE_LABEL_NAME}&type=issues&limit=50")
           if [ "$CODE" != "200" ]; then
             echo "::warning::cargo deny passed, but listing open compliance issues on Gitea returned HTTP ${CODE}; none were closed."
             exit 0
           fi
-          EXISTING_ISSUE=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d[0]["number"] if isinstance(d,list) and d else "")' "$BODY")
+          # Only this scan's own issues: the label is shared with unrelated issues.
+          EXISTING_ISSUE=$(python3 -c 'import json,os,sys; d=json.load(open(sys.argv[1])); p=os.environ["COMPLIANCE_TITLE_PREFIX"]; print(next((str(i["number"]) for i in d if i["title"].startswith(p) and "compliance/advisory" in [l["name"] for l in i["labels"]]), ""))' "$BODY")
 
           if [ -z "$EXISTING_ISSUE" ]; then
             echo "Compliance scan PASSED; no open compliance issue to close"
@@ -126,12 +132,13 @@ jobs:
             exit 1
           fi
 
-          CODE=$(gitea GET "/issues?state=open&labels=${COMPLIANCE_LABEL_ID}&type=issues&limit=5")
+          CODE=$(gitea GET "/issues?state=open&labels=${COMPLIANCE_LABEL_NAME}&type=issues&limit=50")
           if [ "$CODE" != "200" ]; then
             echo "::error::Listing open compliance issues on Gitea returned HTTP ${CODE}; no issue was created or updated."
             exit 1
           fi
-          EXISTING_ISSUE=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d[0]["number"] if isinstance(d,list) and d else "")' "$BODY")
+          # Only this scan's own issues: the label is shared with unrelated issues.
+          EXISTING_ISSUE=$(python3 -c 'import json,os,sys; d=json.load(open(sys.argv[1])); p=os.environ["COMPLIANCE_TITLE_PREFIX"]; print(next((str(i["number"]) for i in d if i["title"].startswith(p) and "compliance/advisory" in [l["name"] for l in i["labels"]]), ""))' "$BODY")
 
           if [ -n "$EXISTING_ISSUE" ]; then
             COMMENT=$(python3 -c 'import json,os; print(json.dumps({"body": "Compliance scan still FAILING on " + os.environ["DATE"] + ". Run: " + os.environ["RUN_URL"]}))')
@@ -160,7 +167,7 @@ jobs:
               "- Remove the banned crate\n"
           )
           print(json.dumps({
-              "title": "[Compliance] cargo deny failure " + date,
+              "title": os.environ["COMPLIANCE_TITLE_PREFIX"] + " " + date,
               "body": body,
               "labels": [label_id]
           }))
