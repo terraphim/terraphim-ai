@@ -7,6 +7,12 @@ on:
     tags: ['terraphim_continue-v*']
     paths: ['integrations/continue/**', '.github/workflows/continue-integration.yml']
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Cancel superseded PR runs only; push, tag and release runs always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 jobs:

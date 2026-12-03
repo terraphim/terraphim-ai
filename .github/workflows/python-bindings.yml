@@ -18,6 +18,11 @@ on:
   release:
     types: [published]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Cancel superseded PR runs only; push, tag and release runs always finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
@@ -25,17 +30,12 @@ env:
 jobs:
   lint:
     name: Lint Python Code
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     steps:
       - name: Pre-checkout cleanup
         run: |
           sudo rm -rf "${{ github.workspace }}/target" "${{ github.workspace }}/desktop/dist" "${{ github.workspace }}/desktop/node_modules" "${{ github.workspace }}/terraphim_server/dist" 2>/dev/null || true
       - uses: actions/checkout@v6
-
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v7
@@ -46,7 +46,7 @@ jobs:
         working-directory: crates/terraphim_automata_py
         run: |
           unset CONDA_PREFIX
-          uv venv
+          uv venv --python 3.12 --managed-python
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             source .venv/Scripts/activate
           else
@@ -111,17 +111,12 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-
       - name: Setup virtual environment
         working-directory: crates/terraphim_automata_py
         shell: bash
         run: |
           unset CONDA_PREFIX
-          uv venv
+          uv venv --python "${{ matrix.python-version }}" --managed-python
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             source .venv/Scripts/activate
           else
@@ -184,7 +179,7 @@ jobs:
 
   benchmark:
     name: Benchmark Performance
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     steps:
       - uses: actions/checkout@v6
 
@@ -201,17 +196,12 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-
       - name: Setup virtual environment
         working-directory: crates/terraphim_automata_py
         shell: bash
         run: |
           unset CONDA_PREFIX
-          uv venv
+          uv venv --python 3.12 --managed-python
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             source .venv/Scripts/activate
           else
@@ -311,7 +301,7 @@ jobs:
 
   build-sdist:
     name: Build source distribution
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     if: github.event_name == 'release'
     steps:
       - uses: actions/checkout@v6
@@ -331,7 +321,7 @@ jobs:
 
   publish:
     name: Publish to PyPI
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     if: github.event_name == 'release'
     needs: [lint, test, build-wheels, build-sdist]
     environment:

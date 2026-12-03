@@ -2,14 +2,16 @@ name: Update release links
 
 # Repository-local release updater: discovers admitted release/channel inputs
 # using the pinned website tooling (terraphim/terraphim.ai), proposes a normal
-# reviewed PR on bot/release-updater, and dispatches the validation workflow
-# at the generated branch. The tooling pin is an immutable reviewed commit;
+# reviewed PR on bot/release-updater. It does not dispatch a validation
+# workflow (see the propose step). The tooling pin is an immutable reviewed commit;
 # updating it requires a reviewed change to this file.
 # See terraphim/terraphim.ai docs/release-link-updater.md.
 
 on:
+  # Daily, plus on every published release. Every six hours (until 2026-12-02)
+  # produced 26 runs in the 14 days to 2026-12-02 for a README-only diff.
   schedule:
-    - cron: "23 */6 * * *"
+    - cron: "23 2 * * *"
   workflow_dispatch:
   release:
     types: [published]
@@ -64,7 +66,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      actions: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -81,11 +82,50 @@ jobs:
         with:
           name: release-update-discovery
 
+      # The pinned tooling creates bot/release-updater from main only when the
+      # branch is absent, and otherwise stacks a new commit on it. Left alone the
+      # branch drifted (109 commits ahead of and 13 behind main on 2026-12-02)
+      # and kept workflow files main had since replaced. Delete it before every
+      # proposal so the tooling recreates it from current main. Deleting the
+      # branch closes its open PR; the tooling then opens a fresh one if the
+      # release links still differ from main. A branch that contains a commit
+      # by anyone other than github-actions[bot] is left alone, and the
+      # tooling then refuses to write to it.
+      - name: Recreate the update branch from main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          BRANCH: bot/release-updater
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/${REPO}/git/ref/heads/${BRANCH}" --silent 2>"${RUNNER_TEMP}/ref.err"; then
+            if grep -q "HTTP 404" "${RUNNER_TEMP}/ref.err"; then
+              echo "${BRANCH} does not exist; the tooling will create it from main."
+              exit 0
+            fi
+            cat "${RUNNER_TEMP}/ref.err" >&2
+            exit 1
+          fi
+          DEFAULT=$(gh api "repos/${REPO}" --jq .default_branch)
+          FOREIGN=$(gh api "repos/${REPO}/compare/${DEFAULT}...${BRANCH}" \
+            --jq '[.commits[] | select(.author.login != "github-actions[bot]")] | length')
+          if [ "$FOREIGN" != "0" ]; then
+            echo "::warning::${BRANCH} has ${FOREIGN} commit(s) not authored by github-actions[bot]; leaving it for a human."
+            exit 0
+          fi
+          gh api -X DELETE "repos/${REPO}/git/refs/heads/${BRANCH}"
+          echo "Deleted ${BRANCH}; the tooling will recreate it from ${DEFAULT}."
+
+      # No --validation-workflow: the update only rewrites README.md, for which
+      # every build and test job in ci-pr.yml is skipped, so the dispatched run
+      # proved nothing (in the 14 days to 2026-12-02, 24 of the 25 green CI PR
+      # Validation runs came from this dispatch and none of the 25 ran a build
+      # or test job).
       - name: Propose update PR
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 updater-tooling/scripts/release_update_pr.py             --repo "terraphim/terraphim-ai"             --target terraphim-ai             --root .             --snapshot snapshot.json             --validation-workflow ci-pr.yml              --receipt proposal-receipt.json
+          python3 updater-tooling/scripts/release_update_pr.py             --repo "terraphim/terraphim-ai"             --target terraphim-ai             --root .             --snapshot snapshot.json             --receipt proposal-receipt.json
 
       - name: Upload proposal receipt
         uses: actions/upload-artifact@v4

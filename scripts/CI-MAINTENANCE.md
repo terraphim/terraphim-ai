@@ -74,9 +74,10 @@ The repository enforces this contract with:
 Contract:
 - In `crates/terraphim_agent/tests/*`, any subprocess invocation of `cargo run -p terraphim_agent` that includes `--server` must include `--features server` in the same Cargo command.
 
-CI integration:
-- `.github/workflows/ci-pr.yml`
-- `.github/workflows/ci-main.yml`
+CI integration: none. `crates/terraphim_agent` was extracted from this
+repository (it is in the workspace `exclude` list in `Cargo.toml` and its test
+files are gone), so the files this script reads no longer exist here and CI
+stopped running it on 2026-12-02 (Gitea terraphim/terraphim-ai#3662).
 
 Local maintenance workflow for this contract:
 

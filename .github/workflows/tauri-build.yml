@@ -130,7 +130,7 @@ jobs:
           retention-days: 7
 
   summary:
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     needs: build-tauri
     if: always()
 

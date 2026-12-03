@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 jobs:
   setup:
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     outputs:
       rust-targets: ${{ steps.targets.outputs.targets }}
       ubuntu-versions: ${{ steps.ubuntu.outputs.versions }}
@@ -22,7 +22,7 @@ jobs:
 
   test-matrix-basic:
     needs: setup
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     strategy:
       fail-fast: false
       matrix:
@@ -38,7 +38,7 @@ jobs:
 
   test-matrix-with-container:
     needs: setup
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     strategy:
       fail-fast: false
       matrix:
@@ -58,7 +58,7 @@ jobs:
 
   test-matrix-complex:
     needs: setup
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     strategy:
       fail-fast: false
       matrix:
@@ -80,7 +80,7 @@ jobs:
 
   test-artifacts:
     needs: test-matrix-basic
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     strategy:
       matrix:
         ubuntu-version: ["22.04"]
@@ -100,7 +100,7 @@ jobs:
 
   validate-artifacts:
     needs: test-artifacts
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
 
     steps:
       - name: Download test artifacts
@@ -119,7 +119,7 @@ jobs:
 
   summary:
     needs: [test-matrix-basic, test-matrix-with-container, test-matrix-complex, validate-artifacts]
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     if: always()
 
     steps:
