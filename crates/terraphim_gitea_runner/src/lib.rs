@@ -26,6 +26,14 @@
 //! - [`task_worker`] -- end-to-end task execution.
 //! - [`poller`] -- the fetch/dispatch loop.
 
+// The `fault-injection` feature compiles a public, synchronous callback into
+// the journal's durability path (`task_journal::fault_injection`). Cargo cannot
+// restrict a feature to test builds, so refuse to compile it into any build
+// without debug assertions: a release binary can never carry the seam. The
+// seam itself is additionally gated on `debug_assertions` at every site.
+#[cfg(all(feature = "fault-injection", not(debug_assertions)))]
+compile_error!("fault-injection is for tests only; it must not be enabled in a release build");
+
 pub mod actions;
 pub mod build_md;
 pub mod checkout;

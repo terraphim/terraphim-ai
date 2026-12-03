@@ -131,7 +131,7 @@ impl TaskJournal {
         std::fs::rename(&tmp, self.meta_path())
             .map_err(|e| RunnerError::State(format!("cannot replace meta.json: {e}")))?;
         sync_dir(&self.dir)?;
-        #[cfg(any(test, feature = "fault-injection"))]
+        #[cfg(all(debug_assertions, any(test, feature = "fault-injection")))]
         fault_injection::reach(fault_injection::SyncBarrier::MetaDurable, &self.dir);
         Ok(())
     }
@@ -189,7 +189,7 @@ impl TaskJournal {
                 .map_err(|e| RunnerError::State(format!("cannot sync rows: {e}")))?;
             drop(file);
             sync_dir(&self.dir)?;
-            #[cfg(any(test, feature = "fault-injection"))]
+            #[cfg(all(debug_assertions, any(test, feature = "fault-injection")))]
             fault_injection::reach(fault_injection::SyncBarrier::RowsDurable, &self.dir);
         }
         self.meta.produced = start + rows.len() as i64;
@@ -300,10 +300,15 @@ impl TaskJournal {
 /// [`SyncBarrier::RowsDurable`], metadata as of the last
 /// [`SyncBarrier::MetaDurable`]) and check it at every barrier.
 ///
-/// Compiled only for this crate's unit tests and the `fault-injection`
-/// feature, which only the crate's own dev-dependency enables. The hook is
-/// per thread, so concurrent tests on other threads are unaffected.
-#[cfg(any(test, feature = "fault-injection"))]
+/// Compiled only with debug assertions, and then only for this crate's unit
+/// tests or the `fault-injection` feature. Within this workspace only the
+/// crate's own dev-dependency selects that feature, but Cargo cannot stop any
+/// other build selecting it; the crate root therefore fails to compile when
+/// the feature meets a build without debug assertions (any release profile),
+/// so a release binary never contains this module or its call sites. A debug
+/// build that selects the feature does carry it. The hook is per thread, so
+/// concurrent tests on other threads are unaffected.
+#[cfg(all(debug_assertions, any(test, feature = "fault-injection")))]
 pub mod fault_injection {
     use std::cell::RefCell;
     use std::path::Path;

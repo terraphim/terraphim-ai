@@ -270,7 +270,10 @@ jobs:
           # terraphim_automata/medical required: SHA-256 checksum verification tests
           # slow-timeout/fail-fast live in .config/nextest.toml [profile.default] (inherited by [profile.ci]).
           # Runaway ceiling guarded by scripts/ci-check-nextest-timeout.sh (#2997).
-          /home/alex/.local/bin/rch exec -- cargo nextest run --release --target ${{ matrix.target }} --workspace --profile ci --features "self_update/signatures,terraphim_automata/medical"
+          # terraphim_gitea_runner is excluded: its tests select the
+          # fault-injection feature, which refuses to compile without debug
+          # assertions (#3660). .gitea/workflows/native-ci.yml runs them in dev.
+          /home/alex/.local/bin/rch exec -- cargo nextest run --release --target ${{ matrix.target }} --workspace --exclude terraphim_gitea_runner --profile ci --features "self_update/signatures,terraphim_automata/medical"
 
       - name: kache stats
         if: always()

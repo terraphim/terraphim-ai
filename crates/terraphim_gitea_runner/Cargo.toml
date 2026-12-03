@@ -16,8 +16,11 @@ name = "terraphim-gitea-runner"
 path = "src/bin/terraphim-gitea-runner.rs"
 
 [features]
-# Test-only seams (TaskJournal sync-barrier hook). Never enabled by a normal
-# build; the crate's own dev-dependency below turns it on for its tests.
+# Fault-injection seam for tests (TaskJournal sync-barrier hook). Only the
+# crate's own dev-dependency below selects it, and resolver 2 keeps that
+# selection out of normal builds. Cargo cannot forbid other builds selecting
+# it, so src/lib.rs raises a compile_error when it meets a build without debug
+# assertions: a release build with this feature does not compile.
 fault-injection = []
 
 [dependencies]
@@ -44,5 +47,6 @@ terraphim_github_runner = { path = "../terraphim_github_runner" }
 tokio = { workspace = true, features = ["full", "test-util", "macros"] }
 axum = "0.8"
 tempfile = { workspace = true }
-# Enables the `fault-injection` seam for this crate's integration tests only.
+# Enables the `fault-injection` seam when this crate's tests are built (dev
+# profile only: a `--release` test build of this crate fails by design).
 terraphim_gitea_runner = { path = ".", features = ["fault-injection"] }
