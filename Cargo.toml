@@ -97,11 +97,12 @@ rustls-webpki = "0.103.12"
 terraphim_types = { version = "1.21.0", registry = "terraphim" }
 
 [patch.crates-io]
-# Unify crates.io copies onto Gitea 1.21.0 (borrowed Thesaurus). 1.20.4 is yanked
-# on the terraphim registry.
-terraphim_types = { version = "1.21.0", registry = "terraphim" }
-terraphim_automata = { version = "1.21.0", registry = "terraphim" }
-terraphim_rolegraph = { version = "1.20.2", registry = "terraphim" }
+# Unify crates.io copies onto the exact Gitea releases used by the published
+# client and orchestrator. Exact pins prevent adding the client test from
+# re-resolving identical types from different registry sources.
+terraphim_types = { version = "=1.22.3", registry = "terraphim" }
+terraphim_automata = { version = "=1.21.0", registry = "terraphim" }
+terraphim_rolegraph = { version = "=1.20.2", registry = "terraphim" }
 # crates.io file_search 1.20.3 still passes owned Thesaurus into automata 1.21.0.
 terraphim_file_search = { version = "1.21.0", registry = "terraphim" }
 # Gitea middleware 1.21.0 uses file_search 1.21.0 and a single ConfigState.
@@ -114,7 +115,7 @@ terraphim_persistence = { version = "=1.20.2", registry = "terraphim" }
 # crates.io hooks 1.20.4 still passes owned Thesaurus.clone() into
 # terraphim_automata 1.21.0 (which now takes &Thesaurus). Gitea
 # 1.21.0 borrows &self.thesaurus so the family compiles together.
-terraphim_hooks = { version = "1.21.0", registry = "terraphim" }
+terraphim_hooks = { version = "=1.21.13", registry = "terraphim" }
 # crates.io orchestrator 1.20.3 still passes owned Thesaurus into automata
 # 1.21.0; the Gitea 1.21.0 publish borrows &self.thesaurus and uses the
 # borrowed ConfigState/Role types so it can build alongside the rest of
@@ -126,7 +127,7 @@ terraphim_orchestrator = { version = "1.21.0", registry = "terraphim" }
 # 1.20.2 from Gitea (matching what terraphim_orchestrator 1.21.0 was
 # built against), and uses the borrowed ConfigState/Role types so the
 # agent builds against the rest of the 1.21.x family.
-terraphim_agent = { version = "1.21.3", registry = "terraphim" }
+terraphim_agent = { version = "=1.21.13", registry = "terraphim" }
 # 1.21.1 takes &Thesaurus, pins config/middleware to Gitea, and restores
 # pub(crate) enhance_descriptions_with_ai for the openrouter feature.
 terraphim_service = { version = "1.21.1", registry = "terraphim" }
