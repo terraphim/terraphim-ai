@@ -71,6 +71,17 @@ parse_clippy() {
     _errors=$(echo "$output" | grep -c '^error\[' || true)
 }
 
+# Did cargo die before it reached the tests or the linter?
+#
+# `cargo test` exits non-zero both when a test fails and when the crate never
+# built, so the exit status alone cannot tell them apart. A build or link
+# failure means no test ever ran, and the metrics below would then report
+# "0 failed" for a run that never happened -- which is how a linker crash
+# turns into a green CI job. Match the build-stage errors specifically.
+build_failed() {
+    grep -qE '^error: (linking with|could not compile|failed to run custom build command|build script failed|failed to compile|aborting due to)' <<<"$1"
+}
+
 # --------------------------------------------------------------------------- #
 # Run metrics
 # --------------------------------------------------------------------------- #
@@ -83,6 +94,21 @@ run_metrics() {
 
     log "Running cargo clippy --workspace …"
     clippy_output=$(cargo clippy --workspace --all-targets 2>&1) || true
+
+    # A crate that failed to compile or link never reaches the test harness,
+    # so there is no "test result:" line to count. Publishing metrics from
+    # that state reports zero failures for a suite that never ran. Stop the
+    # job instead of comparing a real baseline against a hollow candidate.
+    if build_failed "$test_output"; then
+        log "ERROR: cargo test did not complete (build or link failure)."
+        grep -E '^error' <<<"$test_output" | head -10
+        exit 1
+    fi
+    if build_failed "$clippy_output"; then
+        log "ERROR: cargo clippy did not complete (build failure)."
+        grep -E '^error' <<<"$clippy_output" | head -10
+        exit 1
+    fi
 
     local test_failures=0 test_count=0 clippy_warnings=0 clippy_errors=0
     parse_test_results "$test_output" test_failures test_count
