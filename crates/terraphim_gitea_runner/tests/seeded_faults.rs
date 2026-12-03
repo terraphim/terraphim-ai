@@ -380,7 +380,7 @@ struct Server {
 
 impl Server {
     fn violation(&mut self, message: String) {
-        if self.violations.len() < 16 {
+        if self.violations.len() < 16 && !self.violations.contains(&message) {
             self.violations.push(message);
         }
     }
