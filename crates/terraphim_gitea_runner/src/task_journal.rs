@@ -130,7 +130,10 @@ impl TaskJournal {
         write_synced(&tmp, &body)?;
         std::fs::rename(&tmp, self.meta_path())
             .map_err(|e| RunnerError::State(format!("cannot replace meta.json: {e}")))?;
-        sync_dir(&self.dir)
+        sync_dir(&self.dir)?;
+        #[cfg(any(test, feature = "fault-injection"))]
+        fault_injection::reach(fault_injection::SyncBarrier::MetaDurable, &self.dir);
+        Ok(())
     }
 
     /// Current durable produced cursor.
@@ -186,6 +189,8 @@ impl TaskJournal {
                 .map_err(|e| RunnerError::State(format!("cannot sync rows: {e}")))?;
             drop(file);
             sync_dir(&self.dir)?;
+            #[cfg(any(test, feature = "fault-injection"))]
+            fault_injection::reach(fault_injection::SyncBarrier::RowsDurable, &self.dir);
         }
         self.meta.produced = start + rows.len() as i64;
         self.write_meta()?;
@@ -282,6 +287,54 @@ impl TaskJournal {
             );
         }
         Ok(out)
+    }
+}
+
+/// Test-only sync-barrier observation (Refs #3660).
+///
+/// Every journal write is synchronous, so a fault harness that can only kill
+/// the runner at an `.await` never sees the order of a row write, its
+/// `sync_all` and the `meta.json` replacement inside one call. This hook
+/// reports each durability barrier as it completes, so a harness can track the
+/// image a power loss would leave behind (rows as of the last
+/// [`SyncBarrier::RowsDurable`], metadata as of the last
+/// [`SyncBarrier::MetaDurable`]) and check it at every barrier.
+///
+/// Compiled only for this crate's unit tests and the `fault-injection`
+/// feature, which only the crate's own dev-dependency enables. The hook is
+/// per thread, so concurrent tests on other threads are unaffected.
+#[cfg(any(test, feature = "fault-injection"))]
+pub mod fault_injection {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    /// A durability barrier the journal has just passed.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SyncBarrier {
+        /// `rows.ndjson` and its directory entry have been fsynced.
+        RowsDurable,
+        /// `meta.json` has been atomically replaced and its directory fsynced.
+        MetaDurable,
+    }
+
+    /// Callback invoked with the barrier and the task's journal directory.
+    pub type SyncBarrierHook = Box<dyn Fn(SyncBarrier, &Path)>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<SyncBarrierHook>> = const { RefCell::new(None) };
+    }
+
+    /// Install (or with `None`, remove) this thread's barrier hook.
+    pub fn set_sync_barrier_hook(hook: Option<SyncBarrierHook>) {
+        HOOK.with(|slot| *slot.borrow_mut() = hook);
+    }
+
+    pub(crate) fn reach(barrier: SyncBarrier, dir: &Path) {
+        HOOK.with(|slot| {
+            if let Some(hook) = slot.borrow().as_ref() {
+                hook(barrier, dir);
+            }
+        });
     }
 }
 
@@ -462,6 +515,38 @@ mod tests {
                 .mode();
             assert_eq!(m & 0o777, FILE_MODE, "{name} must be 0600, got {m:#o}");
         }
+    }
+
+    #[test]
+    fn rows_are_durable_before_the_meta_that_claims_them() {
+        use super::fault_injection::{SyncBarrier, set_sync_barrier_hook};
+        use std::sync::{Arc, Mutex};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut j = open_journal(tmp.path(), 17);
+        // (barrier, rows on disk, produced in meta.json) at each barrier.
+        let seen: Arc<Mutex<Vec<(SyncBarrier, usize, i64)>>> = Arc::default();
+        let sink = seen.clone();
+        set_sync_barrier_hook(Some(Box::new(move |barrier, dir| {
+            let rows = std::fs::read_to_string(dir.join("rows.ndjson"))
+                .unwrap_or_default()
+                .lines()
+                .count();
+            let meta: JournalMeta =
+                serde_json::from_str(&std::fs::read_to_string(dir.join("meta.json")).unwrap())
+                    .unwrap();
+            sink.lock().unwrap().push((barrier, rows, meta.produced));
+        })));
+        j.append_redacted(&[row("a"), row("b")]).unwrap();
+        set_sync_barrier_hook(None);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                (SyncBarrier::RowsDurable, 2, 0),
+                (SyncBarrier::MetaDurable, 2, 2),
+            ],
+            "rows must be fsynced before meta.json advances produced over them"
+        );
     }
 
     #[test]

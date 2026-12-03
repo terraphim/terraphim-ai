@@ -8719,6 +8719,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "tempfile",
+ "terraphim_gitea_runner",
  "terraphim_github_runner",
  "thiserror 1.0.69",
  "tokio",

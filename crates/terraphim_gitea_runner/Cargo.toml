@@ -15,6 +15,11 @@ readme = "../../README.md"
 name = "terraphim-gitea-runner"
 path = "src/bin/terraphim-gitea-runner.rs"
 
+[features]
+# Test-only seams (TaskJournal sync-barrier hook). Never enabled by a normal
+# build; the crate's own dev-dependency below turns it on for its tests.
+fault-injection = []
+
 [dependencies]
 tokio = { workspace = true, features = ["full"] }
 serde = { workspace = true, features = ["derive"] }
@@ -39,3 +44,5 @@ terraphim_github_runner = { path = "../terraphim_github_runner" }
 tokio = { workspace = true, features = ["full", "test-util", "macros"] }
 axum = "0.8"
 tempfile = { workspace = true }
+# Enables the `fault-injection` seam for this crate's integration tests only.
+terraphim_gitea_runner = { path = ".", features = ["fault-injection"] }
