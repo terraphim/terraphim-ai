@@ -302,11 +302,13 @@ impl TaskJournal {
 ///
 /// Compiled only with debug assertions, and then only for this crate's unit
 /// tests or the `fault-injection` feature. Within this workspace only the
-/// crate's own dev-dependency selects that feature, but Cargo cannot stop any
-/// other build selecting it; the crate root therefore fails to compile when
-/// the feature meets a build without debug assertions (any release profile),
-/// so a release binary never contains this module or its call sites. A debug
-/// build that selects the feature does carry it. The hook is per thread, so
+/// crate's own dev-dependency selects that feature, and resolver 2 keeps it
+/// out of normal builds, but Cargo cannot stop another build selecting it; the
+/// crate root therefore fails to compile when the feature meets a build
+/// without debug assertions, so the default release profile refuses it. A
+/// debug build that selects the feature does carry the seam, as would a
+/// profile that deliberately enables debug assertions; that is a deliberate
+/// opt-in, not a supported configuration. The hook is per thread, so
 /// concurrent tests on other threads are unaffected.
 #[cfg(all(debug_assertions, any(test, feature = "fault-injection")))]
 pub mod fault_injection {

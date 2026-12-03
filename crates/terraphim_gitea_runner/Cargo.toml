@@ -16,11 +16,14 @@ name = "terraphim-gitea-runner"
 path = "src/bin/terraphim-gitea-runner.rs"
 
 [features]
-# Fault-injection seam for tests (TaskJournal sync-barrier hook). Only the
-# crate's own dev-dependency below selects it, and resolver 2 keeps that
-# selection out of normal builds. Cargo cannot forbid other builds selecting
-# it, so src/lib.rs raises a compile_error when it meets a build without debug
-# assertions: a release build with this feature does not compile.
+# Fault-injection seam for tests (TaskJournal sync-barrier hook). The seam
+# compiles only with debug assertions and (`test` or this feature). Only the
+# crate's own dev-dependency below selects the feature, and resolver 2 keeps
+# that selection out of normal builds. src/lib.rs raises a compile_error when
+# the feature meets a build without debug assertions, so the default release
+# profile refuses it. A profile that deliberately enables debug assertions and
+# this feature would carry the seam; that is a deliberate opt-in, not a
+# supported configuration.
 fault-injection = []
 
 [dependencies]
@@ -48,5 +51,6 @@ tokio = { workspace = true, features = ["full", "test-util", "macros"] }
 axum = "0.8"
 tempfile = { workspace = true }
 # Enables the `fault-injection` seam when this crate's tests are built (dev
-# profile only: a `--release` test build of this crate fails by design).
+# profile only: a `--release` test build with the default release profile
+# fails by design).
 terraphim_gitea_runner = { path = ".", features = ["fault-injection"] }

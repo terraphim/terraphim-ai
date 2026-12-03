@@ -27,9 +27,11 @@
 //! # Crash images
 //!
 //! `TaskJournal` reports each fsync barrier through its `fault_injection` seam
-//! (the crate's `fault-injection` feature, selected by its own dev-dependency;
-//! the crate refuses to compile it without debug assertions, so this harness
-//! runs in dev-profile test builds only). The harness keeps the durable
+//! (the crate's `fault-injection` feature, selected only by its own
+//! dev-dependency; the seam compiles only with debug assertions, and the
+//! feature without them is a compile error, so this harness runs in test
+//! builds with debug assertions, such as the dev profile, and the default
+//! release profile refuses it). The harness keeps the durable
 //! image a power loss would leave: rows as of the last `RowsDurable` barrier,
 //! `meta.json` as of the last `MetaDurable`. That image is checked at every
 //! barrier, which covers the order of a row write, its `sync_all` and the
