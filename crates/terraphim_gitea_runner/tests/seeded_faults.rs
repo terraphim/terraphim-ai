@@ -37,6 +37,11 @@
 //! could die. On an injected restart the journal files are cut back to that
 //! image before the new process opens them.
 //!
+//! Limit: restarts are injected only at await points, where no journal write
+//! is in flight, so recovery is exercised from await-point images only. A
+//! mid-append image (rows durable, `meta.json` not yet advanced) is checked
+//! for the invariants above but no process is restarted from it.
+//!
 //! # UpdateLog model
 //!
 //! [`SemanticTwin::apply_log`] follows the terraphim/gitea fork's handler
