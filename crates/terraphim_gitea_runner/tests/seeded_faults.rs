@@ -455,7 +455,10 @@ impl SemanticTwin {
         *ordinal += 1;
         let roll = draw(self.seed, &[call.code(), task_id as u64, *ordinal]);
         let mut fault = pick(roll, call.table()).unwrap_or(Fault::None);
-        if matches!(fault, Fault::Restart { .. }) && server.restarts >= MAX_RESTARTS {
+        // A restart needs budget, and a fetch restart needs a task to claim.
+        if matches!(fault, Fault::Restart { .. })
+            && (server.restarts >= MAX_RESTARTS || (call == Call::Fetch && server.queue.is_empty()))
+        {
             fault = Fault::None;
         }
         if call == Call::Terminal
@@ -791,10 +794,7 @@ impl GiteaRunnerClient for SemanticTwin {
         _tasks_version: i64,
     ) -> Result<FetchTaskResponse> {
         self.check_journal_image();
-        let (mut fault, roll) = self.decide(Call::Fetch, 0);
-        if matches!(fault, Fault::Restart { .. }) && self.queue_is_empty() {
-            fault = Fault::None;
-        }
+        let (fault, roll) = self.decide(Call::Fetch, 0);
         self.before("FetchTask", (fault, roll)).await?;
         let task = self.claim();
         self.after("FetchTask", fault).await?;
@@ -958,7 +958,24 @@ fn run_seeds(seeds: Vec<u64>) -> Vec<SeedOutcome> {
                 loop {
                     let next = seeds.lock().map(|mut it| it.next()).unwrap_or(None);
                     let Some(seed) = next else { break };
-                    outcomes.push(run_seed(seed));
+                    // A panic inside the runner is a failure of this seed,
+                    // reported with its number so it replays.
+                    let outcome =
+                        std::panic::catch_unwind(|| run_seed(seed)).unwrap_or_else(|panic| {
+                            SeedOutcome {
+                                seed,
+                                violations: vec![format!(
+                                    "seed panicked: {}",
+                                    panic
+                                        .downcast_ref::<String>()
+                                        .map(String::as_str)
+                                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                                        .unwrap_or("non-string panic payload")
+                                )],
+                                stats: Stats::default(),
+                            }
+                        });
+                    outcomes.push(outcome);
                 }
                 outcomes
             })
