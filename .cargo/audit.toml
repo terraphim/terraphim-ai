@@ -97,4 +97,20 @@ ignore = [
     # - PR #2950 tracks the upgrade to memmap2 0.9.11 + quinn-proto 0.11.15
     # - Resolution: Remove this entry once PR #2950 is merged
     "RUSTSEC-2026-0186",
+    # RUSTSEC-2026-0543: chrono 0.4.45 is unmaintained
+    # - Informational only: no vulnerability and no fixed release exists
+    # - Used directly by the workspace (workspace dep) and by most of the
+    #   terraphim_* Gitea family, so removal is a workspace-wide migration
+    # - Resolution: migrate to jiff (fleet standard) in a dedicated change
+    "RUSTSEC-2026-0543",
+    # RUSTSEC-2026-0441: pin-utils 0.1.0 is unmaintained
+    # - Informational only: no vulnerability and no fixed release exists
+    # - Chain: terraphim_orchestrator (Gitea) -> reqwest-retry 0.7 -> wasm-timer -> pin-utils
+    # - Resolution: clears when reqwest-retry drops wasm-timer
+    "RUSTSEC-2026-0441",
+    # RUSTSEC-2024-0449: unsafe-libyaml 0.2.11 is unmaintained
+    # - Informational only: no vulnerability and no fixed release exists
+    # - Chain: serde_yaml 0.9 (deprecated) via terraphim_agent / terraphim_router (Gitea)
+    # - Resolution: clears when those crates move off serde_yaml
+    "RUSTSEC-2024-0449",
 ]
