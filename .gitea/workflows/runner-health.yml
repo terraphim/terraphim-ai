@@ -1,12 +1,16 @@
 name: runner_health
 on:
   schedule:
-    # Every 15 minutes -- the fact that this job executes at all proves the
-    # native runner is online.  External liveness alerting (healthchecks.io
-    # ping + Gitea runner-count check) is performed by a host-side systemd
-    # timer (~/.config/systemd/user/runner-health-ping.timer) that does not
-    # pass through the sandbox allowlist.  See scripts/runner-health-ping.sh.
-    - cron: '*/15 * * * *'
+    # Hourly -- the fact that this job executes at all proves the native
+    # runner is online.  It ran every 15 minutes until 2026-12-04, when it
+    # was cut to hourly because each heartbeat queues behind other
+    # repositories' jobs on the shared runners (terraphim-ai#3685).
+    # External liveness alerting (healthchecks.io ping + Gitea runner-count
+    # check) is performed by a host-side systemd timer
+    # (~/.config/systemd/user/runner-health-ping.timer, still every 15
+    # minutes) that does not pass through the sandbox allowlist.  See
+    # scripts/runner-health-ping.sh.
+    - cron: '0 * * * *'
   workflow_dispatch:
 jobs:
   heartbeat:
