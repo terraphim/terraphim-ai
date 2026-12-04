@@ -20,15 +20,7 @@ use terraphim_tinyclaw::tools::{Tool, ToolError, ToolRegistry};
 /// Write a POSIX shell shim to `dir/terraphim-agent` and make it executable.
 /// Returns the path to the shim binary.
 fn write_shim(dir: &std::path::Path, script: &str) -> std::path::PathBuf {
-    let shim_path = dir.join("terraphim-agent");
-    std::fs::write(&shim_path, script).expect("write shim");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(&shim_path, perms).expect("chmod shim");
-    }
-    shim_path
+    common::write_shim(dir, "terraphim-agent", script)
 }
 
 fn make_config(binary: std::path::PathBuf) -> Arc<AgentMemoryConfig> {
