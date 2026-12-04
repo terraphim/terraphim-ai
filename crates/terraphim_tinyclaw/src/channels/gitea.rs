@@ -20,7 +20,7 @@ pub const CHANNEL_NAME: &str = "gitea";
 pub struct GiteaConfig {
     /// Gitea API token.
     pub token: String,
-    /// Gitea base URL (e.g. https://git.terraphim.cloud).
+    /// Gitea base URL (e.g. <https://git.terraphim.cloud>).
     pub base_url: String,
     /// Webhook secret for HMAC verification.
     pub webhook_secret: String,
