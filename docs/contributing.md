@@ -115,7 +115,7 @@ non-trivial changes. Every PR should:
 |---|---|---|---|
 | `native-ci` | `native-ci / build ({event})` | Full build + test | push, pull_request, workflow_dispatch |
 | `native-clippy` | `native-clippy / lint ({event})` | Clippy in isolation | push, pull_request, workflow_dispatch |
-| `runner-health` | `runner_health / heartbeat ({event})` | Heartbeat ping | schedule (15min), workflow_dispatch |
+| `runner-health` | `runner_health / heartbeat ({event})` | Heartbeat ping | schedule (hourly), workflow_dispatch |
 
 The runner is `terraphim-native` self-hosted on bigbox. Webhook delivery
 goes to the ADF agent at `172.18.0.1:9091` — if `nc -zv 172.18.0.1 9091`
