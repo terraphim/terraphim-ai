@@ -475,16 +475,20 @@ async fn test_vm_reuse_after_completion() {
     assert_eq!(vms_after_1.len(), 1, "Should have 1 VM after workflow 1");
     let vm_id_1 = vms_after_1[0].clone();
 
-    // Release the session
-    session_manager
-        .release_session(&result_1.session_id)
-        .await
-        .expect("Should release session 1");
-
+    // execute_workflow releases its own session once the workflow finishes
+    // (#3097), so the VM must already be back with the provider and the
+    // session must no longer be known to the manager.
     let release_count_after_1 = vm_provider.get_release_count().await;
     assert_eq!(
         release_count_after_1, 1,
-        "Should release 1 VM after workflow 1"
+        "execute_workflow should release the VM of workflow 1"
+    );
+    assert!(
+        session_manager
+            .release_session(&result_1.session_id)
+            .await
+            .is_err(),
+        "Session 1 should already have been released by execute_workflow"
     );
 
     // Verify VM was released
@@ -516,9 +520,14 @@ async fn test_vm_reuse_after_completion() {
     let allocated_vms = vm_provider.get_allocated_vms().await;
     assert_eq!(allocated_vms.len(), 2, "Should have 2 VMs in history");
 
-    // Verify first VM was released
+    // Both workflows released their VMs on completion
     let released_vms = vm_provider.get_released_vms().await;
-    assert_eq!(released_vms.len(), 1, "Should have 1 released VM");
+    assert_eq!(released_vms.len(), 2, "Should have 2 released VMs");
+    assert!(
+        released_vms.contains(&vm_id_1),
+        "VM {} from workflow 1 should be among the released VMs",
+        vm_id_1
+    );
 
     log::info!("✅ TEST 3 PASSED: VMs properly released and new allocations work correctly");
 }
