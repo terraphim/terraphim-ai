@@ -994,7 +994,7 @@ impl AppleContainerExecutor {
     ///    --format json` succeeds;
     /// 3. `container system status --format json` succeeds.
     ///
-    /// The status *payload* is only ever logged (see [`status_advisory`]): its
+    /// The status *payload* is only ever logged (see `status_advisory`): its
     /// schema is undocumented, so it must not veto an otherwise-successful
     /// probe and downgrade the caller to an unisolated backend.
     ///
@@ -1398,9 +1398,9 @@ impl AppleContainerExecutor {
     /// Returns the names confirmed removed, or an aggregate of the failures.
     ///
     /// **Terminal for that `SessionId`.** The slot is left in the map as a
-    /// [`SessionSlot::Closing`] tombstone, so neither a caller holding a stale
+    /// `SessionSlot::Closing` tombstone, so neither a caller holding a stale
     /// `Arc` nor one doing a fresh map lookup can bring the session back: both
-    /// are refused by [`Self::ensure_container`]. An unknown session gets a
+    /// are refused by `Self::ensure_container`. An unknown session gets a
     /// tombstone too — otherwise an `ensure_container` that has resolved the
     /// gate but not yet inserted its entry could create a container *after*
     /// teardown reported the session gone.
