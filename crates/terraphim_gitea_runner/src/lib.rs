@@ -26,6 +26,18 @@
 //! - [`task_worker`] -- end-to-end task execution.
 //! - [`poller`] -- the fetch/dispatch loop.
 
+// The `fault-injection` feature compiles a public, synchronous callback into
+// the journal's durability path (`task_journal::fault_injection`). The seam
+// compiles only with `debug_assertions` and (`test` or this feature). Only this
+// crate's own dev-dependency enables the feature, and resolver 2 keeps it out
+// of normal builds. Cargo cannot restrict a feature to test builds, so the
+// feature without debug assertions is a compile error here: the default
+// release profile refuses it. A profile that deliberately turns debug
+// assertions on and selects the feature would carry the seam; that is a
+// deliberate opt-in, not a supported configuration.
+#[cfg(all(feature = "fault-injection", not(debug_assertions)))]
+compile_error!("fault-injection is for tests only; it must not be enabled in a release build");
+
 pub mod actions;
 pub mod build_md;
 pub mod checkout;

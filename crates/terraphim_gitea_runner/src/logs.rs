@@ -3,14 +3,21 @@
 //!
 //! # The server contract this models
 //!
-//! Gitea's `routers/api/actions/runner/runner.go` (`UpdateLog`) computes
-//! `ack := task.LogLength` -- the number of rows the server has *committed* --
-//! then either bails out unchanged or commits the un-committed suffix of the
-//! batch and returns the new committed count:
+//! The terraphim/gitea fork's `routers/api/actions/runner/runner.go`
+//! (`UpdateLog`, lines 299-379 at fork commit a81656e32) computes
+//! `ack := task.LogLength` (the number of rows the server has *committed*),
+//! trims the rows it already holds, and then:
 //!
 //! ```text
-//! if len(rows) == 0 || index > ack || index+len(rows) <= ack { return ack }
-//! WriteLogs(..., rows[ack-index:]) ; task.LogLength += len(rows[ack-index:])
+//! rows := []                                            // runner.go:315-319
+//! if index <= ack && index+len(req.rows) > ack { rows = req.rows[ack-index:] }
+//! if task.LogInStorage {                                // runner.go:321-337
+//!     if len(rows) > 0 { return 409 AlreadyExists "log file has been archived" }
+//!     return ack
+//! }
+//! if len(rows) == 0 && (!no_more || index > ack) { return ack }  // runner.go:339-345
+//! WriteLogs(..., rows) ; task.LogLength += len(rows)    // runner.go:347-360
+//! if no_more { task.LogInStorage = true ; TransferLogs }  // runner.go:362-369
 //! return task.LogLength
 //! ```
 //!
@@ -18,11 +25,15 @@
 //! `acked` rows:
 //!
 //! * full accept -> `ack == end`
-//! * no progress (duplicate, out-of-window, or zero-row) -> `ack == start`
+//! * no progress (duplicate or out-of-window) -> `ack == start`
 //! * partial accept -> `start < ack < end`
-//! * post-seal re-sent finalise of a zero-row log -> `ack == 0` forever
-//!   (`LogLength` stays 0), which is why "sealed" must be tracked as explicit
-//!   state and never inferred from `ack == index`.
+//! * a zero-row `no_more` with `index <= ack` archives the log and answers
+//!   `ack` unchanged (it does *not* bail before archiving); with
+//!   `index > ack` it bails without archiving, so a gap is never sealed in;
+//! * post-seal re-sent finalise -> `ack` unchanged (`ack == 0` forever for a
+//!   zero-row log), which is why "sealed" must be tracked as explicit state
+//!   and never inferred from `ack == index`;
+//! * post-seal rows the server does not already hold -> HTTP 409.
 //!
 //! `AckIndex` is therefore a *count*, not a last-row index. Treating it as
 //! `last_index` is what made the previous tests pass while the client advanced
@@ -378,9 +389,12 @@ impl LogStreamer {
                 },
             )
             .await?;
-        // A zero-row batch can only ever be answered with "no progress": the
-        // server bails out before writing. Anything else means the peer does not
-        // implement the pinned contract.
+        // A zero-row finalise sent at `index == acked` archives the log and
+        // answers the unchanged committed count (runner.go:339-369); a re-sent
+        // finalise after the archive answers the same count (runner.go:321-337).
+        // The server can never hold more rows than this runner produced, and
+        // the loop above only exits once `acked == produced`, so any other
+        // answer means the peer does not implement the pinned contract.
         if resp.ack_index != self.acked {
             return Err(RunnerError::Protocol(format!(
                 "finalise for task {} returned ack {} while {} rows were committed",
