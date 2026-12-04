@@ -379,7 +379,7 @@ const MAX_WORKSPACE_KEY_LEN: usize = 200;
 /// Sanitise an issue identifier for use as a directory name.
 ///
 /// Replaces any character not in `[A-Za-z0-9._-]` with `_` and caps the output
-/// at [`MAX_WORKSPACE_KEY_LEN`] characters to prevent filesystem path-length issues.
+/// at `MAX_WORKSPACE_KEY_LEN` (200) characters to prevent filesystem path-length issues.
 pub fn sanitise_workspace_key(identifier: &str) -> String {
     identifier
         .chars()
