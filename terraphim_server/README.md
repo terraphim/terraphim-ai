@@ -77,3 +77,37 @@ curl -X POST -H "Authorization: Bearer $KEY" -H "If-Match: $ETAG" \
   -H 'Content-Type: application/json' \
   -d '{"selected_role":"Default"}' http://localhost:8000/config/selected_role
 ```
+
+Terraphim LLM Proxy chat
+------------------------
+
+Build the server with the Proxy provider and give the server process the Proxy
+origin and its data-plane key. Use HTTPS for a remote origin, or HTTP for a
+Proxy running on loopback. Store the key in the server environment.
+
+```sh
+cargo build --locked -p terraphim_server --features proxy
+export LLM_PROXY_URL=http://127.0.0.1:3456
+# Supply LLM_PROXY_API_KEY from the service environment when authentication is enabled.
+```
+
+On an existing role, enable chat and set the provider and model. Replace the
+example model with an ID returned by the Proxy’s `GET /v1/models`.
+
+```json
+{
+  "llm_enabled": true,
+  "llm_provider": "terraphim_proxy",
+  "llm_model": "ollama:qwen2.5:1.5b"
+}
+```
+
+Send the role name and messages to `POST /chat` for a JSON reply. To stream a
+reply, include a fresh UUIDv4 in `request_id` and send
+`Accept: text/event-stream`. Stop that generation with `POST /chat/cancel`
+and the same `request_id`. The following check stops a turn, completes the next
+one, and verifies the model reported by the JSON endpoint.
+
+```sh
+python3 scripts/test_chat_stream.py http://127.0.0.1:8000 'Terraphim Engineer' --expect-model 'ollama:qwen2.5:1.5b'
+```

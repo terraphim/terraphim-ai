@@ -9289,9 +9289,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_service"
-version = "1.21.2"
+version = "1.21.3"
 source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
-checksum = "ea34c9dd653e8a5532bfc03c6e8c7f1b3b403b9ae6c075c98b4c7e75451f8022"
+checksum = "23ca8d6a47c388c7e67942977c0f8cd466316698c245ac313363a430e9a43a67"
 dependencies = [
  "ahash 0.8.12",
  "async-trait",

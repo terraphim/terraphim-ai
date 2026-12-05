@@ -763,7 +763,7 @@ pub(crate) async fn chat_completion(
             status: Status::Error,
             message: None,
             model_used: None,
-            error: Some("No LLM provider configured for this role. Please configure OpenRouter or Ollama in the role's 'extra' settings.".to_string()),
+            error: Some("No LLM provider configured for this role. Enable its LLM and configure a provider supported by this server build.".to_string()),
         }).into_response());
     };
 
@@ -842,8 +842,10 @@ pub(crate) async fn chat_completion(
     }
 
     // Determine model name for response
-    let model_name = request
-        .model
+    let model_name = llm_client
+        .configured_model()
+        .map(str::to_owned)
+        .or(request.model)
         .or({
             #[cfg(feature = "openrouter")]
             {
