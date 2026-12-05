@@ -152,15 +152,34 @@ pub(crate) fn respond(
     messages: Vec<Value>,
     opts: ChatOptions,
 ) -> Response {
+    let rx = stream_events(turn, llm, messages, opts);
+    let events = stream::unfold(rx, |mut rx| async {
+        let value = rx.recv().await?;
+        Some((
+            Ok::<Event, Infallible>(Event::default().data(value.to_string())),
+            rx,
+        ))
+    });
+    Sse::new(events).into_response()
+}
+
+fn stream_events(
+    turn: Turn,
+    llm: Arc<dyn LlmClient>,
+    messages: Vec<Value>,
+    opts: ChatOptions,
+) -> mpsc::Receiver<Value> {
     let (tx, rx) = mpsc::channel(4);
     tokio::spawn(async move {
         let generate = async {
             log::debug!("Chat stream opening upstream");
             let mut upstream = llm.chat_completion_stream(messages, opts).await?;
-            while let Some(delta) = upstream.next_delta().await? {
-                if tx.send(json!({"delta": delta})).await.is_err() {
+            // Reserve capacity before asking the provider for another delta.
+            while let Ok(permit) = tx.reserve().await {
+                let Some(delta) = upstream.next_delta().await? else {
                     break;
-                }
+                };
+                permit.send(json!({"delta": delta}));
             }
             Ok::<(), terraphim_service::ServiceError>(())
         };
@@ -185,14 +204,7 @@ pub(crate) fn respond(
         drop(turn);
         let _ = tx.send(terminal).await;
     });
-    let events = stream::unfold(rx, |mut rx| async {
-        let value = rx.recv().await?;
-        Some((
-            Ok::<Event, Infallible>(Event::default().data(value.to_string())),
-            rx,
-        ))
-    });
-    Sse::new(events).into_response()
+    rx
 }
 
 #[cfg(test)]
@@ -249,3 +261,6 @@ mod tests {
         assert!(accepts_events(&headers));
     }
 }
+
+#[cfg(all(test, feature = "ollama"))]
+mod lifecycle;
