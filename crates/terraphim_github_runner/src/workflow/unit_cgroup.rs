@@ -19,9 +19,14 @@
 //! `cgroup.procs`, and `cgroup.kill` on the unit cgroup kills the runner too.)
 //!
 //! This is only safe when nothing else shares the cgroup, so
-//! [`UnitCgroup::detect`] arms it only when this process is the cgroup's main
-//! process: its parent is outside the cgroup. A login shell, `cargo test`, or
-//! a runner started from a terminal shares its parent's cgroup and is refused.
+//! [`UnitCgroup::detect`] fails closed. It arms only when this process's
+//! parent is outside the cgroup and, at the moment it is called, the cgroup
+//! lists this process and nothing else. Call it at start-up, before the
+//! runner starts anything: a dedicated systemd unit then passes, while a login
+//! shell, `cargo test`, a container entrypoint with helpers, or a unit with a
+//! sidecar is refused. The runner binary also requires an explicit opt-in
+//! (`RUNNER_CGROUP_CLEANUP=1`), so a deployment that cannot promise a
+//! dedicated cgroup never arms it.
 
 use std::path::PathBuf;
 
@@ -54,9 +59,10 @@ pub fn parse_procs(text: &str) -> Vec<u32> {
 impl UnitCgroup {
     /// Arm cleanup for this process's cgroup, or say why it is refused.
     ///
-    /// Refused when there is no cgroup v2 membership, when the cgroup does not
-    /// list this process, or when this process's parent is in the same cgroup
-    /// (so the cgroup is shared with whatever started us).
+    /// Refused when there is no cgroup v2 membership, when this process's
+    /// parent is in the same cgroup (so it is shared with whatever started
+    /// us), or when the cgroup lists any process other than this one. Call it
+    /// before starting any child process.
     pub fn detect() -> Result<Self, String> {
         Self::detect_impl()
     }
@@ -75,17 +81,18 @@ impl UnitCgroup {
                 .map_err(|error| format!("read {}: {error}", procs.display()))?,
         );
         let pid = std::process::id();
-        if !members.contains(&pid) {
-            return Err(format!(
-                "{} does not list this process ({pid})",
-                procs.display()
-            ));
-        }
         let parent = std::os::unix::process::parent_id();
         if members.contains(&parent) {
             return Err(format!(
                 "parent process {parent} shares cgroup {path}; this process is not its \
                  main process, so the cgroup may hold processes that are not ours"
+            ));
+        }
+        if members != [pid] {
+            return Err(format!(
+                "{} lists {members:?}, not only this process ({pid}); the cgroup is \
+                 not dedicated to it",
+                procs.display()
             ));
         }
         Ok(Self {
@@ -242,9 +249,12 @@ mod tests {
         if members.contains(&parent) {
             let reason = detected.expect_err("a shared cgroup must not arm the cleanup");
             assert!(reason.contains("not its main process"), "{reason}");
+        } else if members != [std::process::id()] {
+            let reason = detected.expect_err("a cgroup with other members must not arm");
+            assert!(reason.contains("not dedicated"), "{reason}");
         } else {
-            // The harness itself is the root of its cgroup (for example a
-            // transient systemd unit): arming is correct there.
+            // The harness itself is alone at the root of its cgroup (for
+            // example a transient systemd unit): arming is correct there.
             assert!(detected.is_ok(), "{detected:?}");
         }
     }

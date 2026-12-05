@@ -11,6 +11,9 @@
 //! - `RUNNER_ACTIVE_REPOS`  comma-separated repo allowlist (required unless
 //!   `RUNNER_ACCEPT_ALL=1`, which opts into all org jobs)
 //! - `RUNNER_ACCEPT_ALL`    set `1` to accept every terraphim-native job (no allowlist)
+//! - `RUNNER_CGROUP_CLEANUP` set `1` only in a dedicated systemd unit: a timed-out
+//!   step and every finished task then kill all other processes in the unit's
+//!   cgroup (#3688). Arms only if the runner is alone in its cgroup at start-up.
 //! - `RUNNER_LEGACY_TOKEN`  enable the legacy commit-status mirror with this API token
 //! - `RUNNER_LEGACY_CONTEXT` legacy mirror context, default `adf/build`
 //! - `RUNNER_STATUS_TOKEN`  API token for native commit-status posts (preferred over
@@ -367,11 +370,15 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     log::info!("declared; polling for tasks (labels={:?})", state.labels);
 
-    // Construct the taxonomy-driven planner. Loads command_policy.md from
-    // RUNNER_TAXONOMY_DIR if set, otherwise uses the embedded default.
-    // #3688: arm cleanup of the runner's cgroup only when this process is
-    // its main process (a systemd unit), never in a shared cgroup.
-    let unit_cgroup = match terraphim_github_runner::UnitCgroup::detect() {
+    // #3688: cleanup of the runner's cgroup is opt-in
+    // (RUNNER_CGROUP_CLEANUP=1, set only in a dedicated systemd unit), and
+    // even then arms only when this process is alone in its cgroup with its
+    // parent outside it. Detect before anything is spawned.
+    let detected = match std::env::var("RUNNER_CGROUP_CLEANUP").as_deref() {
+        Ok("1") => terraphim_github_runner::UnitCgroup::detect(),
+        _ => Err("RUNNER_CGROUP_CLEANUP is not 1".to_string()),
+    };
+    let unit_cgroup = match detected {
         Ok(unit_cgroup) => {
             log::info!(
                 "cgroup cleanup armed: timed-out steps and finished tasks kill every \
@@ -388,6 +395,8 @@ async fn main() -> anyhow::Result<()> {
             None
         }
     };
+    // Construct the taxonomy-driven planner. Loads command_policy.md from
+    // RUNNER_TAXONOMY_DIR if set, otherwise uses the embedded default.
     let poller = Poller::new(
         client,
         Arc::new(TaxonomyPlanner::new(&config)),
