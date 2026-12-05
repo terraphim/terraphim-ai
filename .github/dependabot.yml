@@ -32,6 +32,12 @@ updates:
         versions: [">= 1.0.0"]
       - dependency-name: "thiserror"
         versions: [">= 2.0.0"]
+      # rmcp majors change its model types (rmcp 0.9 -> 2.2 broke
+      # terraphim_rlm: terraphim-ai#3663, #3325). terraphim_rlm now reaches
+      # rmcp only through terraphim_mcp; terraphim_tinyclaw still pins 0.9.
+      # Move to a new major by hand, with the code migration.
+      - dependency-name: "rmcp"
+        update-types: ["version-update:semver-major"]
 
   # GitHub Actions dependencies
   - package-ecosystem: "github-actions"

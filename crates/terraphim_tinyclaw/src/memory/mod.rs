@@ -3,9 +3,9 @@
 //! Wave 6 of the Hermes parity arc. Defines the [`MemoryBackend`] trait
 //! and re-exports the two implementations:
 //!
-//! - [`JsonlBackend`]: per-session JSON-line files (default; reuses
+//! - `JsonlBackend`: per-session JSON-line files (default; reuses
 //!   existing `SessionManager`).
-//! - [`SqliteBackend`]: keyed JSON via `terraphim_persistence::DeviceStorage`
+//! - `SqliteBackend`: keyed JSON via `terraphim_persistence::DeviceStorage`
 //!   (sqlite backend, opendal-mediated).
 //!
 //! The agent loop (`agent::agent_loop::ToolCallingLoop`) persists all
@@ -66,9 +66,9 @@ impl From<anyhow::Error> for MemoryError {
 /// All TinyClaw session storage goes through this trait. Two impls are
 /// provided in this module:
 ///
-/// - [`JsonlBackend`]: per-session JSON-line file in a sessions directory.
+/// - `JsonlBackend`: per-session JSON-line file in a sessions directory.
 ///   Default for desktop / single-machine use.
-/// - [`SqliteBackend`]: keyed JSON via `terraphim_persistence::DeviceStorage`
+/// - `SqliteBackend`: keyed JSON via `terraphim_persistence::DeviceStorage`
 ///   (sqlite backend, opendal-mediated). Better for multi-device or
 ///   networked deployments.
 ///

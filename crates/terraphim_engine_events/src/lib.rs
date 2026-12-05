@@ -13,9 +13,9 @@
 //!
 //! | Wire name     | Variant             | Payload type          |
 //! |---------------|---------------------|-----------------------|
-//! | `evo.propose` | [`EvolutionProposed`] | [`EvolutionPropose`] |
-//! | `evo.approve` | [`EvolutionApproved`] | [`EvolutionApprove`] |
-//! | `evo.reject`  | [`EvolutionRejected`] | [`EvolutionReject`]  |
+//! | `evo.propose` | `EvolutionProposed` | [`EvolutionPropose`] |
+//! | `evo.approve` | `EvolutionApproved` | [`EvolutionApprove`] |
+//! | `evo.reject`  | `EvolutionRejected` | [`EvolutionReject`]  |
 //! | `evo.applied` | [`EvolutionApplied`]  | [`EvolutionApplied`] |
 //!
 //! Normative constraints from spec 5.1 honoured by this crate:

@@ -8,6 +8,7 @@
 //!   terraphim_rlm context --session-id <id> < args.json
 //!   terraphim_rlm snapshot --session-id <id> < args.json
 //!   terraphim_rlm status --session-id <id> < args.json
+//!   terraphim_rlm mcp            (feature `mcp-server`: MCP over stdio)
 
 use std::io::{self, Read};
 
@@ -26,6 +27,18 @@ async fn main() {
     env_logger::init();
 
     let cli = Cli::parse();
+
+    // The MCP server owns stdout for JSON-RPC, so it reports only failures,
+    // on stderr like every other command.
+    #[cfg(feature = "mcp-server")]
+    if matches!(cli.command, Commands::Mcp) {
+        if let Err(e) = serve_mcp().await {
+            let response = CliResponse::error("InternalError", e.to_string());
+            eprintln!("{}", serde_json::to_string_pretty(&response).unwrap());
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
 
     // Execute command
     match run(cli).await {
@@ -63,7 +76,35 @@ async fn run(cli: Cli) -> Result<CliResponse, Box<dyn std::error::Error>> {
         Commands::Context { session_id } => handle_context(&rlm, &session_id).await,
         Commands::Snapshot { session_id } => handle_snapshot(&rlm, &session_id).await,
         Commands::Status { session_id } => handle_status(&rlm, &session_id).await,
+        #[cfg(feature = "mcp-server")]
+        Commands::Mcp => unreachable!("main serves `mcp` before running other commands"),
     }
+}
+
+/// Serve the RLM tools over stdio until the client disconnects, through
+/// terraphim_mcp (no rmcp type appears here).
+#[cfg(feature = "mcp-server")]
+async fn serve_mcp() -> Result<(), Box<dyn std::error::Error>> {
+    use terraphim_mcp::server::{McpServer, ServerIdentity};
+    use terraphim_rlm::RlmMcpService;
+    use terraphim_tools::ToolContext;
+
+    let rlm = TerraphimRlm::new(RlmConfig::default()).await?;
+    let session = rlm.create_session().await?;
+    info!("MCP session: {}", session.id);
+    let service = RlmMcpService::new();
+    service.initialize(rlm).await;
+    service.set_session(session.id).await;
+
+    McpServer::builder(service.registry(), ToolContext::new())
+        .identity(ServerIdentity::new(
+            "terraphim_rlm",
+            env!("CARGO_PKG_VERSION"),
+        ))
+        .build()
+        .serve_stdio()
+        .await?;
+    Ok(())
 }
 
 /// Resolve a session ID, auto-creating one if empty or "auto".
