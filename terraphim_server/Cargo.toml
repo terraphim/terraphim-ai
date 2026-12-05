@@ -20,7 +20,7 @@ terraphim_rolegraph = { version = "1.20.2", registry = "terraphim" }
 terraphim_settings = { version = "1.20.2", registry = "terraphim" }
 terraphim_types = { version = "1.21.0", default-features = false, registry = "terraphim" }
 terraphim_automata = { version = "1.21.0", default-features = false, features = ["tokio-runtime"], registry = "terraphim" }
-terraphim_service = { version = "1.21.1", default-features = false, registry = "terraphim" }
+terraphim_service = { version = "1.21.2", default-features = false, registry = "terraphim" }
 terraphim_multi_agent = { version = "1.0.0", registry = "terraphim" }
 terraphim_update = { version = "1.23.0", registry = "terraphim" }
 
@@ -33,6 +33,7 @@ portpicker = "0.1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
+tokio-util = { version = "0.7", features = ["rt"] }
 tower-http = { version = "0.6.8", features = ["cors", "fs", "trace"] }
 ulid = { version = "1.0.0", features = ["serde", "uuid"] }
 mime_guess = "2.0.4"

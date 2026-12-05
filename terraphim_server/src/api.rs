@@ -18,7 +18,7 @@ use terraphim_config::Config;
 use terraphim_persistence::Persistable;
 use terraphim_rolegraph::RoleGraph;
 use terraphim_rolegraph::magic_unpair;
-use terraphim_service::TerraphimService;
+use terraphim_service::{TerraphimService, llm};
 use terraphim_types::RoleName;
 use terraphim_types::{Document, IndexedDocument, SearchQuery};
 
@@ -675,6 +675,8 @@ pub struct ChatMessage {
 /// Chat request payload
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ChatRequest {
+    /// Random UUIDv4 capability for cancelling this particular generation.
+    pub request_id: Option<uuid::Uuid>,
     /// Role to use for chat (determines LLM configuration)
     pub role: String,
     /// Conversation so far
@@ -701,8 +703,12 @@ pub struct ChatResponse {
 /// Handle chat completion via generic LLM client (OpenRouter, Ollama, etc.)
 pub(crate) async fn chat_completion(
     State(app_state): State<AppState>,
+    Extension(active): Extension<crate::chat_stream::ActiveChats>,
+    headers: HeaderMap,
     Json(request): Json<ChatRequest>,
-) -> Result<Json<ChatResponse>> {
+) -> Result<Response> {
+    let turn = active.register(request.request_id)?;
+    let wants_stream = crate::chat_stream::accepts_events(&headers);
     let role_name = RoleName::new(&request.role);
     let config = app_state.config_state.config.lock().await;
 
@@ -712,7 +718,8 @@ pub(crate) async fn chat_completion(
             message: None,
             model_used: None,
             error: Some(format!("Role '{}' not found", request.role)),
-        }));
+        })
+        .into_response());
     };
 
     // Clone role data to use after releasing the lock
@@ -751,14 +758,13 @@ pub(crate) async fn chat_completion(
     drop(config);
 
     // Try to build an LLM client from the role configuration
-    use terraphim_service::llm;
     let Some(llm_client) = llm::build_llm_from_role(&role) else {
         return Ok(Json(ChatResponse {
             status: Status::Error,
             message: None,
             model_used: None,
             error: Some("No LLM provider configured for this role. Please configure OpenRouter or Ollama in the role's 'extra' settings.".to_string()),
-        }));
+        }).into_response());
     };
 
     // Build messages array; optionally inject system prompt and context
@@ -870,6 +876,29 @@ pub(crate) async fn chat_completion(
         temperature: request.temperature.or(Some(0.7)),
     };
 
+    if wants_stream && !has_vm_execution && llm_client.supports_chat_stream() {
+        return Ok(crate::chat_stream::respond(
+            turn,
+            llm_client,
+            messages_json,
+            chat_opts,
+        ));
+    }
+
+    tokio::select! {
+        biased;
+        _ = turn.stop.cancelled() => Err(crate::error::ApiError(StatusCode::CONFLICT, anyhow::anyhow!("Chat stopped"))),
+        reply = complete_chat(llm_client, messages_json, chat_opts, model_name, role_for_vm) => Ok(reply.into_response()),
+    }
+}
+
+async fn complete_chat(
+    llm_client: Arc<dyn llm::LlmClient>,
+    messages_json: Vec<Value>,
+    chat_opts: llm::ChatOptions,
+    model_name: String,
+    role_for_vm: Option<terraphim_config::Role>,
+) -> Json<ChatResponse> {
     // Call the LLM client FIRST
     match llm_client.chat_completion(messages_json, chat_opts).await {
         Ok(mut reply) => {
@@ -941,19 +970,19 @@ pub(crate) async fn chat_completion(
                 reply = format!("{}\n\n--- VM Execution Results ---\n{}", reply, vm_output);
             }
 
-            Ok(Json(ChatResponse {
+            Json(ChatResponse {
                 status: Status::Success,
                 message: Some(reply),
                 model_used: Some(model_name),
                 error: None,
-            }))
+            })
         }
-        Err(e) => Ok(Json(ChatResponse {
+        Err(e) => Json(ChatResponse {
             status: Status::Error,
             message: None,
             model_used: Some(model_name),
             error: Some(format!("Chat failed: {}", e)),
-        })),
+        }),
     }
 }
 
