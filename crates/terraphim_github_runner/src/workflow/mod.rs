@@ -7,6 +7,7 @@
 
 pub mod executor;
 pub mod parser;
+pub mod unit_cgroup;
 pub mod vm_executor;
 
 pub use executor::{
@@ -18,4 +19,5 @@ pub use parser::WorkflowParser;
 pub use parser::{
     ActionRuntime, ParsedWorkflow, WorkflowStep, parse_single_workflow_yaml, parse_workflow_payload,
 };
+pub use unit_cgroup::UnitCgroup;
 pub use vm_executor::{SimulatedVmExecutor, VmCommandExecutor};

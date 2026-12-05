@@ -24,6 +24,8 @@ pub struct Poller<C: GiteaRunnerClient, P: PolicyPlanner> {
     legacy: Option<(Arc<SingleStatusWriter>, String)>,
     /// Built once from `config.status_token` for native commit-status posts.
     status_fallback: Option<Arc<SingleStatusWriter>>,
+    /// Armed cgroup cleanup handed to every worker (#3688).
+    unit_cgroup: Option<Arc<terraphim_github_runner::UnitCgroup>>,
 }
 
 impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner + 'static> Poller<C, P> {
@@ -58,7 +60,18 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner + 'static> Poller<C, P> {
             checkout_dir: checkout_dir.into(),
             legacy,
             status_fallback,
+            unit_cgroup: None,
         }
+    }
+
+    /// Arm cgroup cleanup for every task (see
+    /// [`terraphim_github_runner::UnitCgroup::detect`]).
+    pub fn with_unit_cgroup(
+        mut self,
+        unit_cgroup: Option<Arc<terraphim_github_runner::UnitCgroup>>,
+    ) -> Self {
+        self.unit_cgroup = unit_cgroup;
+        self
     }
 
     /// `FetchTask` under `config.poll_timeout`.
@@ -113,6 +126,7 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner + 'static> Poller<C, P> {
             .with_heartbeat_failure_attempts(self.config.heartbeat_failure_attempts)
             .with_checkout_timeout(self.config.git_operation_timeout)
             .with_status_request_timeout(self.config.http_request_timeout)
+            .with_unit_cgroup(self.unit_cgroup.clone())
             .with_vm_config(
                 self.config.vm_mode,
                 self.config.fcctl_url.clone(),

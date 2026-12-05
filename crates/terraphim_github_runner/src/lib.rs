@@ -65,7 +65,7 @@ pub use session::{
 pub use workflow::WorkflowParser;
 pub use workflow::{
     ActionRuntime, CommandExecutor, CommandResult, HostCommandExecutor, MockCommandExecutor,
-    ParsedWorkflow, SimulatedVmExecutor, VmCommandExecutor, WorkflowExecutor,
+    ParsedWorkflow, SimulatedVmExecutor, UnitCgroup, VmCommandExecutor, WorkflowExecutor,
     WorkflowExecutorConfig, WorkflowStep, parse_single_workflow_yaml, parse_workflow_payload,
     prepare_runner_tool_cache,
 };

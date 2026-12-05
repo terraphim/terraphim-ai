@@ -369,12 +369,32 @@ async fn main() -> anyhow::Result<()> {
 
     // Construct the taxonomy-driven planner. Loads command_policy.md from
     // RUNNER_TAXONOMY_DIR if set, otherwise uses the embedded default.
+    // #3688: arm cleanup of the runner's cgroup only when this process is
+    // its main process (a systemd unit), never in a shared cgroup.
+    let unit_cgroup = match terraphim_github_runner::UnitCgroup::detect() {
+        Ok(unit_cgroup) => {
+            log::info!(
+                "cgroup cleanup armed: timed-out steps and finished tasks kill every \
+                 other process in {}",
+                unit_cgroup.procs_path().display()
+            );
+            Some(Arc::new(unit_cgroup))
+        }
+        Err(reason) => {
+            log::warn!(
+                "cgroup cleanup NOT armed ({reason}); a timed-out step kills only its \
+                 own process group"
+            );
+            None
+        }
+    };
     let poller = Poller::new(
         client,
         Arc::new(TaxonomyPlanner::new(&config)),
         config,
         checkout_dir,
-    );
+    )
+    .with_unit_cgroup(unit_cgroup);
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         match shutdown_signal().await {
