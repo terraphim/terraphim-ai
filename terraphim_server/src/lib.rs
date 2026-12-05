@@ -126,6 +126,7 @@ fn create_document_description(content: &str) -> Option<String> {
 }
 
 mod api;
+mod chat_stream;
 /// Config-plane security: auth, CORS allow-list, redaction and ETags (#3543).
 pub mod config_plane;
 mod error;
@@ -253,6 +254,8 @@ pub fn build_router_with_security(
         .route("/summarization/queue/stats/", get(api::get_queue_stats))
         .route("/chat", post(api::chat_completion))
         .route("/chat/", post(api::chat_completion))
+        .route("/chat/cancel", post(chat_stream::cancel))
+        .layer(Extension(chat_stream::ActiveChats::default()))
         .merge(config_routes(&security))
         .route("/rolegraph", get(get_rolegraph))
         .route("/rolegraph/", get(get_rolegraph))
@@ -628,7 +631,11 @@ pub async fn axum_server_with_security(
     // axum::serve(listener, app).await?;
 
     let listener = tokio::net::TcpListener::bind(&server_hostname).await?;
-    axum::serve(listener, app.into_make_service()).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }
