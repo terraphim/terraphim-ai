@@ -232,19 +232,6 @@ jobs:
           sccache --start-server || true
           sccache --zero-stats
 
-      - name: Cache Cargo registry and index
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-clippy-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-clippy-
-            ${{ runner.os }}-cargo-
-
       - name: Clippy Check
         run: cargo clippy --workspace --all-targets -- -D warnings
         env:
@@ -305,19 +292,6 @@ jobs:
           sccache --start-server || true
           sccache --zero-stats
 
-      - name: Cache Cargo registry and index
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-compile-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-compile-
-            ${{ runner.os }}-cargo-
-
       - name: Compile workspace (test build — catches all codegen errors)
         run: |
           cargo test --workspace --all-targets --no-run
@@ -367,19 +341,6 @@ jobs:
         run: |
           sccache --start-server || true
           sccache --zero-stats
-
-      - name: Cache Cargo registry and index
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-rustdoc-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-rustdoc-
-            ${{ runner.os }}-cargo-
 
       - name: Check rustdoc
         env:
@@ -493,20 +454,6 @@ jobs:
           sccache --start-server || true
           sccache --zero-stats
 
-      - name: Cache Cargo registry and index
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-test-pr-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-test-pr-
-            ${{ runner.os }}-cargo-pr-
-            ${{ runner.os }}-cargo-
-
       - name: Verify nextest runaway ceiling (#2997)
         run: ./scripts/ci-check-nextest-timeout.sh
 
@@ -580,20 +527,6 @@ jobs:
         run: |
           sccache --start-server || true
           sccache --zero-stats
-
-      - name: Cache Cargo registry and index
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-flaky-repro-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-test-pr-
-            ${{ runner.os }}-cargo-pr-
-            ${{ runner.os }}-cargo-
 
       - name: Install cargo-nextest
         run: |
