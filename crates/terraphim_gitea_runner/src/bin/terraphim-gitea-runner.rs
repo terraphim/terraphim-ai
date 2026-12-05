@@ -11,6 +11,9 @@
 //! - `RUNNER_ACTIVE_REPOS`  comma-separated repo allowlist (required unless
 //!   `RUNNER_ACCEPT_ALL=1`, which opts into all org jobs)
 //! - `RUNNER_ACCEPT_ALL`    set `1` to accept every terraphim-native job (no allowlist)
+//! - `RUNNER_CGROUP_CLEANUP` set `1` only in a dedicated systemd unit: a timed-out
+//!   step and every finished task then kill all other processes in the unit's
+//!   cgroup (#3688). Arms only if the runner is alone in its cgroup at start-up.
 //! - `RUNNER_LEGACY_TOKEN`  enable the legacy commit-status mirror with this API token
 //! - `RUNNER_LEGACY_CONTEXT` legacy mirror context, default `adf/build`
 //! - `RUNNER_STATUS_TOKEN`  API token for native commit-status posts (preferred over
@@ -367,6 +370,32 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     log::info!("declared; polling for tasks (labels={:?})", state.labels);
 
+    // #3688: cleanup of the runner's cgroup is opt-in
+    // (RUNNER_CGROUP_CLEANUP=1, set only in a dedicated systemd unit), and
+    // even then arms only when this process is alone in its cgroup with its
+    // parent outside it. Detect before anything is spawned.
+    let detected = terraphim_gitea_runner::poller::arm_cgroup_cleanup(
+        std::env::var(terraphim_gitea_runner::poller::CGROUP_CLEANUP_ENV)
+            .ok()
+            .as_deref(),
+    );
+    let unit_cgroup = match detected {
+        Ok(unit_cgroup) => {
+            log::info!(
+                "cgroup cleanup armed: timed-out steps and finished tasks kill every \
+                 other process in {}",
+                unit_cgroup.procs_path().display()
+            );
+            Some(Arc::new(unit_cgroup))
+        }
+        Err(reason) => {
+            log::warn!(
+                "cgroup cleanup NOT armed ({reason}); a timed-out step kills only its \
+                 own process group"
+            );
+            None
+        }
+    };
     // Construct the taxonomy-driven planner. Loads command_policy.md from
     // RUNNER_TAXONOMY_DIR if set, otherwise uses the embedded default.
     let poller = Poller::new(
@@ -374,7 +403,8 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(TaxonomyPlanner::new(&config)),
         config,
         checkout_dir,
-    );
+    )
+    .with_unit_cgroup(unit_cgroup);
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         match shutdown_signal().await {

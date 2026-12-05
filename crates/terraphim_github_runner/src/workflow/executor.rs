@@ -167,6 +167,10 @@ pub struct HostCommandExecutor {
     file_paths: tokio::sync::Mutex<Vec<String>>,
     action_state: tokio::sync::Mutex<BTreeMap<String, BTreeMap<String, String>>>,
     job_temp: std::path::PathBuf,
+    /// When armed, a timed-out or cancelled step also kills every process left
+    /// in the runner's cgroup, which reaches descendants that left the step's
+    /// process group (#3688).
+    unit_cgroup: Option<std::sync::Arc<super::unit_cgroup::UnitCgroup>>,
 }
 
 const INTERNAL_STEP_ID_ENV: &str = "TERRAPHIM_INTERNAL_STEP_ID";
@@ -464,24 +468,35 @@ fn resolve_step_output_value(
         })
 }
 
-/// Kills an entire host-command process group if its execution future is
-/// cancelled. `kill_on_drop` only covers the immediate shell; workflow steps
-/// may spawn descendants which would otherwise outlive the runner task.
+/// Kills an entire host-command process group if its execution future times
+/// out or is cancelled. `kill_on_drop` only covers the immediate shell;
+/// workflow steps may spawn descendants which would otherwise outlive the
+/// runner task. The process group is the first line of defence; a descendant
+/// that moved to its own process group (nextest runs every test that way) is
+/// reached only by the armed cgroup cleanup that follows it (#3688).
 #[cfg(unix)]
 struct ProcessGroupGuard {
     process_group_id: Option<i32>,
+    unit_cgroup: Option<std::sync::Arc<super::unit_cgroup::UnitCgroup>>,
 }
 
 #[cfg(unix)]
 impl ProcessGroupGuard {
-    fn new(child_id: Option<u32>) -> Self {
+    fn new(
+        child_id: Option<u32>,
+        unit_cgroup: Option<std::sync::Arc<super::unit_cgroup::UnitCgroup>>,
+    ) -> Self {
         Self {
             process_group_id: child_id.and_then(|id| i32::try_from(id).ok()),
+            unit_cgroup,
         }
     }
 
+    /// The step finished on its own: leave its background processes alone,
+    /// since a later step may use them. Task end cleans them up.
     fn disarm(&mut self) {
         self.process_group_id = None;
+        self.unit_cgroup = None;
     }
 }
 
@@ -494,6 +509,16 @@ impl Drop for ProcessGroupGuard {
             // targets precisely that group; SIGKILL is async-signal-safe.
             unsafe {
                 libc::kill(-process_group_id, libc::SIGKILL);
+            }
+        }
+        if let Some(unit_cgroup) = self.unit_cgroup.take() {
+            match unit_cgroup.kill_all_but_self() {
+                Ok(0) => {}
+                Ok(killed) => log::warn!(
+                    "step timed out or was cancelled: killed {killed} process(es) left in {}",
+                    unit_cgroup.procs_path().display()
+                ),
+                Err(error) => log::error!("step cleanup could not empty the cgroup: {error}"),
             }
         }
     }
@@ -528,7 +553,20 @@ impl HostCommandExecutor {
             file_paths: tokio::sync::Mutex::new(Vec::new()),
             action_state: tokio::sync::Mutex::new(BTreeMap::new()),
             job_temp,
+            unit_cgroup: None,
         }
+    }
+
+    /// Arm cgroup cleanup on step timeout and cancellation. Pass the result of
+    /// [`super::unit_cgroup::UnitCgroup::detect`], which refuses a cgroup this
+    /// process shares with its parent. Without it only the step's process
+    /// group is killed.
+    pub fn with_unit_cgroup(
+        mut self,
+        unit_cgroup: Option<std::sync::Arc<super::unit_cgroup::UnitCgroup>>,
+    ) -> Self {
+        self.unit_cgroup = unit_cgroup;
+        self
     }
 
     /// Configure the absolute, runner-owned persistent tool cache used by
@@ -761,7 +799,7 @@ impl CommandExecutor for HostCommandExecutor {
         })?;
 
         #[cfg(unix)]
-        let mut process_group_guard = ProcessGroupGuard::new(child.id());
+        let mut process_group_guard = ProcessGroupGuard::new(child.id(), self.unit_cgroup.clone());
 
         let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
             Ok(Ok(o)) => o,

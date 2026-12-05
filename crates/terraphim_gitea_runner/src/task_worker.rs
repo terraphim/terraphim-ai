@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use terraphim_github_runner::{
     FcctlWebProvider, HostCommandExecutor, HostVmProvider, SessionId, SessionManager,
-    SessionManagerConfig, SessionStartSpec, VmCommandExecutor, WorkflowExecutor,
+    SessionManagerConfig, SessionStartSpec, UnitCgroup, VmCommandExecutor, WorkflowExecutor,
     WorkflowExecutorConfig,
 };
 
@@ -57,6 +57,9 @@ pub struct TaskWorker<C: GiteaRunnerClient, P: PolicyPlanner> {
     checkout_timeout: Duration,
     /// Per-request bound for best-effort commit-status publication.
     status_request_timeout: Duration,
+    /// Armed cgroup cleanup: a timed-out step and the end of every task kill
+    /// whatever the workflow left in the runner's cgroup (#3688).
+    unit_cgroup: Option<Arc<UnitCgroup>>,
 }
 
 impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
@@ -88,6 +91,30 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
             heartbeat_failure_attempts: crate::config::DEFAULT_HEARTBEAT_FAILURE_ATTEMPTS,
             checkout_timeout: crate::config::DEFAULT_GIT_OPERATION_TIMEOUT,
             status_request_timeout: crate::config::DEFAULT_HTTP_REQUEST_TIMEOUT,
+            unit_cgroup: None,
+        }
+    }
+
+    /// Arm cgroup cleanup (see [`UnitCgroup::detect`], which refuses a cgroup
+    /// shared with the parent process). Host mode only.
+    pub fn with_unit_cgroup(mut self, unit_cgroup: Option<Arc<UnitCgroup>>) -> Self {
+        self.unit_cgroup = unit_cgroup;
+        self
+    }
+
+    /// Task end: nothing the workflow started may outlive it. A leftover keeps
+    /// the runner's cgroup non-empty, which busy checks read as a running job.
+    fn kill_task_leftovers(&self, task_id: i64) {
+        let Some(unit_cgroup) = &self.unit_cgroup else {
+            return;
+        };
+        match unit_cgroup.kill_all_but_self() {
+            Ok(0) => {}
+            Ok(killed) => log::warn!(
+                "task {task_id}: killed {killed} process(es) the workflow left in {}",
+                unit_cgroup.procs_path().display()
+            ),
+            Err(error) => log::error!("task {task_id}: cgroup cleanup failed: {error}"),
         }
     }
 
@@ -388,10 +415,11 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
                 self.journal_root().display()
             );
         }
-        match self
+        let outcome = self
             .run_claimed(state, &task, &mut logs, &mut terminalized)
-            .await
-        {
+            .await;
+        self.kill_task_leftovers(task.id);
+        match outcome {
             Ok(success) => Ok(success),
             Err(e) if terminalized => {
                 // The terminal result was already delivered; nothing to repair.
@@ -619,6 +647,7 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
                 Arc::new(HostVmProvider),
                 Arc::new(
                     HostCommandExecutor::new(work_dir)
+                        .with_unit_cgroup(self.unit_cgroup.clone())
                         .with_tool_cache_dir(&self.tool_cache_dir)
                         .map_err(|error| RunnerError::Execution(error.to_string()))?
                         .with_environment(step_environment)
