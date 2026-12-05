@@ -374,10 +374,11 @@ async fn main() -> anyhow::Result<()> {
     // (RUNNER_CGROUP_CLEANUP=1, set only in a dedicated systemd unit), and
     // even then arms only when this process is alone in its cgroup with its
     // parent outside it. Detect before anything is spawned.
-    let detected = match std::env::var("RUNNER_CGROUP_CLEANUP").as_deref() {
-        Ok("1") => terraphim_github_runner::UnitCgroup::detect(),
-        _ => Err("RUNNER_CGROUP_CLEANUP is not 1".to_string()),
-    };
+    let detected = terraphim_gitea_runner::poller::arm_cgroup_cleanup(
+        std::env::var(terraphim_gitea_runner::poller::CGROUP_CLEANUP_ENV)
+            .ok()
+            .as_deref(),
+    );
     let unit_cgroup = match detected {
         Ok(unit_cgroup) => {
             log::info!(

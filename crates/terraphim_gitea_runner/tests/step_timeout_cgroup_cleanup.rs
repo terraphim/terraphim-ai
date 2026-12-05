@@ -15,6 +15,8 @@
 //!   timeout. This proves the setup reproduces the escape.
 //! - Fix: with cgroup cleanup armed, the grandchild is dead when the step
 //!   returns and the cgroup lists only the test process.
+//! - Refusal: while a second process shares the cgroup, `UnitCgroup::detect`
+//!   refuses to arm.
 //!
 //! Linux only. It needs write access to its own cgroup (true under a
 //! `systemd --user` service such as the native CI runners). Elsewhere it prints
@@ -129,6 +131,16 @@ async fn step_timeout_kills_a_grandchild_in_its_own_process_group() {
             return;
         }
     };
+    // Negative: a second process in the cgroup at start-up must refuse arming.
+    let mut peer = std::process::Command::new("sleep")
+        .arg("600")
+        .spawn()
+        .expect("spawn a peer in the private cgroup");
+    let refused = UnitCgroup::detect().expect_err("a cgroup with a peer must not arm");
+    assert!(refused.contains("not dedicated"), "{refused}");
+    peer.kill().expect("kill peer");
+    peer.wait().expect("reap peer");
+
     let unit_cgroup = Arc::new(UnitCgroup::detect().unwrap_or_else(|reason| {
         panic!("the test process is now the main process of its cgroup, yet: {reason}")
     }));
@@ -164,7 +176,8 @@ async fn step_timeout_kills_a_grandchild_in_its_own_process_group() {
         "the cgroup must hold only the test process after the timeout"
     );
     eprintln!(
-        "EXECUTED step_timeout_cgroup_cleanup: control grandchild {escaped} survived the \
-         process-group kill; armed grandchild {grandchild} was killed"
+        "EXECUTED step_timeout_cgroup_cleanup: arming refused with a peer in the cgroup \
+         ({refused}); control grandchild {escaped} survived the process-group kill; armed \
+         grandchild {grandchild} was killed"
     );
 }

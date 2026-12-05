@@ -14,6 +14,22 @@ use sd_notify;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// The opt-in variable for cgroup cleanup (#3688).
+pub const CGROUP_CLEANUP_ENV: &str = "RUNNER_CGROUP_CLEANUP";
+
+/// Arm cgroup cleanup from the value of [`CGROUP_CLEANUP_ENV`]. Anything but
+/// exactly `"1"` leaves it off; `"1"` still needs
+/// [`terraphim_github_runner::UnitCgroup::detect`] to accept the cgroup. Call
+/// at start-up, before the runner spawns anything.
+pub fn arm_cgroup_cleanup(
+    opt_in: Option<&str>,
+) -> std::result::Result<terraphim_github_runner::UnitCgroup, String> {
+    match opt_in {
+        Some("1") => terraphim_github_runner::UnitCgroup::detect(),
+        _ => Err(format!("{CGROUP_CLEANUP_ENV} is not 1")),
+    }
+}
+
 /// Drives the runner: registers/declares, then polls for tasks.
 pub struct Poller<C: GiteaRunnerClient, P: PolicyPlanner> {
     client: Arc<C>,
@@ -272,6 +288,42 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner + 'static> Poller<C, P> {
                 *consecutive_errors += 1;
                 log::error!("poll error (streak={consecutive_errors}): {e}");
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cgroup_cleanup_opt_in_tests {
+    use super::*;
+
+    /// #3688: cleanup is off unless the unit opts in with exactly "1".
+    #[test]
+    fn cleanup_stays_unarmed_without_the_opt_in() {
+        for value in [None, Some(""), Some("0"), Some("true"), Some("yes")] {
+            let reason = arm_cgroup_cleanup(value).expect_err("must not arm");
+            assert!(reason.contains(CGROUP_CLEANUP_ENV), "{value:?}: {reason}");
+        }
+    }
+
+    /// With the opt-in, arming still depends on the cgroup. Under cargo test
+    /// or nextest the parent shares the cgroup, so it is refused.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn opt_in_alone_does_not_arm_a_shared_cgroup() {
+        let own = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+        let Some(path) = terraphim_github_runner::workflow::unit_cgroup::cgroup_v2_path(&own)
+        else {
+            assert!(arm_cgroup_cleanup(Some("1")).is_err());
+            return;
+        };
+        let procs = std::path::PathBuf::from("/sys/fs/cgroup")
+            .join(path.trim_start_matches('/'))
+            .join("cgroup.procs");
+        let members = terraphim_github_runner::workflow::unit_cgroup::parse_procs(
+            &std::fs::read_to_string(procs).unwrap_or_default(),
+        );
+        if members != [std::process::id()] {
+            assert!(arm_cgroup_cleanup(Some("1")).is_err());
         }
     }
 }
