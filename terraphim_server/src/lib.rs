@@ -711,6 +711,20 @@ pub async fn build_router_for_tests() -> Router {
 mod tests {
     use super::*;
 
+    // The legacy multi-agent router also uses the Proxy transport. Its transitive
+    // dependency must not enable a directly configured Proxy role in server builds.
+    #[cfg(not(feature = "proxy"))]
+    #[test]
+    fn explicit_proxy_role_requires_the_server_proxy_feature() {
+        let mut role = terraphim_config::Role {
+            llm_enabled: true,
+            ..Default::default()
+        };
+        role.extra
+            .insert("llm_provider".into(), serde_json::json!("terraphim_proxy"));
+        assert!(terraphim_service::llm::build_llm_from_role(&role).is_none());
+    }
+
     // --- floor_char_boundary (stdlib str::floor_char_boundary, stable since MSRV 1.91.0) ---
 
     #[test]

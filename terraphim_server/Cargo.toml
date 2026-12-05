@@ -20,7 +20,7 @@ terraphim_rolegraph = { version = "1.20.2", registry = "terraphim" }
 terraphim_settings = { version = "1.20.2", registry = "terraphim" }
 terraphim_types = { version = "1.21.0", default-features = false, registry = "terraphim" }
 terraphim_automata = { version = "1.21.0", default-features = false, features = ["tokio-runtime"], registry = "terraphim" }
-terraphim_service = { version = "1.21.2", default-features = false, registry = "terraphim" }
+terraphim_service = { version = "1.21.3", default-features = false, registry = "terraphim" }
 terraphim_multi_agent = { version = "1.0.0", registry = "terraphim" }
 terraphim_update = { version = "1.23.0", registry = "terraphim" }
 
@@ -57,6 +57,7 @@ default = ["sqlite", "embedded-assets"]
 # LLM providers
 openrouter = ["terraphim_service/openrouter", "terraphim_config/openrouter", "llm"]
 ollama = ["terraphim_service/ollama", "llm"]
+proxy = ["terraphim_service/proxy", "llm"]
 llm = []
 
 # Database backends
@@ -83,7 +84,7 @@ embedded-assets = ["dep:rust-embed"]
 schema = ["dep:schemars", "terraphim_config/typescript"]
 
 # Convenience features
-full = ["full-db", "openrouter", "ollama", "grepapp", "ai-assistant", "mcp", "workflows", "schema"]
+full = ["full-db", "openrouter", "ollama", "proxy", "grepapp", "ai-assistant", "mcp", "workflows", "schema"]
 
 # Legacy aliases for backward compatibility
 # Note: full-db is defined above

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise /chat against a running Terraphim server with a real local Ollama role."""
+"""Exercise /chat against a running Terraphim server with a real streaming provider."""
 
 import argparse
 import json
@@ -11,7 +11,8 @@ from urllib.request import Request, urlopen
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base_url", help="Loopback URL of the Terraphim server")
-    parser.add_argument("role", help="Configured role with an Ollama chat model")
+    parser.add_argument("role", help="Configured role with a streaming chat model")
+    parser.add_argument("--expect-model", help="Exact provider model expected in the JSON reply")
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
 
@@ -68,6 +69,8 @@ def main():
         assert response.headers.get_content_type() == "application/json", response.headers
         reply = json.load(response)
         assert reply["status"] == "success" and reply["message"].strip(), reply
+        if args.expect_model:
+            assert reply["model_used"] == args.expect_model, reply["model_used"]
     print("Pre-cancellation and existing JSON client passed.")
 
 
