@@ -123,3 +123,43 @@ pub fn hermetic_home() -> PathBuf {
     let _ = std::fs::create_dir_all(&tmp);
     tmp
 }
+
+/// Write an executable shell shim to `dir/name` and return its path.
+///
+/// The file contents are written by a `sh` child process, not by this
+/// process. Tests in one binary run on parallel threads and any of them may
+/// `fork` to spawn a shim. If this process held a shim open for writing at
+/// that moment, the forked child would inherit the descriptor and a later
+/// `execve` of the shim would fail with `ETXTBSY` ("Text file busy"). A
+/// write descriptor that only ever exists in a short-lived child cannot leak
+/// into a sibling fork. Setting the mode afterwards is path-based and opens
+/// no descriptor, so it is race-free too.
+pub fn write_shim(dir: &std::path::Path, name: &str, script: &str) -> PathBuf {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let shim_path = dir.join(name);
+    let mut writer = Command::new("sh")
+        .arg("-c")
+        .arg(r#"cat > "$1""#)
+        .arg("sh")
+        .arg(&shim_path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn shim writer");
+    writer
+        .stdin
+        .take()
+        .expect("shim writer stdin")
+        .write_all(script.as_bytes())
+        .expect("write shim script");
+    let status = writer.wait().expect("wait for shim writer");
+    assert!(status.success(), "shim writer failed: {status}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&shim_path, std::fs::Permissions::from_mode(0o755))
+            .expect("make shim executable");
+    }
+    shim_path
+}

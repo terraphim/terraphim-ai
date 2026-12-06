@@ -156,7 +156,7 @@ jobs:
           retention-days: 1
 
   # Rust formatting (quick check — no sccache needed)
-  # Stack: linux-laptop-gpu runner + local-disk sccache; builds run locally.
+  # Stack: linux-laptop-gpu runner; cargo jobs route through the local mbx cache shim.
   # See .docs/walkthrough-ci-build-pipeline.md.
   rust-format:
     name: Rust Format Check
@@ -196,9 +196,6 @@ jobs:
     timeout-minutes: 10
     needs: changes
     if: needs.changes.outputs.rust-changed == 'true'
-    env:
-      RUSTC_WRAPPER: sccache
-      SCCACHE_SERVER_PORT: "4231"
 
     steps:
       - name: Fix workspace permissions
@@ -227,32 +224,26 @@ jobs:
           toolchain: "1.94.0"
           components: clippy
 
-      - name: sccache start and zero stats
+      - name: Route cargo through mbx
         run: |
-          sccache --start-server || true
-          sccache --zero-stats
+          shim="$HOME/.local/share/mbx/bin"
+          test -x "$shim/cargo" || { echo "mbx cargo shim missing at $shim" >&2; exit 1; }
+          echo "$shim" >> "$GITHUB_PATH"
 
-      - name: Cache Cargo registry and index
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-clippy-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-clippy-
-            ${{ runner.os }}-cargo-
+      - name: Show cargo route
+        run: |
+          echo "cargo: $(command -v cargo)"; cargo --version
+          test "$(command -v cargo)" = "$HOME/.local/share/mbx/bin/cargo" || { echo "cargo is not the mbx shim" >&2; exit 1; }
 
       - name: Clippy Check
         run: cargo clippy --workspace --all-targets -- -D warnings
         env:
           RUST_BACKTRACE: 1
 
-      - name: sccache stats
+      - name: mbx cache stats
         if: always()
-        run: sccache --show-stats
+        run: |
+          "$(cat "$HOME/.local/share/mbx/bin/mbx-target")" stats | head -12
 
   # Rust compilation verification — cargo test --no-run catches linker and codegen errors
   rust-compile:
@@ -261,9 +252,6 @@ jobs:
     timeout-minutes: 15
     needs: changes
     if: needs.changes.outputs.rust-changed == 'true'
-    env:
-      RUSTC_WRAPPER: sccache
-      SCCACHE_SERVER_PORT: "4231"
 
     steps:
       - name: Fix workspace permissions
@@ -300,31 +288,25 @@ jobs:
         with:
           toolchain: "1.94.0"
 
-      - name: sccache start and zero stats
+      - name: Route cargo through mbx
         run: |
-          sccache --start-server || true
-          sccache --zero-stats
+          shim="$HOME/.local/share/mbx/bin"
+          test -x "$shim/cargo" || { echo "mbx cargo shim missing at $shim" >&2; exit 1; }
+          echo "$shim" >> "$GITHUB_PATH"
 
-      - name: Cache Cargo registry and index
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-compile-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-compile-
-            ${{ runner.os }}-cargo-
+      - name: Show cargo route
+        run: |
+          echo "cargo: $(command -v cargo)"; cargo --version
+          test "$(command -v cargo)" = "$HOME/.local/share/mbx/bin/cargo" || { echo "cargo is not the mbx shim" >&2; exit 1; }
 
       - name: Compile workspace (test build — catches all codegen errors)
         run: |
           cargo test --workspace --all-targets --no-run
 
-      - name: sccache stats
+      - name: mbx cache stats
         if: always()
-        run: sccache --show-stats
+        run: |
+          "$(cat "$HOME/.local/share/mbx/bin/mbx-target")" stats | head -12
 
   # Rustdoc documentation check (gate on warnings)
   rustdoc:
@@ -333,9 +315,6 @@ jobs:
     timeout-minutes: 5
     needs: changes
     if: needs.changes.outputs.rust-changed == 'true'
-    env:
-      RUSTC_WRAPPER: sccache
-      SCCACHE_SERVER_PORT: "4231"
 
     steps:
       - name: Fix workspace permissions
@@ -363,23 +342,16 @@ jobs:
         with:
           toolchain: "1.94.0"
 
-      - name: sccache start and zero stats
+      - name: Route cargo through mbx
         run: |
-          sccache --start-server || true
-          sccache --zero-stats
+          shim="$HOME/.local/share/mbx/bin"
+          test -x "$shim/cargo" || { echo "mbx cargo shim missing at $shim" >&2; exit 1; }
+          echo "$shim" >> "$GITHUB_PATH"
 
-      - name: Cache Cargo registry and index
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-rustdoc-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-rustdoc-
-            ${{ runner.os }}-cargo-
+      - name: Show cargo route
+        run: |
+          echo "cargo: $(command -v cargo)"; cargo --version
+          test "$(command -v cargo)" = "$HOME/.local/share/mbx/bin/cargo" || { echo "cargo is not the mbx shim" >&2; exit 1; }
 
       - name: Check rustdoc
         env:
@@ -387,9 +359,10 @@ jobs:
         run: |
           cargo doc --no-deps --workspace
 
-      - name: sccache stats
+      - name: mbx cache stats
         if: always()
-        run: sccache --show-stats
+        run: |
+          "$(cat "$HOME/.local/share/mbx/bin/mbx-target")" stats | head -12
 
   # Frontend linting and type checking
   frontend-check:
@@ -448,9 +421,6 @@ jobs:
     timeout-minutes: 8
     needs: [changes, rust-format, rust-compile]
     if: needs.changes.outputs.rust-changed == 'true' && needs.rust-format.result == 'success' && needs.rust-compile.result == 'success'
-    env:
-      RUSTC_WRAPPER: sccache
-      SCCACHE_SERVER_PORT: "4231"
 
     steps:
       - name: Fix workspace permissions
@@ -487,25 +457,16 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: sccache start and zero stats
+      - name: Route cargo through mbx
         run: |
+          shim="$HOME/.local/share/mbx/bin"
+          test -x "$shim/cargo" || { echo "mbx cargo shim missing at $shim" >&2; exit 1; }
+          echo "$shim" >> "$GITHUB_PATH"
 
-          sccache --start-server || true
-          sccache --zero-stats
-
-      - name: Cache Cargo registry and index
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-test-pr-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-test-pr-
-            ${{ runner.os }}-cargo-pr-
-            ${{ runner.os }}-cargo-
+      - name: Show cargo route
+        run: |
+          echo "cargo: $(command -v cargo)"; cargo --version
+          test "$(command -v cargo)" = "$HOME/.local/share/mbx/bin/cargo" || { echo "cargo is not the mbx shim" >&2; exit 1; }
 
       - name: Verify nextest runaway ceiling (#2997)
         run: ./scripts/ci-check-nextest-timeout.sh
@@ -524,9 +485,10 @@ jobs:
           # Runaway ceiling guarded by scripts/ci-check-nextest-timeout.sh (#2997).
           cargo nextest run --workspace --profile ci --lib --bins
 
-      - name: sccache stats
+      - name: mbx cache stats
         if: always()
-        run: sccache --show-stats
+        run: |
+          "$(cat "$HOME/.local/share/mbx/bin/mbx-target")" stats | head -12
 
   # Deterministic flaky-test reproduction (issue #2999).
   # Manual dispatch only: run on PRs touching test code when a flake is reported.
@@ -537,9 +499,6 @@ jobs:
     timeout-minutes: 20
     needs: [changes, rust-format]
     if: github.event_name == 'workflow_dispatch' && needs.changes.outputs.rust-changed == 'true' && needs.rust-format.result == 'success'
-    env:
-      RUSTC_WRAPPER: sccache
-      SCCACHE_SERVER_PORT: "4231"
 
     steps:
       - name: Fix workspace permissions
@@ -576,24 +535,16 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: sccache start and zero stats
+      - name: Route cargo through mbx
         run: |
-          sccache --start-server || true
-          sccache --zero-stats
+          shim="$HOME/.local/share/mbx/bin"
+          test -x "$shim/cargo" || { echo "mbx cargo shim missing at $shim" >&2; exit 1; }
+          echo "$shim" >> "$GITHUB_PATH"
 
-      - name: Cache Cargo registry and index
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-flaky-repro-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-test-pr-
-            ${{ runner.os }}-cargo-pr-
-            ${{ runner.os }}-cargo-
+      - name: Show cargo route
+        run: |
+          echo "cargo: $(command -v cargo)"; cargo --version
+          test "$(command -v cargo)" = "$HOME/.local/share/mbx/bin/cargo" || { echo "cargo is not the mbx shim" >&2; exit 1; }
 
       - name: Install cargo-nextest
         run: |
@@ -618,9 +569,10 @@ jobs:
             cargo nextest run --workspace --profile flaky-repro --lib --bins
           fi
 
-      - name: sccache stats
+      - name: mbx cache stats
         if: always()
-        run: sccache --show-stats
+        run: |
+          "$(cat "$HOME/.local/share/mbx/bin/mbx-target")" stats | head -12
 
   # Security audit
   security-audit:

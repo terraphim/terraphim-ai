@@ -21,15 +21,30 @@
 //! the `query` parameter on `tools/list` for clients that want native
 //! integration. Today the implementation exposes the search via discrete
 //! tools (more portable across the current MCP client ecosystem); the
-//! capability advertisement is left for a follow-up when the
-//! `rmcp` SDK ships SEP-1821 support upstream.
+//! capability advertisement is left for a follow-up when the MCP edge
+//! (`terraphim_mcp`) supports SEP-1821.
+//!
+//! ## Protocol
+//!
+//! The tools are protocol-free [`terraphim_tools::Tool`]s: this module holds
+//! no MCP wire types. [`RlmMcpService::registry`] puts them in a
+//! [`ToolRegistry`], which `terraphim_mcp::server::McpServer` serves over
+//! stdio or streamable HTTP; the `terraphim_rlm mcp` subcommand (feature
+//! `mcp-server`) does exactly that. A [`ToolError`] reaches the client as the
+//! JSON-RPC error the rmcp 0.9 server returned for the same failure
+//! (`InvalidParams` as -32602, `Internal` as -32603); an unknown tool name is
+//! [`ToolError::NotFound`] (-32601).
 
 use std::sync::Arc;
 
-use rmcp::model::{CallToolResult, Content, ErrorData, Tool};
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::Map;
+use serde_json::{Map, Value};
 use terraphim_mcp_search::{SkillEntry, mcp_search_skills, mcp_search_tools};
+use terraphim_tools::{
+    Content, Tool, ToolAnnotations, ToolContext, ToolError, ToolOutput, ToolRegistry, ToolResult,
+    ToolSpec, capability,
+};
 use terraphim_types::McpToolEntry;
 use tokio::sync::RwLock;
 
@@ -40,7 +55,7 @@ use crate::types::SessionId;
 
 /// Response payload for the `mcp_search_tools` MCP tool.
 ///
-/// Returned as pretty-printed JSON inside a `CallToolResult::success`.
+/// Returned as pretty-printed JSON inside a `ToolOutput::success`.
 /// `query` echoes the input for client-side correlation; `count` is
 /// pre-computed so the caller doesn't have to re-walk `tools`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,45 +113,59 @@ impl RlmMcpService {
         *guard = Some(session_id);
     }
 
-    /// Get tool definitions for RLM MCP tools.
-    pub fn get_tools() -> Vec<Tool> {
-        vec![
-            Self::rlm_code_tool(),
-            Self::rlm_bash_tool(),
-            Self::rlm_query_tool(),
-            Self::rlm_context_tool(),
-            Self::rlm_snapshot_tool(),
-            Self::rlm_status_tool(),
-            Self::mcp_search_tools_tool(),
-            Self::mcp_search_skills_tool(),
-        ]
+    /// The specs of the RLM tools, in `tools/list` order.
+    pub fn get_tools() -> Vec<ToolSpec> {
+        RlmToolKind::ALL.iter().map(|kind| kind.spec()).collect()
     }
 
-    /// Handle tool call dispatch.
-    pub async fn call_tool(
+    /// A registry holding the RLM tools, in `tools/list` order. Every tool
+    /// shares this service's RLM instance and current session.
+    ///
+    /// The `rlm_*` tools need [`capability::RLM_EXECUTE`] and the search
+    /// tools [`capability::TOOLS_SEARCH`]; a new [`ToolContext`] grants both.
+    pub fn registry(&self) -> ToolRegistry {
+        let mut registry = ToolRegistry::new();
+        for &kind in RlmToolKind::ALL {
+            registry
+                .register(RlmTool {
+                    spec: kind.spec(),
+                    kind,
+                    service: self.clone(),
+                })
+                .expect("RLM tool names are unique");
+        }
+        registry
+    }
+
+    /// Call a tool by name, without a registry and so without capability
+    /// checks. `None` arguments are reported as missing, as an MCP call
+    /// without `arguments` was by the rmcp 0.9 server.
+    pub async fn call_tool(&self, name: &str, arguments: Option<Map<String, Value>>) -> ToolResult {
+        let kind =
+            RlmToolKind::from_name(name).ok_or_else(|| ToolError::NotFound(name.to_owned()))?;
+        self.dispatch(kind, arguments).await
+    }
+
+    async fn dispatch(
         &self,
-        name: &str,
-        arguments: Option<Map<String, serde_json::Value>>,
-    ) -> Result<CallToolResult, ErrorData> {
-        match name {
-            "rlm_code" => self.handle_rlm_code(arguments).await,
-            "rlm_bash" => self.handle_rlm_bash(arguments).await,
-            "rlm_query" => self.handle_rlm_query(arguments).await,
-            "rlm_context" => self.handle_rlm_context(arguments).await,
-            "rlm_snapshot" => self.handle_rlm_snapshot(arguments).await,
-            "rlm_status" => self.handle_rlm_status(arguments).await,
-            "mcp_search_tools" => self.handle_mcp_search_tools(arguments),
-            "mcp_search_skills" => self.handle_mcp_search_skills(arguments),
-            _ => Err(ErrorData::internal_error(
-                format!("Unknown RLM tool: {}", name),
-                None,
-            )),
+        kind: RlmToolKind,
+        arguments: Option<Map<String, Value>>,
+    ) -> ToolResult {
+        match kind {
+            RlmToolKind::Code => self.handle_rlm_code(arguments).await,
+            RlmToolKind::Bash => self.handle_rlm_bash(arguments).await,
+            RlmToolKind::Query => self.handle_rlm_query(arguments).await,
+            RlmToolKind::Context => self.handle_rlm_context(arguments).await,
+            RlmToolKind::Snapshot => self.handle_rlm_snapshot(arguments).await,
+            RlmToolKind::Status => self.handle_rlm_status(arguments).await,
+            RlmToolKind::SearchTools => self.handle_mcp_search_tools(arguments),
+            RlmToolKind::SearchSkills => self.handle_mcp_search_skills(arguments),
         }
     }
 
     // Tool definitions
 
-    fn rlm_code_tool() -> Tool {
+    fn rlm_code_tool() -> ToolSpec {
         let schema = serde_json::json!({
             "type": "object",
             "properties": {
@@ -156,23 +185,18 @@ impl RlmMcpService {
             "required": ["code"]
         });
 
-        Tool {
-            name: "rlm_code".into(),
-            title: Some("Execute Python Code".into()),
-            description: Some(
-                "Execute Python code in an isolated Firecracker VM. \
-                Returns stdout, stderr, and exit status."
-                    .into(),
-            ),
-            input_schema: Arc::new(schema.as_object().unwrap().clone()),
-            output_schema: None,
-            annotations: None,
-            icons: None,
-            meta: None,
-        }
+        ToolSpec::new(
+            "rlm_code",
+            "Execute Python Code",
+            "Execute Python code in an isolated Firecracker VM. \
+                Returns stdout, stderr, and exit status.",
+            schema,
+            EXECUTES,
+            capability::RLM_EXECUTE,
+        )
     }
 
-    fn rlm_bash_tool() -> Tool {
+    fn rlm_bash_tool() -> ToolSpec {
         let schema = serde_json::json!({
             "type": "object",
             "properties": {
@@ -196,23 +220,18 @@ impl RlmMcpService {
             "required": ["command"]
         });
 
-        Tool {
-            name: "rlm_bash".into(),
-            title: Some("Execute Bash Command".into()),
-            description: Some(
-                "Execute a bash command in an isolated Firecracker VM. \
-                Commands are validated against the knowledge graph before execution."
-                    .into(),
-            ),
-            input_schema: Arc::new(schema.as_object().unwrap().clone()),
-            output_schema: None,
-            annotations: None,
-            icons: None,
-            meta: None,
-        }
+        ToolSpec::new(
+            "rlm_bash",
+            "Execute Bash Command",
+            "Execute a bash command in an isolated Firecracker VM. \
+                Commands are validated against the knowledge graph before execution.",
+            schema,
+            EXECUTES,
+            capability::RLM_EXECUTE,
+        )
     }
 
-    fn rlm_query_tool() -> Tool {
+    fn rlm_query_tool() -> ToolSpec {
         let schema = serde_json::json!({
             "type": "object",
             "properties": {
@@ -240,23 +259,18 @@ impl RlmMcpService {
             "required": ["prompt"]
         });
 
-        Tool {
-            name: "rlm_query".into(),
-            title: Some("Query LLM".into()),
-            description: Some(
-                "Query the LLM recursively from within an RLM session. \
-                Consumes from the session's token budget."
-                    .into(),
-            ),
-            input_schema: Arc::new(schema.as_object().unwrap().clone()),
-            output_schema: None,
-            annotations: None,
-            icons: None,
-            meta: None,
-        }
+        ToolSpec::new(
+            "rlm_query",
+            "Query LLM",
+            "Query the LLM recursively from within an RLM session. \
+                Consumes from the session's token budget.",
+            schema,
+            QUERIES,
+            capability::RLM_EXECUTE,
+        )
     }
 
-    fn rlm_context_tool() -> Tool {
+    fn rlm_context_tool() -> ToolSpec {
         let schema = serde_json::json!({
             "type": "object",
             "properties": {
@@ -281,23 +295,18 @@ impl RlmMcpService {
             "required": ["action"]
         });
 
-        Tool {
-            name: "rlm_context".into(),
-            title: Some("Manage Context Variables".into()),
-            description: Some(
-                "Manage context variables within an RLM session. \
-                Variables persist across executions within the same session."
-                    .into(),
-            ),
-            input_schema: Arc::new(schema.as_object().unwrap().clone()),
-            output_schema: None,
-            annotations: None,
-            icons: None,
-            meta: None,
-        }
+        ToolSpec::new(
+            "rlm_context",
+            "Manage Context Variables",
+            "Manage context variables within an RLM session. \
+                Variables persist across executions within the same session.",
+            schema,
+            EXECUTES,
+            capability::RLM_EXECUTE,
+        )
     }
 
-    fn rlm_snapshot_tool() -> Tool {
+    fn rlm_snapshot_tool() -> ToolSpec {
         let schema = serde_json::json!({
             "type": "object",
             "properties": {
@@ -318,23 +327,18 @@ impl RlmMcpService {
             "required": ["action"]
         });
 
-        Tool {
-            name: "rlm_snapshot".into(),
-            title: Some("Manage VM Snapshots".into()),
-            description: Some(
-                "Manage VM snapshots for rollback support. \
-                Create checkpoints and restore to previous states."
-                    .into(),
-            ),
-            input_schema: Arc::new(schema.as_object().unwrap().clone()),
-            output_schema: None,
-            annotations: None,
-            icons: None,
-            meta: None,
-        }
+        ToolSpec::new(
+            "rlm_snapshot",
+            "Manage VM Snapshots",
+            "Manage VM snapshots for rollback support. \
+                Create checkpoints and restore to previous states.",
+            schema,
+            EXECUTES,
+            capability::RLM_EXECUTE,
+        )
     }
 
-    fn rlm_status_tool() -> Tool {
+    fn rlm_status_tool() -> ToolSpec {
         let schema = serde_json::json!({
             "type": "object",
             "properties": {
@@ -350,20 +354,15 @@ impl RlmMcpService {
             "required": []
         });
 
-        Tool {
-            name: "rlm_status".into(),
-            title: Some("Get Session Status".into()),
-            description: Some(
-                "Get the status of an RLM session including budget usage, \
-                VM state, and optionally command history."
-                    .into(),
-            ),
-            input_schema: Arc::new(schema.as_object().unwrap().clone()),
-            output_schema: None,
-            annotations: None,
-            icons: None,
-            meta: None,
-        }
+        ToolSpec::new(
+            "rlm_status",
+            "Get Session Status",
+            "Get the status of an RLM session including budget usage, \
+                VM state, and optionally command history.",
+            schema,
+            ToolAnnotations::READ_ONLY_OPEN,
+            capability::RLM_EXECUTE,
+        )
     }
 
     /// MCP tool definition for `mcp_search_tools`.
@@ -371,7 +370,7 @@ impl RlmMcpService {
     /// Takes a free-text query and an inline array of tool entries to search
     /// across. Returns matching entries as JSON. The caller decides which
     /// corpus to feed; this service is stateless about tools.
-    fn mcp_search_tools_tool() -> Tool {
+    fn mcp_search_tools_tool() -> ToolSpec {
         let schema = serde_json::json!({
             "type": "object",
             "properties": {
@@ -400,21 +399,16 @@ impl RlmMcpService {
             "required": ["query", "tools"]
         });
 
-        Tool {
-            name: "mcp_search_tools".into(),
-            title: Some("Search MCP Tools".into()),
-            description: Some(
-                "Search a caller-supplied corpus of MCP tool entries for \
+        ToolSpec::new(
+            "mcp_search_tools",
+            "Search MCP Tools",
+            "Search a caller-supplied corpus of MCP tool entries for \
                 those matching the query. Uses Aho-Corasick pattern matching \
-                over name + description + tags. NFR: < 70ms for 100 tools."
-                    .into(),
-            ),
-            input_schema: Arc::new(schema.as_object().unwrap().clone()),
-            output_schema: None,
-            annotations: None,
-            icons: None,
-            meta: None,
-        }
+                over name + description + tags. NFR: < 70ms for 100 tools.",
+            schema,
+            ToolAnnotations::READ_ONLY_CLOSED,
+            capability::TOOLS_SEARCH,
+        )
     }
 
     /// MCP tool definition for `mcp_search_skills`.
@@ -429,7 +423,7 @@ impl RlmMcpService {
     /// + author + tags) — `inputs` and `steps` are intentionally NOT part
     ///   of the search index because they're workflow-shape, not
     ///   discoverability-shape.
-    fn mcp_search_skills_tool() -> Tool {
+    fn mcp_search_skills_tool() -> ToolSpec {
         let schema = serde_json::json!({
             "type": "object",
             "properties": {
@@ -458,21 +452,16 @@ impl RlmMcpService {
             "required": ["query", "skills"]
         });
 
-        Tool {
-            name: "mcp_search_skills".into(),
-            title: Some("Search Skills".into()),
-            description: Some(
-                "Search a caller-supplied corpus of Terraphim skill entries for \
+        ToolSpec::new(
+            "mcp_search_skills",
+            "Search Skills",
+            "Search a caller-supplied corpus of Terraphim skill entries for \
                 those matching the query. Uses Aho-Corasick pattern matching \
-                over name + description + tags. NFR: < 70ms for 100 skills."
-                    .into(),
-            ),
-            input_schema: Arc::new(schema.as_object().unwrap().clone()),
-            output_schema: None,
-            annotations: None,
-            icons: None,
-            meta: None,
-        }
+                over name + description + tags. NFR: < 70ms for 100 skills.",
+            schema,
+            ToolAnnotations::READ_ONLY_CLOSED,
+            capability::TOOLS_SEARCH,
+        )
     }
 
     // Tool handlers
@@ -480,14 +469,14 @@ impl RlmMcpService {
     async fn handle_rlm_code(
         &self,
         arguments: Option<Map<String, serde_json::Value>>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> ToolResult {
         let args = arguments
-            .ok_or_else(|| ErrorData::invalid_params("Missing arguments for rlm_code", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing arguments for rlm_code".into()))?;
 
         let code = args
             .get("code")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| ErrorData::invalid_params("Missing 'code' parameter", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing 'code' parameter".into()))?;
 
         let session_id = self.resolve_session_id(&args).await?;
         // timeout_ms is available for future use when execution context supports it
@@ -496,7 +485,7 @@ impl RlmMcpService {
         let rlm_guard = self.rlm.read().await;
         let rlm = rlm_guard
             .as_ref()
-            .ok_or_else(|| ErrorData::internal_error("RLM not initialized", None))?;
+            .ok_or_else(|| ToolError::Internal("RLM not initialized".into()))?;
 
         match rlm.execute_code(&session_id, code).await {
             Ok(result) => {
@@ -507,13 +496,13 @@ impl RlmMcpService {
                     execution_time_ms: result.execution_time_ms,
                     success: result.is_success(),
                 };
-                Ok(CallToolResult::success(vec![Content::text(
+                Ok(ToolOutput::success(vec![Content::text(
                     serde_json::to_string_pretty(&response).unwrap(),
                 )]))
             }
             Err(e) => {
                 let mcp_error = e.to_mcp_error();
-                Ok(CallToolResult::error(vec![Content::text(
+                Ok(ToolOutput::error(vec![Content::text(
                     serde_json::to_string_pretty(&mcp_error).unwrap(),
                 )]))
             }
@@ -523,14 +512,14 @@ impl RlmMcpService {
     async fn handle_rlm_bash(
         &self,
         arguments: Option<Map<String, serde_json::Value>>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> ToolResult {
         let args = arguments
-            .ok_or_else(|| ErrorData::invalid_params("Missing arguments for rlm_bash", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing arguments for rlm_bash".into()))?;
 
         let command = args
             .get("command")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| ErrorData::invalid_params("Missing 'command' parameter", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing 'command' parameter".into()))?;
 
         let session_id = self.resolve_session_id(&args).await?;
         // These are available for future use when execution context supports them
@@ -540,7 +529,7 @@ impl RlmMcpService {
         let rlm_guard = self.rlm.read().await;
         let rlm = rlm_guard
             .as_ref()
-            .ok_or_else(|| ErrorData::internal_error("RLM not initialized", None))?;
+            .ok_or_else(|| ToolError::Internal("RLM not initialized".into()))?;
 
         match rlm.execute_command(&session_id, command).await {
             Ok(result) => {
@@ -551,13 +540,13 @@ impl RlmMcpService {
                     execution_time_ms: result.execution_time_ms,
                     success: result.is_success(),
                 };
-                Ok(CallToolResult::success(vec![Content::text(
+                Ok(ToolOutput::success(vec![Content::text(
                     serde_json::to_string_pretty(&response).unwrap(),
                 )]))
             }
             Err(e) => {
                 let mcp_error = e.to_mcp_error();
-                Ok(CallToolResult::error(vec![Content::text(
+                Ok(ToolOutput::error(vec![Content::text(
                     serde_json::to_string_pretty(&mcp_error).unwrap(),
                 )]))
             }
@@ -567,14 +556,14 @@ impl RlmMcpService {
     async fn handle_rlm_query(
         &self,
         arguments: Option<Map<String, serde_json::Value>>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> ToolResult {
         let args = arguments
-            .ok_or_else(|| ErrorData::invalid_params("Missing arguments for rlm_query", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing arguments for rlm_query".into()))?;
 
         let prompt = args
             .get("prompt")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| ErrorData::invalid_params("Missing 'prompt' parameter", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing 'prompt' parameter".into()))?;
 
         let session_id = self.resolve_session_id(&args).await?;
         // These are available for future use when query_llm supports overrides
@@ -591,7 +580,7 @@ impl RlmMcpService {
         let rlm_guard = self.rlm.read().await;
         let rlm = rlm_guard
             .as_ref()
-            .ok_or_else(|| ErrorData::internal_error("RLM not initialized", None))?;
+            .ok_or_else(|| ToolError::Internal("RLM not initialized".into()))?;
 
         match rlm.query_llm(&session_id, prompt).await {
             Ok(response) => {
@@ -600,13 +589,13 @@ impl RlmMcpService {
                     tokens_used: response.tokens_used,
                     model: response.model,
                 };
-                Ok(CallToolResult::success(vec![Content::text(
+                Ok(ToolOutput::success(vec![Content::text(
                     serde_json::to_string_pretty(&result).unwrap(),
                 )]))
             }
             Err(e) => {
                 let mcp_error = e.to_mcp_error();
-                Ok(CallToolResult::error(vec![Content::text(
+                Ok(ToolOutput::error(vec![Content::text(
                     serde_json::to_string_pretty(&mcp_error).unwrap(),
                 )]))
             }
@@ -616,28 +605,28 @@ impl RlmMcpService {
     async fn handle_rlm_context(
         &self,
         arguments: Option<Map<String, serde_json::Value>>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> ToolResult {
         let args = arguments
-            .ok_or_else(|| ErrorData::invalid_params("Missing arguments for rlm_context", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing arguments for rlm_context".into()))?;
 
         let action = args
             .get("action")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| ErrorData::invalid_params("Missing 'action' parameter", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing 'action' parameter".into()))?;
 
         let session_id = self.resolve_session_id(&args).await?;
 
         let rlm_guard = self.rlm.read().await;
         let rlm = rlm_guard
             .as_ref()
-            .ok_or_else(|| ErrorData::internal_error("RLM not initialized", None))?;
+            .ok_or_else(|| ToolError::Internal("RLM not initialized".into()))?;
 
         match action {
             "get" => {
                 let key = args
                     .get("key")
                     .and_then(|v| v.as_str())
-                    .ok_or_else(|| ErrorData::invalid_params("Missing 'key' for get", None))?;
+                    .ok_or_else(|| ToolError::InvalidParams("Missing 'key' for get".into()))?;
 
                 match rlm.get_context_variable(&session_id, key) {
                     Ok(value) => {
@@ -647,13 +636,13 @@ impl RlmMcpService {
                             value,
                             variables: None,
                         };
-                        Ok(CallToolResult::success(vec![Content::text(
+                        Ok(ToolOutput::success(vec![Content::text(
                             serde_json::to_string_pretty(&response).unwrap(),
                         )]))
                     }
                     Err(e) => {
                         let mcp_error = e.to_mcp_error();
-                        Ok(CallToolResult::error(vec![Content::text(
+                        Ok(ToolOutput::error(vec![Content::text(
                             serde_json::to_string_pretty(&mcp_error).unwrap(),
                         )]))
                     }
@@ -663,11 +652,11 @@ impl RlmMcpService {
                 let key = args
                     .get("key")
                     .and_then(|v| v.as_str())
-                    .ok_or_else(|| ErrorData::invalid_params("Missing 'key' for set", None))?;
+                    .ok_or_else(|| ToolError::InvalidParams("Missing 'key' for set".into()))?;
                 let value = args
                     .get("value")
                     .and_then(|v| v.as_str())
-                    .ok_or_else(|| ErrorData::invalid_params("Missing 'value' for set", None))?;
+                    .ok_or_else(|| ToolError::InvalidParams("Missing 'value' for set".into()))?;
 
                 match rlm.set_context_variable(&session_id, key, value) {
                     Ok(()) => {
@@ -677,13 +666,13 @@ impl RlmMcpService {
                             value: Some(value.to_string()),
                             variables: None,
                         };
-                        Ok(CallToolResult::success(vec![Content::text(
+                        Ok(ToolOutput::success(vec![Content::text(
                             serde_json::to_string_pretty(&response).unwrap(),
                         )]))
                     }
                     Err(e) => {
                         let mcp_error = e.to_mcp_error();
-                        Ok(CallToolResult::error(vec![Content::text(
+                        Ok(ToolOutput::error(vec![Content::text(
                             serde_json::to_string_pretty(&mcp_error).unwrap(),
                         )]))
                     }
@@ -697,13 +686,13 @@ impl RlmMcpService {
                         value: None,
                         variables: Some(variables),
                     };
-                    Ok(CallToolResult::success(vec![Content::text(
+                    Ok(ToolOutput::success(vec![Content::text(
                         serde_json::to_string_pretty(&response).unwrap(),
                     )]))
                 }
                 Err(e) => {
                     let mcp_error = e.to_mcp_error();
-                    Ok(CallToolResult::error(vec![Content::text(
+                    Ok(ToolOutput::error(vec![Content::text(
                         serde_json::to_string_pretty(&mcp_error).unwrap(),
                     )]))
                 }
@@ -712,7 +701,7 @@ impl RlmMcpService {
                 let key = args
                     .get("key")
                     .and_then(|v| v.as_str())
-                    .ok_or_else(|| ErrorData::invalid_params("Missing 'key' for delete", None))?;
+                    .ok_or_else(|| ToolError::InvalidParams("Missing 'key' for delete".into()))?;
 
                 match rlm.delete_context_variable(&session_id, key).await {
                     Ok(()) => {
@@ -722,43 +711,43 @@ impl RlmMcpService {
                             value: None,
                             variables: None,
                         };
-                        Ok(CallToolResult::success(vec![Content::text(
+                        Ok(ToolOutput::success(vec![Content::text(
                             serde_json::to_string_pretty(&response).unwrap(),
                         )]))
                     }
                     Err(e) => {
                         let mcp_error = e.to_mcp_error();
-                        Ok(CallToolResult::error(vec![Content::text(
+                        Ok(ToolOutput::error(vec![Content::text(
                             serde_json::to_string_pretty(&mcp_error).unwrap(),
                         )]))
                     }
                 }
             }
-            _ => Err(ErrorData::invalid_params(
-                format!("Invalid action: {}", action),
-                None,
-            )),
+            _ => Err(ToolError::InvalidParams(format!(
+                "Invalid action: {}",
+                action
+            ))),
         }
     }
 
     async fn handle_rlm_snapshot(
         &self,
         arguments: Option<Map<String, serde_json::Value>>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> ToolResult {
         let args = arguments
-            .ok_or_else(|| ErrorData::invalid_params("Missing arguments for rlm_snapshot", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing arguments for rlm_snapshot".into()))?;
 
         let action = args
             .get("action")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| ErrorData::invalid_params("Missing 'action' parameter", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing 'action' parameter".into()))?;
 
         let session_id = self.resolve_session_id(&args).await?;
 
         let rlm_guard = self.rlm.read().await;
         let rlm = rlm_guard
             .as_ref()
-            .ok_or_else(|| ErrorData::internal_error("RLM not initialized", None))?;
+            .ok_or_else(|| ToolError::Internal("RLM not initialized".into()))?;
 
         match action {
             "create" => {
@@ -766,7 +755,7 @@ impl RlmMcpService {
                     .get("snapshot_name")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        ErrorData::invalid_params("Missing 'snapshot_name' for create", None)
+                        ToolError::InvalidParams("Missing 'snapshot_name' for create".into())
                     })?;
 
                 match rlm.create_snapshot(&session_id, snapshot_name).await {
@@ -777,13 +766,13 @@ impl RlmMcpService {
                             snapshot_id: Some(snapshot_id.name),
                             snapshots: None,
                         };
-                        Ok(CallToolResult::success(vec![Content::text(
+                        Ok(ToolOutput::success(vec![Content::text(
                             serde_json::to_string_pretty(&response).unwrap(),
                         )]))
                     }
                     Err(e) => {
                         let mcp_error = e.to_mcp_error();
-                        Ok(CallToolResult::error(vec![Content::text(
+                        Ok(ToolOutput::error(vec![Content::text(
                             serde_json::to_string_pretty(&mcp_error).unwrap(),
                         )]))
                     }
@@ -794,7 +783,7 @@ impl RlmMcpService {
                     .get("snapshot_name")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        ErrorData::invalid_params("Missing 'snapshot_name' for restore", None)
+                        ToolError::InvalidParams("Missing 'snapshot_name' for restore".into())
                     })?;
 
                 match rlm.restore_snapshot(&session_id, snapshot_name).await {
@@ -805,13 +794,13 @@ impl RlmMcpService {
                             snapshot_id: None,
                             snapshots: None,
                         };
-                        Ok(CallToolResult::success(vec![Content::text(
+                        Ok(ToolOutput::success(vec![Content::text(
                             serde_json::to_string_pretty(&response).unwrap(),
                         )]))
                     }
                     Err(e) => {
                         let mcp_error = e.to_mcp_error();
-                        Ok(CallToolResult::error(vec![Content::text(
+                        Ok(ToolOutput::error(vec![Content::text(
                             serde_json::to_string_pretty(&mcp_error).unwrap(),
                         )]))
                     }
@@ -829,13 +818,13 @@ impl RlmMcpService {
                             snapshot_id: None,
                             snapshots: Some(snapshot_names),
                         };
-                        Ok(CallToolResult::success(vec![Content::text(
+                        Ok(ToolOutput::success(vec![Content::text(
                             serde_json::to_string_pretty(&response).unwrap(),
                         )]))
                     }
                     Err(e) => {
                         let mcp_error = e.to_mcp_error();
-                        Ok(CallToolResult::error(vec![Content::text(
+                        Ok(ToolOutput::error(vec![Content::text(
                             serde_json::to_string_pretty(&mcp_error).unwrap(),
                         )]))
                     }
@@ -846,7 +835,7 @@ impl RlmMcpService {
                     .get("snapshot_name")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
-                        ErrorData::invalid_params("Missing 'snapshot_name' for delete", None)
+                        ToolError::InvalidParams("Missing 'snapshot_name' for delete".into())
                     })?;
 
                 match rlm.delete_snapshot(&session_id, snapshot_name).await {
@@ -857,29 +846,29 @@ impl RlmMcpService {
                             snapshot_id: None,
                             snapshots: None,
                         };
-                        Ok(CallToolResult::success(vec![Content::text(
+                        Ok(ToolOutput::success(vec![Content::text(
                             serde_json::to_string_pretty(&response).unwrap(),
                         )]))
                     }
                     Err(e) => {
                         let mcp_error = e.to_mcp_error();
-                        Ok(CallToolResult::error(vec![Content::text(
+                        Ok(ToolOutput::error(vec![Content::text(
                             serde_json::to_string_pretty(&mcp_error).unwrap(),
                         )]))
                     }
                 }
             }
-            _ => Err(ErrorData::invalid_params(
-                format!("Invalid action: {}", action),
-                None,
-            )),
+            _ => Err(ToolError::InvalidParams(format!(
+                "Invalid action: {}",
+                action
+            ))),
         }
     }
 
     async fn handle_rlm_status(
         &self,
         arguments: Option<Map<String, serde_json::Value>>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> ToolResult {
         let args = arguments.unwrap_or_default();
 
         let session_id = self.resolve_session_id(&args).await?;
@@ -891,15 +880,15 @@ impl RlmMcpService {
         let rlm_guard = self.rlm.read().await;
         let rlm = rlm_guard
             .as_ref()
-            .ok_or_else(|| ErrorData::internal_error("RLM not initialized", None))?;
+            .ok_or_else(|| ToolError::Internal("RLM not initialized".into()))?;
 
         match rlm.get_session_status(&session_id, include_history).await {
-            Ok(status) => Ok(CallToolResult::success(vec![Content::text(
+            Ok(status) => Ok(ToolOutput::success(vec![Content::text(
                 serde_json::to_string_pretty(&status).unwrap(),
             )])),
             Err(e) => {
                 let mcp_error = e.to_mcp_error();
-                Ok(CallToolResult::error(vec![Content::text(
+                Ok(ToolOutput::error(vec![Content::text(
                     serde_json::to_string_pretty(&mcp_error).unwrap(),
                 )]))
             }
@@ -931,20 +920,20 @@ impl RlmMcpService {
     fn handle_mcp_search_tools(
         &self,
         arguments: Option<Map<String, serde_json::Value>>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let args = arguments.ok_or_else(|| ErrorData::invalid_params("Missing arguments", None))?;
+    ) -> ToolResult {
+        let args = arguments.ok_or_else(|| ToolError::InvalidParams("Missing arguments".into()))?;
 
         let query = args
             .get("query")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| ErrorData::invalid_params("Missing 'query' parameter", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing 'query' parameter".into()))?;
 
         let tools_value = args
             .get("tools")
-            .ok_or_else(|| ErrorData::invalid_params("Missing 'tools' parameter", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing 'tools' parameter".into()))?;
 
         let tools_array = tools_value.as_array().ok_or_else(|| {
-            ErrorData::invalid_params("'tools' must be an array of tool entries", None)
+            ToolError::InvalidParams("'tools' must be an array of tool entries".into())
         })?;
 
         // Deserialise loosely. We don't require the caller to send every
@@ -954,7 +943,7 @@ impl RlmMcpService {
             .cloned()
             .map(serde_json::from_value::<McpToolEntry>)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| ErrorData::invalid_params(format!("Invalid tool entry: {}", e), None))?;
+            .map_err(|e| ToolError::InvalidParams(format!("Invalid tool entry: {}", e)))?;
 
         let hits = mcp_search_tools(query, tools.as_slice());
 
@@ -964,7 +953,7 @@ impl RlmMcpService {
             tools: hits,
         };
 
-        Ok(CallToolResult::success(vec![Content::text(
+        Ok(ToolOutput::success(vec![Content::text(
             serde_json::to_string_pretty(&response).unwrap(),
         )]))
     }
@@ -994,20 +983,20 @@ impl RlmMcpService {
     fn handle_mcp_search_skills(
         &self,
         arguments: Option<Map<String, serde_json::Value>>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let args = arguments.ok_or_else(|| ErrorData::invalid_params("Missing arguments", None))?;
+    ) -> ToolResult {
+        let args = arguments.ok_or_else(|| ToolError::InvalidParams("Missing arguments".into()))?;
 
         let query = args
             .get("query")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| ErrorData::invalid_params("Missing 'query' parameter", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing 'query' parameter".into()))?;
 
         let skills_value = args
             .get("skills")
-            .ok_or_else(|| ErrorData::invalid_params("Missing 'skills' parameter", None))?;
+            .ok_or_else(|| ToolError::InvalidParams("Missing 'skills' parameter".into()))?;
 
         let skills_array = skills_value.as_array().ok_or_else(|| {
-            ErrorData::invalid_params("'skills' must be an array of skill entries", None)
+            ToolError::InvalidParams("'skills' must be an array of skill entries".into())
         })?;
 
         let skills: Vec<SkillEntry> = skills_array
@@ -1015,7 +1004,7 @@ impl RlmMcpService {
             .cloned()
             .map(serde_json::from_value::<SkillEntry>)
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| ErrorData::invalid_params(format!("Invalid skill entry: {}", e), None))?;
+            .map_err(|e| ToolError::InvalidParams(format!("Invalid skill entry: {}", e)))?;
 
         let hits = mcp_search_skills(query, skills.as_slice());
 
@@ -1025,7 +1014,7 @@ impl RlmMcpService {
             skills: hits,
         };
 
-        Ok(CallToolResult::success(vec![Content::text(
+        Ok(ToolOutput::success(vec![Content::text(
             serde_json::to_string_pretty(&response).unwrap(),
         )]))
     }
@@ -1035,14 +1024,14 @@ impl RlmMcpService {
     async fn resolve_session_id(
         &self,
         args: &Map<String, serde_json::Value>,
-    ) -> Result<SessionId, ErrorData> {
+    ) -> Result<SessionId, ToolError> {
         if let Some(session_str) = args.get("session_id").and_then(|v| v.as_str()) {
             SessionId::from_string(session_str)
-                .map_err(|e| ErrorData::invalid_params(format!("Invalid session_id: {}", e), None))
+                .map_err(|e| ToolError::InvalidParams(format!("Invalid session_id: {}", e)))
         } else {
             let guard = self.current_session.read().await;
             guard.ok_or_else(|| {
-                ErrorData::invalid_params("No session_id provided and no current session set", None)
+                ToolError::InvalidParams("No session_id provided and no current session set".into())
             })
         }
     }
@@ -1051,6 +1040,92 @@ impl RlmMcpService {
 impl Default for RlmMcpService {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Runs code or commands with side effects in the session's environment.
+const EXECUTES: ToolAnnotations = ToolAnnotations {
+    read_only: false,
+    destructive: true,
+    idempotent: false,
+    open_world: true,
+};
+
+/// Queries the LLM: no destructive effect, but it spends the session's budget.
+const QUERIES: ToolAnnotations = ToolAnnotations {
+    read_only: false,
+    destructive: false,
+    idempotent: false,
+    open_world: true,
+};
+
+/// The RLM tools, in `tools/list` order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RlmToolKind {
+    Code,
+    Bash,
+    Query,
+    Context,
+    Snapshot,
+    Status,
+    SearchTools,
+    SearchSkills,
+}
+
+impl RlmToolKind {
+    const ALL: &'static [Self] = &[
+        Self::Code,
+        Self::Bash,
+        Self::Query,
+        Self::Context,
+        Self::Snapshot,
+        Self::Status,
+        Self::SearchTools,
+        Self::SearchSkills,
+    ];
+
+    fn spec(self) -> ToolSpec {
+        match self {
+            Self::Code => RlmMcpService::rlm_code_tool(),
+            Self::Bash => RlmMcpService::rlm_bash_tool(),
+            Self::Query => RlmMcpService::rlm_query_tool(),
+            Self::Context => RlmMcpService::rlm_context_tool(),
+            Self::Snapshot => RlmMcpService::rlm_snapshot_tool(),
+            Self::Status => RlmMcpService::rlm_status_tool(),
+            Self::SearchTools => RlmMcpService::mcp_search_tools_tool(),
+            Self::SearchSkills => RlmMcpService::mcp_search_skills_tool(),
+        }
+    }
+
+    /// The tool whose spec has this name.
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.spec().name == name)
+    }
+}
+
+/// One RLM tool in a [`ToolRegistry`], calling into a shared
+/// [`RlmMcpService`].
+struct RlmTool {
+    spec: ToolSpec,
+    kind: RlmToolKind,
+    service: RlmMcpService,
+}
+
+#[async_trait]
+impl Tool for RlmTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    async fn call(&self, args: Value, _ctx: &ToolContext) -> ToolResult {
+        let arguments = match args {
+            Value::Object(map) => Some(map),
+            _ => None,
+        };
+        self.service.dispatch(self.kind, arguments).await
     }
 }
 
@@ -1133,12 +1208,243 @@ pub struct RlmSnapshotResponse {
 mod tests {
     use super::*;
 
+    /// MCP server capability advertisement health check (WIG-3 / issue #3087).
+    ///
+    /// The `tools/list` half of the acceptance criteria:
+    /// [`RlmMcpService::get_tools`] returns exactly the specs an MCP server
+    /// lists, and [`RlmMcpService::registry`], which a server is built from,
+    /// must list the same. The protocol-version half needs a real handshake,
+    /// so it lives in `tests/mcp_stdio.rs`, which runs `terraphim_rlm mcp`
+    /// over real stdio and asserts the negotiated `protocolVersion`.
+    ///
+    /// The check fails fast on *any* drift: silent loss of a tool or a rename
+    /// would break multi-agent workflows without another signal, so zero
+    /// deviation is enforced.
+    #[test]
+    fn test_mcp_capability_advertisement_health_check() {
+        // --- AC 1 & 2: tools/list is non-empty and advertises the *exact* expected tool set. ---
+        let tools = RlmMcpService::get_tools();
+        assert!(
+            !tools.is_empty(),
+            "tools/list must advertise a non-empty tool set"
+        );
+
+        let actual: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
+        let expected = [
+            "rlm_code",
+            "rlm_bash",
+            "rlm_query",
+            "rlm_context",
+            "rlm_snapshot",
+            "rlm_status",
+            "mcp_search_tools",
+            "mcp_search_skills",
+        ];
+        assert_eq!(
+            actual.as_slice(),
+            expected,
+            "tool advertisement drift — the MCP tools/list surface must be byte-for-byte stable"
+        );
+
+        // No tool may silently go unnamed (would surface as an empty string on the wire).
+        assert!(
+            tools.iter().all(|t| !t.name.is_empty()),
+            "advertised tools must have non-empty names"
+        );
+
+        // Tool names must be unique — a duplicate would shadow one of the handlers,
+        // silently dropping a capability.
+        let mut sorted = actual.clone();
+        sorted.sort_unstable();
+        let deduped = sorted.clone();
+        sorted.dedup();
+        assert_eq!(
+            sorted.len(),
+            deduped.len(),
+            "tool names must be unique — duplicates shadow handlers"
+        );
+
+        // Every advertised tool must carry a valid JSON Schema for its input, or a
+        // client cannot build a compliant call.
+        for tool in &tools {
+            assert_eq!(
+                tool.input_schema_json()
+                    .get("type")
+                    .and_then(|v| v.as_str()),
+                Some("object"),
+                "tool `{}` input schema must declare type=object",
+                tool.name
+            );
+            assert!(
+                tool.input_schema_json()
+                    .get("properties")
+                    .is_some_and(Value::is_object),
+                "tool `{}` input schema must declare a properties map",
+                tool.name
+            );
+        }
+
+        // The registry a server is built from lists the same specs, in order.
+        let registry = RlmMcpService::new().registry();
+        let listed = registry.list();
+        let listed_names: Vec<&str> = listed.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            listed_names, actual,
+            "the registry must list exactly get_tools()"
+        );
+        for (spec, listed) in tools.iter().zip(listed) {
+            assert_eq!(spec.title, listed.title);
+            assert_eq!(spec.description, listed.description);
+            assert_eq!(spec.input_schema_json(), listed.input_schema_json());
+            assert_eq!(spec.required_capability, listed.required_capability);
+        }
+    }
+
+    /// Each tool keeps the title, description and required arguments the
+    /// rmcp 0.9 `tools/list` advertised.
+    #[test]
+    fn test_tool_specs_match_the_rmcp_server() {
+        let expected = [
+            (
+                "rlm_code",
+                "Execute Python Code",
+                "Execute Python code in an isolated Firecracker VM. Returns stdout, stderr, and exit status.",
+                &["code"][..],
+            ),
+            (
+                "rlm_bash",
+                "Execute Bash Command",
+                "Execute a bash command in an isolated Firecracker VM. Commands are validated against the knowledge graph before execution.",
+                &["command"][..],
+            ),
+            (
+                "rlm_query",
+                "Query LLM",
+                "Query the LLM recursively from within an RLM session. Consumes from the session's token budget.",
+                &["prompt"][..],
+            ),
+            (
+                "rlm_context",
+                "Manage Context Variables",
+                "Manage context variables within an RLM session. Variables persist across executions within the same session.",
+                &["action"][..],
+            ),
+            (
+                "rlm_snapshot",
+                "Manage VM Snapshots",
+                "Manage VM snapshots for rollback support. Create checkpoints and restore to previous states.",
+                &["action"][..],
+            ),
+            (
+                "rlm_status",
+                "Get Session Status",
+                "Get the status of an RLM session including budget usage, VM state, and optionally command history.",
+                &[][..],
+            ),
+            (
+                "mcp_search_tools",
+                "Search MCP Tools",
+                "Search a caller-supplied corpus of MCP tool entries for those matching the query. Uses Aho-Corasick pattern matching over name + description + tags. NFR: < 70ms for 100 tools.",
+                &["query", "tools"][..],
+            ),
+            (
+                "mcp_search_skills",
+                "Search Skills",
+                "Search a caller-supplied corpus of Terraphim skill entries for those matching the query. Uses Aho-Corasick pattern matching over name + description + tags. NFR: < 70ms for 100 skills.",
+                &["query", "skills"][..],
+            ),
+        ];
+        let tools = RlmMcpService::get_tools();
+        assert_eq!(tools.len(), expected.len());
+        for (spec, (name, title, description, required)) in tools.iter().zip(expected) {
+            assert_eq!(spec.name, name);
+            assert_eq!(spec.title.as_deref(), Some(title), "{name}");
+            assert_eq!(spec.description, description, "{name}");
+            assert_eq!(
+                spec.input_schema_json().get("required"),
+                Some(&serde_json::json!(required)),
+                "{name}"
+            );
+            assert!(spec.output_schema.is_none(), "{name} has no output schema");
+        }
+    }
+
+    /// The registry runs a tool under a default context, refuses it when the
+    /// context lacks the tool's capability, and reports unknown names.
+    #[tokio::test]
+    async fn test_registry_calls_and_capabilities() {
+        let registry = RlmMcpService::new().registry();
+        let args = serde_json::json!({
+            "query": "review",
+            "skills": [{"name": "code-review", "description": "Automated code review"}],
+        });
+
+        let output = registry
+            .call("mcp_search_skills", args.clone(), &ToolContext::new())
+            .await
+            .expect("a default context grants terraphim.tools.search");
+        let response: McpSearchSkillsResponse =
+            serde_json::from_str(output.texts()[0]).expect("JSON response");
+        assert_eq!(response.count, 1);
+
+        let refused = registry
+            .call(
+                "mcp_search_skills",
+                args,
+                &ToolContext::new().with_grants([capability::RLM_EXECUTE]),
+            )
+            .await;
+        assert_eq!(
+            refused,
+            Err(ToolError::PermissionDenied {
+                tool: "mcp_search_skills".to_owned(),
+                capability: capability::TOOLS_SEARCH.to_owned(),
+            })
+        );
+
+        // An rlm tool without an RLM instance is an internal error, as before.
+        let uninitialised = registry
+            .call(
+                "rlm_status",
+                serde_json::json!({"session_id": SessionId::new().to_string()}),
+                &ToolContext::new(),
+            )
+            .await;
+        assert_eq!(
+            uninitialised,
+            Err(ToolError::Internal("RLM not initialized".to_owned()))
+        );
+
+        let unknown = RlmMcpService::new().call_tool("rlm_nope", None).await;
+        assert_eq!(unknown, Err(ToolError::NotFound("rlm_nope".to_owned())));
+    }
+
+    /// A call without arguments reports them missing, and a non-object
+    /// `arguments` value through the registry counts as none.
+    #[tokio::test]
+    async fn test_missing_arguments() {
+        let service = RlmMcpService::new();
+        assert_eq!(
+            service.call_tool("rlm_code", None).await,
+            Err(ToolError::InvalidParams(
+                "Missing arguments for rlm_code".to_owned()
+            ))
+        );
+        assert_eq!(
+            service
+                .registry()
+                .call("mcp_search_tools", Value::Null, &ToolContext::new())
+                .await,
+            Err(ToolError::InvalidParams("Missing arguments".to_owned()))
+        );
+    }
+
     #[test]
     fn test_get_tools() {
         let tools = RlmMcpService::get_tools();
         assert_eq!(tools.len(), 8);
 
-        let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
+        let names: Vec<&str> = tools.iter().map(|t| t.name.as_str()).collect();
         assert!(names.contains(&"rlm_code"));
         assert!(names.contains(&"rlm_bash"));
         assert!(names.contains(&"rlm_query"));
@@ -1175,10 +1481,12 @@ mod tests {
             .expect("call_tool mcp_search_tools");
 
         // Extract the JSON body from the first text content block.
-        let body = match &result.content.first().expect("content present").raw {
-            rmcp::model::RawContent::Text(t) => &t.text,
-            _ => panic!("expected text content"),
-        };
+        assert!(!result.is_error(), "a search is a successful result");
+        let body = result
+            .content
+            .first()
+            .and_then(Content::as_text)
+            .expect("expected text content");
         let response: McpSearchToolsResponse = serde_json::from_str(body).unwrap();
         assert_eq!(response.query, "file");
         assert_eq!(response.count, 2);
@@ -1209,10 +1517,12 @@ mod tests {
             .await
             .expect("call_tool mcp_search_skills");
 
-        let body = match &result.content.first().expect("content present").raw {
-            rmcp::model::RawContent::Text(t) => &t.text,
-            _ => panic!("expected text content"),
-        };
+        assert!(!result.is_error(), "a search is a successful result");
+        let body = result
+            .content
+            .first()
+            .and_then(Content::as_text)
+            .expect("expected text content");
         let response: McpSearchSkillsResponse = serde_json::from_str(body).unwrap();
         assert_eq!(response.query, "review");
         assert_eq!(response.count, 1);
@@ -1227,7 +1537,10 @@ mod tests {
         let args: serde_json::Map<String, serde_json::Value> =
             serde_json::from_value(serde_json::json!({"query": "anything"})).unwrap();
         let result = service.call_tool("mcp_search_tools", Some(args)).await;
-        assert!(result.is_err(), "expected error for missing 'tools' param");
+        assert!(
+            matches!(&result, Err(ToolError::InvalidParams(m)) if m == "Missing 'tools' parameter"),
+            "expected invalid params for missing 'tools' param, got {result:?}"
+        );
 
         // 'tools' is not an array.
         let args = serde_json::from_value::<serde_json::Map<String, serde_json::Value>>(
@@ -1235,7 +1548,10 @@ mod tests {
         )
         .unwrap();
         let result = service.call_tool("mcp_search_tools", Some(args)).await;
-        assert!(result.is_err(), "expected error for non-array 'tools'");
+        assert!(
+            matches!(&result, Err(ToolError::InvalidParams(m)) if m == "'tools' must be an array of tool entries"),
+            "expected invalid params for non-array 'tools', got {result:?}"
+        );
     }
 
     #[test]
@@ -1244,8 +1560,12 @@ mod tests {
 
         for tool in &tools {
             // Each tool should have a valid JSON schema
-            assert!(tool.input_schema.contains_key("type"));
-            assert!(tool.input_schema.contains_key("properties"));
+            assert!(tool.input_schema_json().get("type").is_some());
+            assert!(
+                tool.input_schema_json()
+                    .get("properties")
+                    .is_some_and(Value::is_object)
+            );
         }
     }
 }

@@ -67,16 +67,7 @@ fn build_agent(sessions_dir: &Path, memory_config: Option<&MemoryConfig>) -> Too
 /// Write a shell shim standing in for the `terraphim-agent` binary.
 /// Returns the path to the shim binary.
 fn write_shim(dir: &Path, script: &str) -> PathBuf {
-    let shim_path = dir.join("terraphim-agent-shim");
-    std::fs::write(&shim_path, script).expect("write shim");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&shim_path).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&shim_path, perms).unwrap();
-    }
-    shim_path
+    common::write_shim(dir, "terraphim-agent-shim", script)
 }
 
 /// Spawn the live loop on a fresh bus.

@@ -166,7 +166,7 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner + 'static> Poller<C, P> {
     /// 0 forces a pick each poll; the extra `PickTask` query is negligible.
     ///
     /// `config.poll_timeout` bounds the `FetchTask` call *only* (see
-    /// [`Poller::fetch_bounded`]). It deliberately does not wrap the whole
+    /// `Poller::fetch_bounded`). It deliberately does not wrap the whole
     /// iteration: `poll_once` awaits `TaskWorker::run` for a task Gitea has
     /// already claimed, and builds legitimately run far longer than a poll
     /// timeout (1800s per step / 7200s total, against a 60s default). Cancelling

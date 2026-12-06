@@ -2,7 +2,7 @@
 //!
 //! A native Gitea Actions runner that speaks Gitea's `RunnerService` Connect-RPC
 //! protocol directly (JSON wire) and executes jobs under a Terraphim
-//! [`PolicyPlanner`](policy::PolicyPlanner) which routes each step to the host or
+//! [`PolicyPlanner`] which routes each step to the host or
 //! through `rch` (sccache-backed). Execution reuses the
 //! [`terraphim_github_runner`] session/executor stack (host-only in M1).
 //!

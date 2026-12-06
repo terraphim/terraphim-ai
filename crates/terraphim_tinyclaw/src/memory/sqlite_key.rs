@@ -1,7 +1,7 @@
 //! SQLite key derivation strategy for the memory backend.
 //!
 //! Keys are derived from the per-instance `key_prefix` (passed at
-//! [`SqliteBackend::new`] construction time). Format:
+//! `SqliteBackend::new` construction time). Format:
 //!
 //! - **Session document**: `<key_prefix>_session:<session_key>`
 //! - **Index document**:  `<key_prefix>_memory_index`

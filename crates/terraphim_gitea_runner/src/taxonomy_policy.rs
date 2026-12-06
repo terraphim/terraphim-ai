@@ -91,7 +91,7 @@ pub(crate) fn parse_policy_taxonomy(text: &str) -> CommandPolicy {
 /// The sole policy planner. Loads command policy from a taxonomy markdown file.
 ///
 /// At construction time, reads `<taxonomy_dir>/command_policy.md` if the dir
-/// is configured, otherwise uses the embedded [`DEFAULT_POLICY_TAXONOMY`].
+/// is configured, otherwise uses the embedded `DEFAULT_POLICY_TAXONOMY`.
 /// The policy is immutable for the lifetime of the runner process.
 #[derive(Debug, Clone)]
 pub struct TaxonomyPlanner {
