@@ -630,7 +630,37 @@ const FLOATS: &[f64] = &[
     f64::INFINITY,
     f64::NEG_INFINITY,
 ];
-const FLOATS_F32: &[f32] = &[0.1, 1.0, 1e20, 1e-7, 16777216.0, 3.4028235e38];
+const FLOATS_F32: &[f32] = &[
+    0.1,
+    1.0,
+    -1.0,
+    3.25,
+    1e12,
+    9.9e12,
+    1e13,
+    1e14,
+    9.9e14,
+    1e15,
+    5e15,
+    1e16,
+    1.5e16,
+    1e17,
+    1e20,
+    1e-4,
+    9.99e-5,
+    2.5e-5,
+    -2.5e-5,
+    1e-5,
+    9.9e-6,
+    1e-6,
+    9.9e-7,
+    1e-7,
+    16777216.0,
+    3.4028235e38,
+    1.1754944e-38,
+    1e-45,
+    f32::INFINITY,
+];
 
 /// Number text, compared with serde_yaml (which uses ryu and itoa; this
 /// crate uses std formatting, by owner decision). Integers always match.
@@ -735,10 +765,12 @@ fn number_text_against_serde_yaml() {
 }
 
 /// (case, terraphim_yaml text, serde_yaml text). Both read back as the same
-/// number in both libraries (checked above).
-/// std's `{:?}` writes magnitudes in [1e-5, 1e-4) with an exponent; ryu
-/// writes them as decimals. Nothing else differs in the sweep, including the
-/// large-exponent threshold (1e16) and f32.
+/// number in both libraries (checked above). std's `{:?}` writes an exponent
+/// below 1e-4 and from 1e16, for f64 and f32 alike. ryu switches elsewhere:
+/// for f64 below 1e-5 and from 1e16; for f32 below 1e-6 and from 1e13. So
+/// f64 text differs only in [1e-5, 1e-4), and f32 text (serialiser only;
+/// `Number` holds f64) differs in [1e-6, 1e-4) and [1e13, 1e16). Every other
+/// swept value, and all integer text, matches.
 const NUMBER_TEXT_DIFFERENCES: &[(&str, &str, &str)] = &[
     ("Display 9.99e-5", "9.99e-5", "0.0000999"),
     ("to_string 9.99e-5", "9.99e-5\n", "0.0000999\n"),
@@ -748,6 +780,37 @@ const NUMBER_TEXT_DIFFERENCES: &[(&str, &str, &str)] = &[
     ("to_string -2.5e-5", "-2.5e-5\n", "-0.000025\n"),
     ("Display 1e-5", "1e-5", "0.00001"),
     ("to_string 1e-5", "1e-5\n", "0.00001\n"),
+    (
+        "to_string 10000000000000.0f32",
+        "10000000000000.0\n",
+        "1e13\n",
+    ),
+    (
+        "to_string 100000000000000.0f32",
+        "100000000000000.0\n",
+        "1e14\n",
+    ),
+    (
+        "to_string 990000000000000.0f32",
+        "990000000000000.0\n",
+        "9.9e14\n",
+    ),
+    (
+        "to_string 1000000000000000.0f32",
+        "1000000000000000.0\n",
+        "1e15\n",
+    ),
+    (
+        "to_string 5000000000000000.0f32",
+        "5000000000000000.0\n",
+        "5e15\n",
+    ),
+    ("to_string 9.99e-5f32", "9.99e-5\n", "0.0000999\n"),
+    ("to_string 2.5e-5f32", "2.5e-5\n", "0.000025\n"),
+    ("to_string -2.5e-5f32", "-2.5e-5\n", "-0.000025\n"),
+    ("to_string 1e-5f32", "1e-5\n", "0.00001\n"),
+    ("to_string 9.9e-6f32", "9.9e-6\n", "0.0000099\n"),
+    ("to_string 1e-6f32", "1e-6\n", "0.000001\n"),
 ];
 
 #[test]
