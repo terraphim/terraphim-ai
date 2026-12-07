@@ -100,29 +100,42 @@ fn native_ci_workflow_declares_targeted_package_default_policy_tests() {
     let count = |needle: &str| commands.iter().copied().filter(|c| *c == needle).count();
 
     assert_eq!(
-        count("CARGO_HTTP_TIMEOUT=600 cargo test --workspace --offline --lib --no-fail-fast"),
-        1
-    );
-    assert_eq!(
         count(
-            "CARGO_HTTP_TIMEOUT=600 cargo test -p terraphim_gitea_runner --offline --no-fail-fast -- --test-threads=1"
+            "CARGO_PROFILE_TEST_DEBUG=0 CARGO_HTTP_TIMEOUT=600 cargo test --workspace --offline --lib --no-fail-fast"
         ),
         1
     );
     assert_eq!(
         count(
-            "CARGO_HTTP_TIMEOUT=600 CARGO_REGISTRIES_TERRAPHIM_INDEX=sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/ cargo test -p terraphim_llm_runner --offline --no-fail-fast"
+            "CARGO_PROFILE_TEST_DEBUG=0 CARGO_HTTP_TIMEOUT=600 cargo test -p terraphim_gitea_runner --offline --no-fail-fast -- --test-threads=1"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            "CARGO_PROFILE_TEST_DEBUG=0 CARGO_HTTP_TIMEOUT=600 CARGO_REGISTRIES_TERRAPHIM_INDEX=sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/ cargo test -p terraphim_llm_runner --offline --no-fail-fast"
         ),
         1
     );
 
     let mut direct_cargo_test_lines = Vec::new();
-    for command in &commands {
-        for line in command.lines() {
-            let line = crate::policy::strip_env_assignments(line);
+    for step in &wf.steps {
+        for command_line in step.command.lines() {
+            let line = crate::policy::strip_env_assignments(command_line);
             let mut tokens = line.split_whitespace();
             if tokens.next() == Some("cargo") && tokens.next() == Some("test") {
                 direct_cargo_test_lines.push(line);
+                assert!(
+                    command_line
+                        .split_whitespace()
+                        .take_while(|token| !token.starts_with("cargo"))
+                        .any(|token| token == "CARGO_PROFILE_TEST_DEBUG=0"),
+                    "native CI cargo-test step must disable test-profile debug symbols: {command_line}"
+                );
+                assert!(
+                    !step.continue_on_error,
+                    "native CI cargo-test failure must propagate: {command_line}"
+                );
                 let remaining: Vec<&str> = tokens.collect();
                 for forbidden in ["--tests", "--all-targets", "--ignored", "--include-ignored"] {
                     assert!(
