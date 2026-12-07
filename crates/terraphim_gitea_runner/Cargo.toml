@@ -30,7 +30,8 @@ fault-injection = []
 tokio = { workspace = true, features = ["full"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-serde_yaml = { workspace = true }
+# Workflow and action YAML with serde_yaml 0.9 semantics and no unsafe-libyaml (#3678).
+terraphim_yaml = { path = "../terraphim_yaml", version = "0.1.0" }
 async-trait = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
@@ -47,6 +48,8 @@ env_logger = "0.11"
 terraphim_github_runner = { path = "../terraphim_github_runner" }
 
 [dev-dependencies]
+# Reference implementation for the YAML differential test only (#3678).
+serde_yaml = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util", "macros"] }
 axum = "0.8"
 tempfile = { workspace = true }

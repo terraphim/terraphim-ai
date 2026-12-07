@@ -89,7 +89,7 @@ impl ValidationReport {
 
     /// Generate YAML format report
     fn generate_yaml(&self) -> Result<String, anyhow::Error> {
-        serde_yaml::to_string(self)
+        terraphim_yaml::to_string(self)
             .map_err(|e| anyhow::anyhow!("Failed to generate YAML report: {}", e))
     }
 
@@ -457,6 +457,32 @@ mod tests {
         // Test Markdown generation
         let md_result = report.generate(&ReportFormat::Markdown);
         assert!(md_result.is_ok());
+    }
+
+    /// The YAML report reads back as the same data, through this crate's
+    /// YAML library and through serde_yaml 0.9, which wrote it before #3678.
+    #[test]
+    fn test_yaml_report_reads_back_as_the_same_data() {
+        let mut summary = ValidationSummary::new("1.0.0".to_string());
+        summary.complete();
+        let report = ValidationReport::from_summary(summary);
+
+        let yaml = report.generate(&ReportFormat::Yaml).unwrap();
+        let expected = serde_json::to_value(&report).unwrap();
+
+        let ours: ValidationReport = terraphim_yaml::from_str(&yaml).unwrap();
+        assert_eq!(serde_json::to_value(&ours).unwrap(), expected, "{yaml}");
+        let reference: ValidationReport = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(
+            serde_json::to_value(&reference).unwrap(),
+            expected,
+            "{yaml}"
+        );
+        assert_eq!(
+            serde_yaml::from_str::<serde_yaml::Value>(&yaml).unwrap(),
+            serde_yaml::to_value(&report).unwrap(),
+            "{yaml}"
+        );
     }
 
     #[test]

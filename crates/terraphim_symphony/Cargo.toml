@@ -23,7 +23,8 @@ async-trait = "0.1"
 thiserror = "1.0"
 
 # YAML parsing (same version used across workspace)
-serde_yaml = "0.9"
+# Workflow front matter with serde_yaml 0.9 semantics and no unsafe-libyaml (#3678).
+terraphim_yaml = { path = "../terraphim_yaml", version = "0.1.0" }
 
 # Liquid-compatible template rendering
 liquid = "0.26"

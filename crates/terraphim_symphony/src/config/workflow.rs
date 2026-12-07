@@ -9,7 +9,7 @@ use crate::error::{Result, SymphonyError};
 #[derive(Debug, Clone)]
 pub struct WorkflowDefinition {
     /// YAML front matter as a mapping (empty if no front matter).
-    pub config: serde_yaml::Mapping,
+    pub config: terraphim_yaml::Mapping,
     /// Markdown body after front matter, trimmed.
     pub prompt_template: String,
 }
@@ -34,18 +34,19 @@ impl WorkflowDefinition {
         let (front_matter_str, body) = split_front_matter(content);
 
         let config = if let Some(yaml_str) = front_matter_str {
-            let value: serde_yaml::Value =
-                serde_yaml::from_str(yaml_str).map_err(|e| SymphonyError::WorkflowParseError {
+            let value: terraphim_yaml::Value = terraphim_yaml::from_str(yaml_str).map_err(|e| {
+                SymphonyError::WorkflowParseError {
                     reason: e.to_string(),
-                })?;
+                }
+            })?;
 
             match value {
-                serde_yaml::Value::Mapping(m) => m,
-                serde_yaml::Value::Null => serde_yaml::Mapping::new(),
+                terraphim_yaml::Value::Mapping(m) => m,
+                terraphim_yaml::Value::Null => terraphim_yaml::Mapping::new(),
                 _ => return Err(SymphonyError::WorkflowFrontMatterNotAMap),
             }
         } else {
-            serde_yaml::Mapping::new()
+            terraphim_yaml::Mapping::new()
         };
 
         Ok(WorkflowDefinition {

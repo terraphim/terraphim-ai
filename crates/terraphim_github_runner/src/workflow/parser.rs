@@ -224,9 +224,9 @@ pub fn parse_workflow_payload(payload: &[u8]) -> Result<ParsedWorkflow> {
 }
 
 fn yaml_environment(
-    value: Option<&serde_yaml::Value>,
+    value: Option<&terraphim_yaml::Value>,
 ) -> std::collections::HashMap<String, String> {
-    let Some(serde_yaml::Value::Mapping(entries)) = value else {
+    let Some(terraphim_yaml::Value::Mapping(entries)) = value else {
         return std::collections::HashMap::new();
     };
 
@@ -235,10 +235,10 @@ fn yaml_environment(
         .filter_map(|(key, value)| {
             let key = key.as_str()?;
             let value = match value {
-                serde_yaml::Value::String(value) => value.clone(),
-                serde_yaml::Value::Bool(value) => value.to_string(),
-                serde_yaml::Value::Number(value) => value.to_string(),
-                serde_yaml::Value::Null => String::new(),
+                terraphim_yaml::Value::String(value) => value.clone(),
+                terraphim_yaml::Value::Bool(value) => value.to_string(),
+                terraphim_yaml::Value::Number(value) => value.to_string(),
+                terraphim_yaml::Value::Null => String::new(),
                 _ => return None,
             };
             Some((key.to_string(), value))
@@ -252,26 +252,26 @@ fn yaml_environment(
 /// controls needed by the native runner to either execute them faithfully or
 /// fail closed. The top-level `name:` becomes the workflow name.
 pub fn parse_single_workflow_yaml(yaml: &str) -> Result<ParsedWorkflow> {
-    let document: serde_yaml::Value = serde_yaml::from_str(yaml).map_err(|error| {
+    let document: terraphim_yaml::Value = terraphim_yaml::from_str(yaml).map_err(|error| {
         GitHubRunnerError::WorkflowParsing(format!("workflow payload is not valid YAML: {error}"))
     })?;
     let mut workflow = ParsedWorkflow {
         trigger: "gitea".to_string(),
         ..ParsedWorkflow::default()
     };
-    if let Some(name) = document.get("name").and_then(serde_yaml::Value::as_str) {
+    if let Some(name) = document.get("name").and_then(terraphim_yaml::Value::as_str) {
         workflow.name = name.to_string();
     }
     workflow.environment = yaml_environment(document.get("env"));
 
     let job = document
         .get("jobs")
-        .and_then(serde_yaml::Value::as_mapping)
+        .and_then(terraphim_yaml::Value::as_mapping)
         .and_then(|jobs| jobs.values().next())
         .ok_or_else(|| {
             GitHubRunnerError::WorkflowParsing("workflow payload has no job".to_string())
         })?;
-    if let Some(reference) = job.get("uses").and_then(serde_yaml::Value::as_str) {
+    if let Some(reference) = job.get("uses").and_then(terraphim_yaml::Value::as_str) {
         return Err(GitHubRunnerError::WorkflowParsing(format!(
             "reusable workflow job `uses: {reference}` is unsupported by the native runner"
         )));
@@ -282,7 +282,7 @@ pub fn parse_single_workflow_yaml(yaml: &str) -> Result<ParsedWorkflow> {
 
     let source_steps = job
         .get("steps")
-        .and_then(serde_yaml::Value::as_sequence)
+        .and_then(terraphim_yaml::Value::as_sequence)
         .ok_or_else(|| {
             GitHubRunnerError::WorkflowParsing("workflow job has no steps".to_string())
         })?;
@@ -291,25 +291,25 @@ pub fn parse_single_workflow_yaml(yaml: &str) -> Result<ParsedWorkflow> {
     let defaults = job.get("defaults").and_then(|value| value.get("run"));
     let default_shell = defaults
         .and_then(|value| value.get("shell"))
-        .and_then(serde_yaml::Value::as_str);
+        .and_then(terraphim_yaml::Value::as_str);
     let default_working_directory = defaults
         .and_then(|value| value.get("working-directory"))
-        .and_then(serde_yaml::Value::as_str);
+        .and_then(terraphim_yaml::Value::as_str);
     let job_condition = job
         .get("if")
-        .and_then(serde_yaml::Value::as_str)
+        .and_then(terraphim_yaml::Value::as_str)
         .map(str::to_string);
     let mut step_ids = std::collections::HashSet::new();
 
     for (source_index, source_step) in source_steps.iter().enumerate() {
         let run = source_step
             .get("run")
-            .and_then(serde_yaml::Value::as_str)
+            .and_then(terraphim_yaml::Value::as_str)
             .map(str::trim_end)
             .filter(|command| !command.trim().is_empty());
         let uses = source_step
             .get("uses")
-            .and_then(serde_yaml::Value::as_str)
+            .and_then(terraphim_yaml::Value::as_str)
             .map(str::to_string);
         if run.is_some() && uses.is_some() {
             return Err(GitHubRunnerError::WorkflowParsing(format!(
@@ -333,12 +333,12 @@ pub fn parse_single_workflow_yaml(yaml: &str) -> Result<ParsedWorkflow> {
             .trim();
         let timeout_seconds = source_step
             .get("timeout-minutes")
-            .and_then(serde_yaml::Value::as_u64)
+            .and_then(terraphim_yaml::Value::as_u64)
             .and_then(|minutes| minutes.checked_mul(60))
             .unwrap_or_else(default_timeout);
         let working_dir = source_step
             .get("working-directory")
-            .and_then(serde_yaml::Value::as_str)
+            .and_then(terraphim_yaml::Value::as_str)
             .or(if run.is_some() {
                 default_working_directory
             } else {
@@ -349,7 +349,7 @@ pub fn parse_single_workflow_yaml(yaml: &str) -> Result<ParsedWorkflow> {
 
         let id = source_step
             .get("id")
-            .and_then(serde_yaml::Value::as_str)
+            .and_then(terraphim_yaml::Value::as_str)
             .map(str::to_string);
         if let Some(id) = &id {
             if id.is_empty()
@@ -372,7 +372,7 @@ pub fn parse_single_workflow_yaml(yaml: &str) -> Result<ParsedWorkflow> {
             id,
             name: source_step
                 .get("name")
-                .and_then(serde_yaml::Value::as_str)
+                .and_then(terraphim_yaml::Value::as_str)
                 .unwrap_or(fallback_name)
                 .to_string(),
             command,
@@ -381,18 +381,18 @@ pub fn parse_single_workflow_yaml(yaml: &str) -> Result<ParsedWorkflow> {
             working_dir,
             continue_on_error: source_step
                 .get("continue-on-error")
-                .and_then(serde_yaml::Value::as_bool)
+                .and_then(terraphim_yaml::Value::as_bool)
                 .unwrap_or(false),
             timeout_seconds,
             environment: yaml_environment(source_step.get("env")),
             condition: source_step
                 .get("if")
-                .and_then(serde_yaml::Value::as_str)
+                .and_then(terraphim_yaml::Value::as_str)
                 .map(str::to_string),
             job_condition: job_condition.clone(),
             shell: source_step
                 .get("shell")
-                .and_then(serde_yaml::Value::as_str)
+                .and_then(terraphim_yaml::Value::as_str)
                 .or(if run.is_some() { default_shell } else { None })
                 .map(str::to_string),
             action_runtime: None,

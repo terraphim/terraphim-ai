@@ -73,7 +73,7 @@ pub enum SymphonyError {
     SerdeJson(#[from] serde_json::Error),
 
     #[error(transparent)]
-    SerdeYaml(#[from] serde_yaml::Error),
+    SerdeYaml(#[from] terraphim_yaml::Error),
 }
 
 impl SymphonyError {

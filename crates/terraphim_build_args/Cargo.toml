@@ -20,7 +20,8 @@ path = "src/bin/main.rs"
 clap = { version = "4.5", features = ["derive", "env"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-serde_yaml = "0.9"
+# YAML with serde_yaml 0.9 semantics and no unsafe-libyaml (#3678).
+terraphim_yaml = { path = "../terraphim_yaml", version = "0.1.0" }
 toml = "0.8"
 thiserror = "1.0"
 anyhow = "1.0"
@@ -34,6 +35,8 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1.21", features = ["serde", "v4"] }
 
 [dev-dependencies]
+# Reference implementation for the YAML compatibility test only (#3678).
+serde_yaml = "0.9"
 tempfile = "3.23"
 tokio-test = "0.4"
 mockall = "0.14"
