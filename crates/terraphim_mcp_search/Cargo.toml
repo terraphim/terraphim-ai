@@ -18,10 +18,12 @@ license = "Apache-2.0"
 readme = "README.md"
 
 [dependencies]
-# Pin to the Terraphim Gitea cargo registry so matcher signatures match
-# terraphim-core 1.21.0 (`find_matches` takes `&Thesaurus`).
-terraphim_automata = { version = "1.21.0", registry = "terraphim" }
-terraphim_types = { version = "1.21.0", registry = "terraphim" }
+# automata 2.x for `CompiledMatcher` with `MatcherOptions::word_boundaries`:
+# tool search must match inside identifiers, which the 1.23 `find_matches`
+# word-boundary filter no longer does (terraphim-ai#3670). automata 2.x builds
+# on terraphim_types 1.22.2, so the types floor is raised to match.
+terraphim_automata = { version = "2.1.0", registry = "terraphim", default-features = false }
+terraphim_types = { version = "1.22.2", registry = "terraphim" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

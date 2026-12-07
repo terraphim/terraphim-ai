@@ -8876,7 +8876,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "terraphim_automata 1.21.0",
+ "terraphim_automata 2.1.0",
  "terraphim_types",
 ]
 
