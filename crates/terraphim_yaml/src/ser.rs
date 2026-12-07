@@ -44,11 +44,14 @@ pub fn to_string<T: ?Sized + Serialize>(value: &T) -> Result<String> {
 }
 
 /// The serialiser's own tree. Strings are kept apart from other scalars so
-/// that quoting is decided once, when the tree becomes saphyr nodes, and so a
-/// one-entry `{"!Tag": value}` map can be recognised as a tagged value.
+/// that quoting is decided once, when the tree becomes saphyr nodes.
 enum Node {
     /// A string, quoted as needed when emitted.
     Str(String),
+    /// A tag name from `collect_str` (see `check_for_tag`). It becomes a tag
+    /// only as the single key of a map opened with length 1, which is how a
+    /// `TaggedValue` serialises; anywhere else it is the string `!name`.
+    TagKey(String),
     /// A scalar emitted exactly as given: numbers, booleans, null.
     Plain(String),
     Seq(Vec<Node>),
@@ -60,6 +63,7 @@ impl Node {
     fn into_yaml(self) -> Result<Yaml<'static>> {
         Ok(match self {
             Node::Str(s) => string_yaml(s),
+            Node::TagKey(tag) => string_yaml(format!("!{tag}")),
             Node::Plain(s) => Yaml::Representation(Cow::Owned(s), ScalarStyle::Plain, None),
             Node::Seq(items) => Yaml::Sequence(
                 items
@@ -126,6 +130,15 @@ fn string_yaml(s: String) -> Yaml<'static> {
     }
 }
 
+/// Whether libyaml's reader accepts `c` unescaped (unsafe-libyaml 0.2.11
+/// src/reader.rs): tab, line feed, carriage return, printable ASCII, NEL, and
+/// the Unicode ranges outside the surrogates and U+FFFE/U+FFFF. Anything else
+/// must be escaped, or serde_yaml cannot read the text back.
+fn libyaml_printable(c: char) -> bool {
+    matches!(c as u32,
+        0x09 | 0x0A | 0x0D | 0x20..=0x7E | 0x85 | 0xA0..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
+}
+
 /// The body of a YAML double-quoted scalar (without the quotes).
 fn escape_double_quoted(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -141,8 +154,15 @@ fn escape_double_quoted(s: &str) -> String {
             '\u{2028}' => out.push_str("\\L"),
             '\u{2029}' => out.push_str("\\P"),
             '\u{feff}' => out.push_str("\\uFEFF"),
-            c if (c as u32) < 0x20 || c == '\u{7f}' => {
-                out.push_str(&format!("\\x{:02X}", c as u32));
+            c if !libyaml_printable(c) => {
+                let code = c as u32;
+                if code <= 0xFF {
+                    out.push_str(&format!("\\x{code:02X}"));
+                } else if code <= 0xFFFF {
+                    out.push_str(&format!("\\u{code:04X}"));
+                } else {
+                    out.push_str(&format!("\\U{code:08X}"));
+                }
             }
             c => out.push(c),
         }
@@ -246,6 +266,16 @@ impl ser::Serializer for Serializer {
         Ok(Node::Str(v.to_owned()))
     }
 
+    /// `TaggedValue` writes its tag through `collect_str`, and only a value
+    /// whose `Display` writes `"!"` and then the name, as `Tag` does, counts
+    /// as a tag. A `String` key goes through `serialize_str` and never does.
+    fn collect_str<T: ?Sized + std::fmt::Display>(self, value: &T) -> Result<Node> {
+        Ok(match check_for_tag(value) {
+            MaybeTag::Tag(name) => Node::TagKey(name),
+            MaybeTag::NotTag(text) => Node::Str(text),
+        })
+    }
+
     fn serialize_bytes(self, _v: &[u8]) -> Result<Node> {
         Err(Error::bytes_unsupported())
     }
@@ -329,7 +359,7 @@ impl ser::Serializer for Serializer {
             entries: Vec::with_capacity(len.unwrap_or(0)),
             pending_key: None,
             variant: None,
-            detect_tag: true,
+            detect_tag: len == Some(1),
         })
     }
 
@@ -434,7 +464,8 @@ struct MapBuilder {
     entries: Vec<(Node, Node)>,
     pending_key: Option<Node>,
     variant: Option<&'static str>,
-    /// Only a plain map (not a struct) can carry a `{"!Tag": value}` entry.
+    /// Only a map opened with length 1 (not a struct) can carry a tag, as in
+    /// serde_yaml's serialiser (`State::CheckForTag`).
     detect_tag: bool,
 }
 
@@ -442,15 +473,13 @@ impl MapBuilder {
     fn finish(mut self) -> Node {
         if self.detect_tag
             && self.entries.len() == 1
-            && let (Node::Str(key), _) = &self.entries[0]
-            && key.len() > 1
-            && key.starts_with('!')
+            && matches!(self.entries[0].0, Node::TagKey(_))
         {
             let (key, value) = self.entries.pop().expect("one entry");
-            let Node::Str(key) = key else {
+            let Node::TagKey(name) = key else {
                 unreachable!("checked above")
             };
-            return Node::Tagged(key[1..].to_owned(), Box::new(value));
+            return Node::Tagged(name, Box::new(value));
         }
         let map = Node::Map(self.entries);
         match self.variant {
@@ -518,5 +547,61 @@ impl ser::SerializeStructVariant for MapBuilder {
 
     fn end(self) -> Result<Node> {
         Ok(self.finish())
+    }
+}
+
+enum MaybeTag {
+    Tag(String),
+    NotTag(String),
+}
+
+/// Ported from serde_yaml 0.9.34 src/value/tagged.rs `check_for_tag`
+/// (David Tolnay, MIT OR Apache-2.0): a value is a tag when its `Display`
+/// writes exactly `"!"` and then one more non-empty chunk, which is what
+/// `Tag`'s `Display` (`write!(f, "!{}", name)`) does.
+fn check_for_tag<T: ?Sized + std::fmt::Display>(value: &T) -> MaybeTag {
+    enum CheckForTag {
+        Empty,
+        Bang,
+        Tag(String),
+        NotTag(String),
+    }
+
+    impl std::fmt::Write for CheckForTag {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            if s.is_empty() {
+                return Ok(());
+            }
+            match self {
+                CheckForTag::Empty => {
+                    if s == "!" {
+                        *self = CheckForTag::Bang;
+                    } else {
+                        *self = CheckForTag::NotTag(s.to_owned());
+                    }
+                }
+                CheckForTag::Bang => {
+                    *self = CheckForTag::Tag(s.to_owned());
+                }
+                CheckForTag::Tag(string) => {
+                    let mut string = std::mem::take(string);
+                    string.push_str(s);
+                    *self = CheckForTag::NotTag(string);
+                }
+                CheckForTag::NotTag(string) => {
+                    string.push_str(s);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut check = CheckForTag::Empty;
+    std::fmt::write(&mut check, format_args!("{value}")).expect("Display into a String");
+    match check {
+        CheckForTag::Empty => MaybeTag::NotTag(String::new()),
+        CheckForTag::Bang => MaybeTag::NotTag("!".to_owned()),
+        CheckForTag::Tag(string) => MaybeTag::Tag(string),
+        CheckForTag::NotTag(string) => MaybeTag::NotTag(string),
     }
 }

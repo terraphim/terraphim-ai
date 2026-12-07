@@ -740,12 +740,22 @@ impl Serialize for Mapping {
     }
 }
 
-/// A tagged value is written as a one-entry map whose key is `!Tag`; the
-/// serialiser turns that shape back into a tag, as `serde_yaml` does.
+/// A tagged value is written as a one-entry map whose key is the tag,
+/// written through `collect_str`; serialisers (this crate's and
+/// serde_yaml's) recognise that and emit a tag. Ported from serde_yaml 0.9.34
+/// src/value/tagged.rs.
 impl Serialize for TaggedValue {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        struct SerializeTag<'a>(&'a Tag);
+
+        impl Serialize for SerializeTag<'_> {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self.0)
+            }
+        }
+
         let mut map = serializer.serialize_map(Some(1))?;
-        map.serialize_entry(&self.tag.to_string(), &self.value)?;
+        map.serialize_entry(&SerializeTag(&self.tag), &self.value)?;
         map.end()
     }
 }

@@ -2,7 +2,7 @@
 //! `saphyr` parser and emitter, with no unsafe code (#3678).
 //!
 //! `serde_yaml` is deprecated and pulls in `unsafe-libyaml`, a C-to-Rust
-//! translation of libyaml (RUSTSEC-2024-0320). This crate keeps the
+//! translation of libyaml that is unmaintained (RUSTSEC-2024-0449). This crate keeps the
 //! behaviour that Terraphim's workflow, action and configuration readers
 //! were written against, so those readers can move off `serde_yaml` with no
 //! change in what they accept:

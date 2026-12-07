@@ -81,6 +81,20 @@ const NASTY: &[&str] = &[
     "\u{85}",
     "\u{a0}",
     "\u{feff}BOM",
+    // Code points libyaml's reader refuses raw (C1 controls other than NEL,
+    // U+FFFE, U+FFFF) and the edges of the ranges it accepts.
+    "\u{80}",
+    "\u{84}",
+    "\u{86}",
+    "\u{9f}",
+    "a\u{9f}b",
+    "\u{d7ff}",
+    "\u{e000}",
+    "\u{fffd}",
+    "\u{fffe}",
+    "\u{ffff}",
+    "\u{10000}",
+    "\u{10ffff}",
     "caf\u{e9}",
     "\u{65e5}\u{672c}",
     "${{ github.token }}",
@@ -274,6 +288,62 @@ fn values_round_trip_including_tags() {
         value,
         "{ours}"
     );
+}
+
+/// A map whose only key is a string starting with `!` is a map, not a tag.
+/// Only `TaggedValue` (through `collect_str`) produces a tag, as in
+/// serde_yaml.
+#[test]
+fn singleton_maps_with_bang_keys_stay_maps() {
+    for key in ["!tag", "!", "!!str", "!Variant"] {
+        round_trip(&BTreeMap::from([(key.to_owned(), "value".to_owned())]));
+        round_trip(&BTreeMap::from([(key.to_owned(), vec![1, 2])]));
+
+        let value = Value::Mapping(Mapping::from_iter([(
+            Value::from(key),
+            Value::from("value"),
+        )]));
+        let ours = terraphim_yaml::to_string(&value).unwrap();
+        let reference: serde_yaml::Value = serde_yaml::from_str(&ours)
+            .unwrap_or_else(|e| panic!("serde_yaml cannot read our text: {e}\n{ours}"));
+        assert_eq!(common::convert(&reference), value, "{ours}");
+        assert_eq!(
+            terraphim_yaml::from_str::<Value>(&ours).unwrap(),
+            value,
+            "{ours}"
+        );
+    }
+}
+
+/// A tagged value written by either library reads back as the same tagged
+/// value through this crate.
+#[test]
+fn tagged_values_cross_both_serialisers() {
+    for (tag, inner) in [
+        ("Custom", Value::from("content")),
+        (
+            "!Rec",
+            Value::Mapping(Mapping::from_iter([(Value::from("a"), Value::from(1u64))])),
+        ),
+        ("Seq", Value::Sequence(vec![Value::from(1u64), Value::Null])),
+    ] {
+        let value = Value::Tagged(Box::new(TaggedValue {
+            tag: Tag::new(tag),
+            value: inner,
+        }));
+        for text in [
+            terraphim_yaml::to_string(&value).unwrap(),
+            serde_yaml::to_string(&value).unwrap(),
+        ] {
+            assert_eq!(
+                terraphim_yaml::from_str::<Value>(&text).unwrap(),
+                value,
+                "{text}"
+            );
+            let reference: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
+            assert_eq!(common::convert(&reference), value, "{text}");
+        }
+    }
 }
 
 #[test]
