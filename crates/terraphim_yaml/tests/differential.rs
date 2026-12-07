@@ -1,0 +1,450 @@
+//! Differential tests: terraphim_yaml against serde_yaml 0.9 on a corpus of
+//! scalars and documents, for the dynamic `Value` and for typed targets.
+//!
+//! Every disagreement is collected, and the full list must equal
+//! `KNOWN_DIVERGENCES`. A new divergence, or a listed one that no longer
+//! happens, fails the test with the complete list.
+
+mod common;
+
+use std::collections::{BTreeMap, HashMap};
+
+use common::{Diff, F};
+use serde::Deserialize;
+use terraphim_yaml::Value;
+
+const SCALARS: &[&str] = &[
+    // Core-schema words and YAML 1.1 words that must stay strings.
+    "true",
+    "True",
+    "TRUE",
+    "false",
+    "False",
+    "FALSE",
+    "tRUE",
+    "yes",
+    "Yes",
+    "no",
+    "on",
+    "off",
+    "y",
+    "n",
+    "~",
+    "null",
+    "Null",
+    "NULL",
+    "", // Integers in every base, signs and leading zeros.
+    "0",
+    "-0",
+    "+0",
+    "00",
+    "0755",
+    "-0755",
+    "+0755",
+    "0o17",
+    "0o8",
+    "0x1A",
+    "0xGG",
+    "-0x1A",
+    "+0x1A",
+    "0x-1",
+    "0b101",
+    "-0b101",
+    "1_000",
+    "+1",
+    "-1",
+    "12345", // Integer range edges.
+    "18446744073709551615",
+    "18446744073709551616",
+    "-9223372036854775808",
+    "-9223372036854775809",
+    "123456789012345678901234567890",
+    "0x7FFFFFFFFFFFFFFF",
+    "0xFFFFFFFFFFFFFFFFF", // Floats.
+    "1e3",
+    "1E3",
+    "1.5e-3",
+    "-3.5e+10",
+    ".5",
+    "-.5",
+    "1.",
+    "1.50",
+    "0.1",
+    "3.14159",
+    ".inf",
+    "-.inf",
+    "+.inf",
+    ".Inf",
+    ".INF",
+    ".nan",
+    ".NaN",
+    ".NAN",
+    "inf",
+    "nan",
+    "NaN",
+    "infinity",
+    "1.7976931348623157e309", // Quoting.
+    "'0755'",
+    "'true'",
+    "\"true\"",
+    "\"42\"",
+    "'~'",
+    "\"\"",
+    "''",
+    "'it''s'",
+    "\"esc\\n\\t\\u00e9\"", // Core tags.
+    "!!str 42",
+    "!!str true",
+    "!!str",
+    "!!int 7",
+    "!!int 0x1F",
+    "!!int abc",
+    "!!bool true",
+    "!!bool yes",
+    "!!bool \"true\"",
+    "!!float 1",
+    "!!float abc",
+    "!!null ~",
+    "!!null x",
+    "!<tag:yaml.org,2002:str> 42",
+    "!<tag:yaml.org,2002:int> 42",
+    // Local and non-specific tags.
+    "!custom value",
+    "!custom 42",
+    "!custom 'q'",
+    "!custom",
+    "! x",
+    "! 42",
+    // Block scalars.
+    "|\n  true\n",
+    "!!bool |\n  true\n",
+    "!!int |\n  42\n",
+    ">\n  folded\n  text\n",
+    "|-\n  no newline\n", // Other plain text.
+    "plain text",
+    "2026-12-07",
+    "2026-12-07T10:00:00Z",
+    "12:30",
+    "1:30",
+    "x86_64-unknown-linux-gnu",
+    "${{ github.token }}",
+];
+
+const DOCUMENTS: &[&str] = &[
+    "",
+    "# only a comment\n",
+    "---\n",
+    "--- \n...\n",
+    "a: 1\n---\nb: 2\n",
+    "key:\n",
+    "key: ~\nother: null\nempty:\n",
+    "a: 1\na: 2\n",
+    "a: 1\n\"a\": 2\n",
+    "1: a\n0x1: b\n",
+    "true: a\nTrue: b\n",
+    "? [1]\n: x\n",
+    "? {a: 1}\n: x\n",
+    "base: &b {x: 1}\nderived:\n  <<: *b\n  y: 2\n",
+    "a: &x 1\nb: *x\n",
+    "list: &l [1, 2]\ncopy: *l\n",
+    "a: *undefined\n",
+    "[1, 2",
+    "{a: 1, a: 1}",
+    "key: [a, b]\nother: {c: d}\n",
+    "!Tagged\na: 1\n",
+    "x: !Variant {a: 1}\n",
+    "x: !Variant [1, 2]\n",
+    "x: !!map {a: 1}\n",
+    "x: !!seq [1]\n",
+    "%YAML 1.2\n---\na: 1\n",
+    "a: |+\n  keep\n\n",
+    "a: >-\n  fold\n  me\n",
+    "- - - deep\n",
+    "a: b: c\n",
+    "a:\n\t- tab\n",
+    "- a\n- b\n- 3\n",
+    "a: 1\nb: [x, 2, true, ~, 0755, 0o17]\nc: {d: !e f}\n",
+    "env:\n  A: 1\n  B: true\n  C: 0755\n  D: 1.50\n  E: ~\n",
+    "!!str key: value\n",
+    // Block scalars at the very end of an input with no final line break,
+    // and near misses that do end with one, or end in a comment or spaces.
+    "v: |\n  a\n  b",
+    "v: |+\n  keep",
+    "v: |-\n  strip",
+    "v: >\n  folded\n  text",
+    "v: |\n  caf\u{e9} \u{65e5}\u{672c}",
+    "v: |\n  a\n",
+    "v: |\n  a\n# trailing comment",
+    "v: |\n  a\n  ",
+    "v: |\n  a\n\t",
+    "v: |\n  a\n  \n  b",
+    "v: |\n  a\n\n",
+    "- |\n  item",
+    "|\n  root",
+    // A raw U+2028 (a line break only in YAML 1.1) inside a quoted scalar.
+    "'a\u{2028}  b'\n",
+    "'quoted key': 1\n\"double\": 2\n",
+];
+
+#[derive(Debug, PartialEq, Deserialize)]
+enum Shape {
+    Plain,
+    Other,
+    #[serde(rename = "custom")]
+    Custom(String),
+    Variant(Value),
+    Pair(i64, i64),
+    Rec {
+        a: i64,
+    },
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct Doc {
+    a: Option<i64>,
+    #[serde(default)]
+    key: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Strict {
+    a: Option<Value>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+struct Wrapped {
+    v: Value,
+}
+
+/// Run each scalar through every target, at the document root and as a
+/// mapping value.
+fn scalar_cases(diff: &mut Diff, src: &str) {
+    diff.value(src);
+    diff.typed::<bool>("bool", src);
+    diff.typed::<u64>("u64", src);
+    diff.typed::<u8>("u8", src);
+    diff.typed::<i64>("i64", src);
+    diff.typed::<i32>("i32", src);
+    diff.typed::<u128>("u128", src);
+    diff.typed::<i128>("i128", src);
+    diff.typed::<F>("f64", src);
+    diff.typed::<String>("String", src);
+    diff.typed::<char>("char", src);
+    diff.typed::<Option<String>>("Option<String>", src);
+    diff.typed::<Option<bool>>("Option<bool>", src);
+    diff.typed::<Option<u64>>("Option<u64>", src);
+    diff.typed::<()>("()", src);
+    diff.typed::<Vec<String>>("Vec<String>", src);
+    diff.typed::<HashMap<String, String>>("HashMap<String,String>", src);
+    diff.typed::<Shape>("enum", src);
+    diff.typed::<Option<Shape>>("Option<enum>", src);
+}
+
+#[test]
+fn scalars_and_documents_match_serde_yaml() {
+    let mut diff = Diff::default();
+    for &scalar in SCALARS {
+        scalar_cases(&mut diff, scalar);
+        // The same scalar as a mapping value: block scalars need indenting.
+        let nested = if scalar.contains('\n') {
+            format!("v: {}", scalar.replace('\n', "\n  ").trim_end())
+        } else {
+            format!("v: {scalar}")
+        };
+        diff.value(&nested);
+        diff.typed::<HashMap<String, Value>>("HashMap<String,Value>", &nested);
+        diff.typed::<Wrapped>("struct{v: Value}", &nested);
+        diff.typed::<BTreeMap<String, Option<String>>>("BTreeMap<String,Option<String>>", &nested);
+    }
+    for &doc in DOCUMENTS {
+        diff.value(doc);
+        diff.typed::<HashMap<String, Value>>("HashMap<String,Value>", doc);
+        diff.typed::<HashMap<String, i64>>("HashMap<String,i64>", doc);
+        diff.typed::<BTreeMap<String, String>>("BTreeMap<String,String>", doc);
+        diff.typed::<Vec<Value>>("Vec<Value>", doc);
+        diff.typed::<Option<Value>>("Option<Value>", doc);
+        diff.typed::<Doc>("struct Doc", doc);
+        diff.typed::<Strict>("struct Strict", doc);
+        diff.typed::<Wrapped>("struct{v: Value}", doc);
+        diff.typed::<()>("()", doc);
+        diff.typed::<Shape>("enum", doc);
+    }
+
+    let unexpected: Vec<&String> = diff
+        .divergences
+        .iter()
+        .filter(|d| !KNOWN_DIVERGENCES.iter().any(|(k, _)| d.contains(k)))
+        .collect();
+    let stale: Vec<&(&str, &str)> = KNOWN_DIVERGENCES
+        .iter()
+        .filter(|(k, _)| !diff.divergences.iter().any(|d| d.contains(k)))
+        .collect();
+    assert!(
+        unexpected.is_empty() && stale.is_empty(),
+        "{} comparisons; unexpected divergences:\n{}\n\nlisted but not seen:\n{:#?}",
+        diff.compared,
+        unexpected
+            .iter()
+            .map(|d| d.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        stale
+    );
+    assert!(diff.compared > 2000, "only {} comparisons", diff.compared);
+}
+
+/// Known differences from serde_yaml: (text found in the divergence line,
+/// reason). Each is listed in the #3678 pull request.
+const KNOWN_DIVERGENCES: &[(&str, &str)] = &[
+    // A tab-only line after a block scalar: libyaml refuses it ("found a tab
+    // character where an indentation space is expected"); saphyr 0.4.1 reads
+    // it as a blank line.
+    (r#""v: |\n  a\n\t""#, TAB_AFTER_BLOCK),
+    // Raw U+2028 inside a quoted scalar: a line break to libyaml (YAML 1.1),
+    // so the following indentation is folded away; an ordinary character to
+    // saphyr (YAML 1.2), so the spaces are kept.
+    (r#""'a\u{2028}  b'\n""#, LINE_SEPARATOR),
+    // Duplicate keys: saphyr's loader rejects them for every target;
+    // serde_yaml rejects them for Value and structs but lets the last one
+    // win for HashMap and BTreeMap targets.
+    (r#"HashMap<String,Value> "a: 1\na: 2\n""#, DUPLICATE_KEYS),
+    (r#"HashMap<String,i64> "a: 1\na: 2\n""#, DUPLICATE_KEYS),
+    (r#"BTreeMap<String,String> "a: 1\na: 2\n""#, DUPLICATE_KEYS),
+    (r#"HashMap<String,Value> "{a: 1, a: 1}""#, DUPLICATE_KEYS),
+    (r#"HashMap<String,i64> "{a: 1, a: 1}""#, DUPLICATE_KEYS),
+    (r#"BTreeMap<String,String> "{a: 1, a: 1}""#, DUPLICATE_KEYS),
+];
+
+const TAB_AFTER_BLOCK: &str = "saphyr accepts a tab-only line after a block scalar";
+const LINE_SEPARATOR: &str = "U+2028 is a line break in YAML 1.1 only";
+const DUPLICATE_KEYS: &str = "duplicate keys rejected for map targets too";
+
+#[test]
+fn deep_nesting_is_an_error_not_a_crash() {
+    // serde_yaml stops typed deserialisation at 128 levels; so does this
+    // crate. Both must agree just below and just above the limit.
+    let mut diff = Diff::default();
+    for depth in [100usize, 127, 128, 129, 200] {
+        let doc = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        diff.value(&doc);
+    }
+    assert!(diff.divergences.is_empty(), "{:#?}", diff.divergences);
+
+    // Far deeper than any real file: block nesting is not bounded by
+    // saphyr's scanner, so the loader's own guard must reject it.
+    let block = format!("{}x\n", "- ".repeat(20_000));
+    assert!(terraphim_yaml::from_str::<Value>(&block).is_err());
+    let flow = format!("{}{}", "[".repeat(20_000), "]".repeat(20_000));
+    assert!(terraphim_yaml::from_str::<Value>(&flow).is_err());
+    // Block nesting past the 1024-level load guard is refused even where the
+    // subtree would be ignored; serde_yaml has no such guard.
+    let deep_ignored = format!("a: 1\nskip:\n  {}x\n", "- ".repeat(2_000));
+    assert!(terraphim_yaml::from_str::<Value>(&deep_ignored).is_err());
+    // A subtree deeper than the 128-level typed limit is still accepted
+    // where it is ignored, as in serde_yaml (200 is under saphyr's 255-level
+    // flow cap).
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct OnlyA {
+        a: i64,
+    }
+    let ignored = format!("a: 1\nskip: {}{}\n", "[".repeat(200), "]".repeat(200));
+    let mut diff = Diff::default();
+    diff.typed::<OnlyA>("struct OnlyA", &ignored);
+    assert!(diff.divergences.is_empty(), "{:#?}", diff.divergences);
+    assert_eq!(
+        terraphim_yaml::from_str::<OnlyA>(&ignored).unwrap(),
+        OnlyA { a: 1 }
+    );
+}
+
+#[test]
+fn owner_listed_behaviours() {
+    // yes/on into bool are rejected; true is accepted.
+    assert!(terraphim_yaml::from_str::<bool>("yes").is_err());
+    assert!(terraphim_yaml::from_str::<bool>("on").is_err());
+    assert!(terraphim_yaml::from_str::<bool>("true").unwrap());
+    // 0755 into String stays "0755"; numbers into String keep their text.
+    assert_eq!(terraphim_yaml::from_str::<String>("0755").unwrap(), "0755");
+    assert_eq!(terraphim_yaml::from_str::<String>("42").unwrap(), "42");
+    assert_eq!(terraphim_yaml::from_str::<String>("1.50").unwrap(), "1.50");
+    assert_eq!(terraphim_yaml::from_str::<String>("0x1A").unwrap(), "0x1A");
+    // In a Value, 0755 is a string and 0o17 an integer.
+    assert_eq!(
+        terraphim_yaml::from_str::<Value>("0755").unwrap(),
+        Value::String("0755".into())
+    );
+    assert_eq!(
+        terraphim_yaml::from_str::<Value>("0o17").unwrap(),
+        Value::from(15u64)
+    );
+    // Option: ~, null and an empty value are None; quoted "null" is Some.
+    assert_eq!(
+        terraphim_yaml::from_str::<Option<String>>("~").unwrap(),
+        None
+    );
+    assert_eq!(
+        terraphim_yaml::from_str::<Option<String>>("").unwrap(),
+        None
+    );
+    assert_eq!(
+        terraphim_yaml::from_str::<Option<String>>("'null'").unwrap(),
+        Some("null".into())
+    );
+    // A custom tag is a tagged value, not a plain string.
+    let tagged = terraphim_yaml::from_str::<Value>("!custom value").unwrap();
+    assert!(matches!(tagged, Value::Tagged(_)), "{tagged:?}");
+    assert_eq!(tagged.as_str(), Some("value"));
+    // Unknown fields: ignored by default, rejected under deny_unknown_fields.
+    assert!(terraphim_yaml::from_str::<Doc>("a: 1\nextra: 2\n").is_ok());
+    assert!(terraphim_yaml::from_str::<Strict>("a: 1\nextra: 2\n").is_err());
+    // Duplicate keys are rejected.
+    assert!(terraphim_yaml::from_str::<Value>("a: 1\na: 2\n").is_err());
+}
+
+#[test]
+fn number_display_matches_serde_yaml() {
+    // gitea_runner turns numeric action-input defaults into strings with
+    // `Number`'s Display, so it must format exactly as serde_yaml's does.
+    for literal in [
+        "0",
+        "10",
+        "-3",
+        "0x1A",
+        "0o17",
+        "1.50",
+        "0.1",
+        "1e3",
+        "1e300",
+        "-2.5e-300",
+        "123456789.123",
+        ".inf",
+        "-.inf",
+        ".nan",
+        "18446744073709551615",
+        "-9223372036854775808",
+        "1_000",
+        "+7",
+    ] {
+        let ours = terraphim_yaml::from_str::<Value>(literal).unwrap();
+        let theirs = serde_yaml::from_str::<serde_yaml::Value>(literal).unwrap();
+        let (Value::Number(ours), serde_yaml::Value::Number(theirs)) = (&ours, &theirs) else {
+            assert_eq!(
+                format!("{ours:?}").contains("String"),
+                matches!(theirs, serde_yaml::Value::String(_)),
+                "{literal}: {ours:?} vs {theirs:?}"
+            );
+            continue;
+        };
+        assert_eq!(ours.to_string(), theirs.to_string(), "{literal}");
+    }
+}
+
+#[test]
+fn index_operator_returns_null_for_missing_entries() {
+    let doc: Value = terraphim_yaml::from_str("jobs:\n  a: 1\nlist: [x]\n").unwrap();
+    assert_eq!(doc["jobs"]["a"], Value::from(1u64));
+    assert_eq!(doc["missing"], Value::Null);
+    assert_eq!(doc["list"][0], Value::from("x"));
+    assert_eq!(doc["list"][5], Value::Null);
+}

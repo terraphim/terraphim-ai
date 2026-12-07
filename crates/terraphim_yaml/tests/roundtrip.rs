@@ -1,0 +1,311 @@
+//! Serialisation round trips. The emitted text differs from serde_yaml's
+//! (quoting and layout), so the check is on meaning: text written by this
+//! crate must read back as the same data through serde_yaml and through this
+//! crate, and serde_yaml's text must read back through this crate.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::fmt::Debug;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use terraphim_yaml::{Mapping, Tag, TaggedValue, Value};
+
+const NASTY: &[&str] = &[
+    "",
+    " ",
+    "~",
+    "null",
+    "Null",
+    "true",
+    "True",
+    "false",
+    "yes",
+    "no",
+    "on",
+    "off",
+    "y",
+    "n",
+    "0",
+    "1",
+    "-1",
+    "1.0",
+    "1e3",
+    ".inf",
+    "-.inf",
+    ".nan",
+    "0755",
+    "0o17",
+    "0x1A",
+    "0b101",
+    "+0x1A",
+    "1_000",
+    "-leading dash",
+    "- item",
+    "? key",
+    ": colon",
+    "key: value",
+    "a:b",
+    "#hash",
+    "a #b",
+    "a# b",
+    "[x]",
+    "{x}",
+    "x, y",
+    "*alias",
+    "&anchor",
+    "!tag",
+    "!!str",
+    "%dir",
+    "@at",
+    "`tick`",
+    "|",
+    ">",
+    "---",
+    "...",
+    "\"quoted\"",
+    "'single'",
+    "it's",
+    "back\\slash",
+    "tab\there",
+    "line1\nline2",
+    "trailing\n",
+    "\n",
+    " leading",
+    "trailing ",
+    "\u{0}",
+    "\u{7}",
+    "\u{1b}",
+    "\u{7f}",
+    "\u{85}",
+    "\u{a0}",
+    "\u{feff}BOM",
+    "caf\u{e9}",
+    "\u{65e5}\u{672c}",
+    "${{ github.token }}",
+    "x86_64-unknown-linux-gnu",
+    "C:\\path\\to",
+    "https://example.com/a?b=c#d",
+    "plain words",
+    "2026-12-07",
+    "2026-12-07T10:00:00Z",
+    "12:30",
+];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+enum Target {
+    NativeRelease,
+    CrossCompile(String),
+    Count(i64),
+    Pair(String, u32),
+    Rec { name: String, n: Option<u8> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Sample {
+    s: String,
+    list: Vec<String>,
+    map: BTreeMap<String, String>,
+    opt_none: Option<String>,
+    opt_some: Option<String>,
+    flag: bool,
+    small: i8,
+    big: u64,
+    neg: i64,
+    huge: u128,
+    float: f64,
+    single: f32,
+    targets: Vec<Target>,
+    maybe_target: Option<Target>,
+    nested: Vec<BTreeMap<String, Vec<i32>>>,
+    empty_list: Vec<String>,
+    empty_map: BTreeMap<String, String>,
+    unit: (),
+    tuple: (String, i32, bool),
+}
+
+fn sample(s: &str) -> Sample {
+    Sample {
+        s: s.to_owned(),
+        list: NASTY.iter().map(|s| (*s).to_owned()).collect(),
+        map: NASTY
+            .iter()
+            .map(|k| ((*k).to_owned(), format!("v{k}")))
+            .collect(),
+        opt_none: None,
+        opt_some: Some(s.to_owned()),
+        flag: true,
+        small: -7,
+        big: u64::MAX,
+        neg: i64::MIN,
+        huge: u128::MAX,
+        float: 0.1,
+        single: 0.1,
+        targets: vec![
+            Target::NativeRelease,
+            Target::CrossCompile(s.to_owned()),
+            Target::Count(-3),
+            Target::Pair("p".into(), 9),
+            Target::Rec {
+                name: s.to_owned(),
+                n: None,
+            },
+        ],
+        maybe_target: Some(Target::CrossCompile("aarch64".into())),
+        nested: vec![BTreeMap::from([("k".to_owned(), vec![1, -2, 3])])],
+        empty_list: vec![],
+        empty_map: BTreeMap::new(),
+        unit: (),
+        tuple: (s.to_owned(), 0, false),
+    }
+}
+
+#[track_caller]
+fn round_trip<T: Serialize + DeserializeOwned + PartialEq + Debug>(value: &T) {
+    let ours = terraphim_yaml::to_string(value).expect("terraphim_yaml::to_string");
+    let read_by_reference: T = serde_yaml::from_str(&ours)
+        .unwrap_or_else(|e| panic!("serde_yaml cannot read our text: {e}\n{ours}"));
+    assert_eq!(&read_by_reference, value, "serde_yaml read of:\n{ours}");
+    let read_by_us: T = terraphim_yaml::from_str(&ours)
+        .unwrap_or_else(|e| panic!("we cannot read our text: {e}\n{ours}"));
+    assert_eq!(&read_by_us, value, "terraphim_yaml read of:\n{ours}");
+
+    let theirs = serde_yaml::to_string(value).expect("serde_yaml::to_string");
+    let read_theirs: T = terraphim_yaml::from_str(&theirs)
+        .unwrap_or_else(|e| panic!("we cannot read serde_yaml's text: {e}\n{theirs}"));
+    assert_eq!(
+        &read_theirs, value,
+        "terraphim_yaml read of serde_yaml text:\n{theirs}"
+    );
+}
+
+#[test]
+fn every_nasty_string_round_trips_as_value_key_and_enum_content() {
+    for s in NASTY {
+        round_trip(&sample(s));
+        round_trip(&s.to_string());
+        round_trip(&vec![s.to_string()]);
+    }
+}
+
+/// U+2028 and U+2029 are line breaks in YAML 1.1 but ordinary characters in
+/// YAML 1.2. This crate writes them escaped (`\L`, `\P`), so its own text
+/// reads back exactly through both libraries. serde_yaml (libyaml, YAML 1.1)
+/// writes them raw inside a quoted scalar followed by continuation
+/// indentation; saphyr reads that indentation as content. Known divergence,
+/// listed in the #3678 pull request.
+#[test]
+fn yaml_1_1_line_separators() {
+    for s in ["a\u{2028}b", "\u{2028}", "x\u{2029}y"] {
+        let ours = terraphim_yaml::to_string(&s).unwrap();
+        assert_eq!(
+            serde_yaml::from_str::<String>(&ours).unwrap(),
+            s,
+            "{ours:?}"
+        );
+        assert_eq!(
+            terraphim_yaml::from_str::<String>(&ours).unwrap(),
+            s,
+            "{ours:?}"
+        );
+
+        let theirs = serde_yaml::to_string(&s).unwrap();
+        let read = terraphim_yaml::from_str::<String>(&theirs).unwrap();
+        assert_ne!(
+            read, s,
+            "divergence gone for {theirs:?}: update the PR list"
+        );
+        assert_eq!(read.replace(' ', ""), s, "{theirs:?} read as {read:?}");
+    }
+}
+
+#[test]
+fn floats_round_trip() {
+    for f in [
+        0.0,
+        -0.0,
+        0.1,
+        1.0,
+        1e300,
+        -2.5e-300,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+    ] {
+        round_trip(&f);
+    }
+    for f in [f64::INFINITY, f64::NEG_INFINITY] {
+        round_trip(&f);
+    }
+    let nan: f64 =
+        terraphim_yaml::from_str(&terraphim_yaml::to_string(&f64::NAN).unwrap()).unwrap();
+    assert!(nan.is_nan());
+}
+
+#[test]
+fn values_round_trip_including_tags() {
+    let mut map = Mapping::new();
+    for s in NASTY {
+        map.insert(Value::from(*s), Value::from(*s));
+    }
+    map.insert(Value::from(1u64), Value::Null);
+    map.insert(Value::Bool(true), Value::from(-1i64));
+    map.insert(
+        Value::from("tagged"),
+        Value::Tagged(Box::new(TaggedValue {
+            tag: Tag::new("Custom"),
+            value: Value::from("content"),
+        })),
+    );
+    map.insert(
+        Value::from("tagged_map"),
+        Value::Tagged(Box::new(TaggedValue {
+            tag: Tag::new("!Rec"),
+            value: Value::Mapping(Mapping::from_iter([(Value::from("a"), Value::from(1u64))])),
+        })),
+    );
+    let value = Value::Mapping(map);
+    let ours = terraphim_yaml::to_string(&value).unwrap();
+    let reference: serde_yaml::Value = serde_yaml::from_str(&ours)
+        .unwrap_or_else(|e| panic!("serde_yaml cannot read our text: {e}\n{ours}"));
+    assert_eq!(common::convert(&reference), value, "{ours}");
+    assert_eq!(
+        terraphim_yaml::from_str::<Value>(&ours).unwrap(),
+        value,
+        "{ours}"
+    );
+}
+
+#[test]
+fn nested_enums_are_refused_like_serde_yaml() {
+    #[derive(Serialize)]
+    enum Inner {
+        B(i32),
+    }
+    #[derive(Serialize)]
+    enum Outer {
+        A(Inner),
+    }
+    assert!(serde_yaml::to_string(&Outer::A(Inner::B(1))).is_err());
+    assert!(terraphim_yaml::to_string(&Outer::A(Inner::B(1))).is_err());
+}
+
+#[test]
+fn bytes_are_refused_like_serde_yaml() {
+    struct Bytes;
+    impl Serialize for Bytes {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(b"x")
+        }
+    }
+    assert!(serde_yaml::to_string(&Bytes).is_err());
+    assert!(terraphim_yaml::to_string(&Bytes).is_err());
+}
+
+#[test]
+fn output_has_no_document_marker_and_ends_with_newline() {
+    let text = terraphim_yaml::to_string(&BTreeMap::from([("a", 1)])).unwrap();
+    assert_eq!(text, "a: 1\n");
+    assert_eq!(terraphim_yaml::to_string(&"word").unwrap(), "word\n");
+    assert_eq!(terraphim_yaml::to_string(&"yes").unwrap(), "\"yes\"\n");
+}

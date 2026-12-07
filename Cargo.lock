@@ -3000,6 +3000,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hashlink"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a596f1b20ed2cc5ecac41a164aaebc7258057060f06c0cf7a2ba3991ee7990fb"
+dependencies = [
+ "hashbrown 0.17.1",
+]
+
+[[package]]
 name = "haystack_core"
 version = "1.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5051,6 +5060,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ordered-float"
+version = "5.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f59006ce1e204c30956638535b74d317bca99477b9356dfaec54c37f6f600ab"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "ordered-multimap"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6907,6 +6925,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphyr"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f11167c67bce89a26f450f8621bcc6faff72d463a717db7c4f30d9c94a23b55"
+dependencies = [
+ "hashlink 0.12.2",
+ "ordered-float 5.5.1",
+ "saphyr-parser",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "saphyr-parser"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
+dependencies = [
+ "arraydeque",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8093,7 +8133,7 @@ dependencies = [
  "nix 0.29.0",
  "num-derive",
  "num-traits",
- "ordered-float",
+ "ordered-float 4.6.0",
  "pest",
  "pest_derive",
  "phf 0.11.3",
@@ -8721,6 +8761,7 @@ dependencies = [
  "tempfile",
  "terraphim_gitea_runner",
  "terraphim_github_runner",
+ "terraphim_yaml",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -8741,13 +8782,13 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "serde_yaml",
  "terraphim-firecracker 1.22.0",
  "terraphim_agent_evolution 1.20.2",
  "terraphim_multi_agent 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "terraphim_rolegraph 1.20.4",
  "terraphim_service",
  "terraphim_types",
+ "terraphim_yaml",
  "thiserror 1.0.69",
  "tokio",
  "uuid",
@@ -9595,6 +9636,7 @@ dependencies = [
  "terraphim_config",
  "terraphim_server",
  "terraphim_types",
+ "terraphim_yaml",
  "thiserror 1.0.69",
  "tokio",
  "tokio-test",
@@ -9633,6 +9675,19 @@ dependencies = [
  "tokio",
  "tokio-test",
  "tracing",
+]
+
+[[package]]
+name = "terraphim_yaml"
+version = "0.1.0"
+dependencies = [
+ "indexmap 2.14.1",
+ "itoa",
+ "ryu",
+ "saphyr",
+ "saphyr-parser",
+ "serde",
+ "serde_yaml",
 ]
 
 [[package]]
@@ -10867,7 +10922,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f2ab60e120fd6eaa68d9567f3226e876684639d22a4219b313ff69ec0ccd5ac"
 dependencies = [
  "log",
- "ordered-float",
+ "ordered-float 4.6.0",
  "strsim",
  "thiserror 1.0.69",
  "wezterm-dynamic-derive",
