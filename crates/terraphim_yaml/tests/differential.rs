@@ -271,54 +271,166 @@ fn scalars_and_documents_match_serde_yaml() {
         diff.typed::<Shape>("enum", doc);
     }
 
-    let unexpected: Vec<&String> = diff
+    // Each known divergence is matched exactly: target, input, and which
+    // library succeeded. Anything else, or a listed entry that no longer
+    // happens, fails with the full list.
+    let matches = |d: &common::Divergence, k: &Known| {
+        d.target == k.target
+            && d.src == k.src
+            && d.ours_ok == k.ours_ok
+            && d.reference_ok == k.reference_ok
+    };
+    let unexpected: Vec<String> = diff
         .divergences
         .iter()
-        .filter(|d| !KNOWN_DIVERGENCES.iter().any(|(k, _)| d.contains(k)))
+        .filter(|d| !KNOWN_DIVERGENCES.iter().any(|k| matches(d, k)))
+        .map(ToString::to_string)
         .collect();
-    let stale: Vec<&(&str, &str)> = KNOWN_DIVERGENCES
+    let stale: Vec<String> = KNOWN_DIVERGENCES
         .iter()
-        .filter(|(k, _)| !diff.divergences.iter().any(|d| d.contains(k)))
+        .filter(|k| !diff.divergences.iter().any(|d| matches(d, k)))
+        .map(|k| format!("{} {:?} ({})", k.target, k.src, k.reason))
         .collect();
     assert!(
         unexpected.is_empty() && stale.is_empty(),
-        "{} comparisons; unexpected divergences:\n{}\n\nlisted but not seen:\n{:#?}",
+        "{} comparisons; unexpected divergences:\n{}\n\nlisted but not seen:\n{}",
         diff.compared,
-        unexpected
-            .iter()
-            .map(|d| d.as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        stale
+        unexpected.join("\n"),
+        stale.join("\n")
     );
+    assert_eq!(diff.divergences.len(), KNOWN_DIVERGENCES.len());
     assert!(diff.compared > 2000, "only {} comparisons", diff.compared);
 }
 
-/// Known differences from serde_yaml: (text found in the divergence line,
-/// reason). Each is listed in the #3678 pull request.
-const KNOWN_DIVERGENCES: &[(&str, &str)] = &[
-    // A tab-only line after a block scalar: libyaml refuses it ("found a tab
-    // character where an indentation space is expected"); saphyr 0.4.1 reads
-    // it as a blank line.
-    (r#""v: |\n  a\n\t""#, TAB_AFTER_BLOCK),
-    // Raw U+2028 inside a quoted scalar: a line break to libyaml (YAML 1.1),
-    // so the following indentation is folded away; an ordinary character to
-    // saphyr (YAML 1.2), so the spaces are kept.
-    (r#""'a\u{2028}  b'\n""#, LINE_SEPARATOR),
-    // Duplicate keys: saphyr's loader rejects them for every target;
-    // serde_yaml rejects them for Value and structs but lets the last one
-    // win for HashMap and BTreeMap targets.
-    (r#"HashMap<String,Value> "a: 1\na: 2\n""#, DUPLICATE_KEYS),
-    (r#"HashMap<String,i64> "a: 1\na: 2\n""#, DUPLICATE_KEYS),
-    (r#"BTreeMap<String,String> "a: 1\na: 2\n""#, DUPLICATE_KEYS),
-    (r#"HashMap<String,Value> "{a: 1, a: 1}""#, DUPLICATE_KEYS),
-    (r#"HashMap<String,i64> "{a: 1, a: 1}""#, DUPLICATE_KEYS),
-    (r#"BTreeMap<String,String> "{a: 1, a: 1}""#, DUPLICATE_KEYS),
+/// A known difference from serde_yaml, listed in the #3678 pull request.
+#[derive(Debug)]
+struct Known {
+    target: &'static str,
+    src: &'static str,
+    ours_ok: bool,
+    reference_ok: bool,
+    reason: &'static str,
+}
+
+const fn known(
+    target: &'static str,
+    src: &'static str,
+    ours_ok: bool,
+    reference_ok: bool,
+    reason: &'static str,
+) -> Known {
+    Known {
+        target,
+        src,
+        ours_ok,
+        reference_ok,
+        reason,
+    }
+}
+
+/// A tab-only line after a block scalar: libyaml refuses it ("found a tab
+/// character where an indentation space is expected"); saphyr 0.4.1 reads it
+/// as a blank line.
+const TAB_AFTER_BLOCK: &str = "saphyr accepts a tab-only line after a block scalar";
+const TAB_DOC: &str = "v: |\n  a\n\t";
+/// Raw U+2028 inside a quoted scalar: a line break to libyaml (YAML 1.1), so
+/// the following indentation is folded away; an ordinary character to saphyr
+/// (YAML 1.2), so the spaces are kept. Both succeed with different strings.
+const LINE_SEPARATOR: &str = "U+2028 is a line break in YAML 1.1 only";
+const LS_DOC: &str = "'a\u{2028}  b'\n";
+/// Duplicate keys: saphyr's loader rejects them for every target; serde_yaml
+/// rejects them for Value and structs but lets the last one win for HashMap
+/// and BTreeMap targets.
+const DUPLICATE_KEYS: &str = "duplicate keys rejected for map targets too";
+
+const KNOWN_DIVERGENCES: &[Known] = &[
+    known("Value", TAB_DOC, true, false, TAB_AFTER_BLOCK),
+    known("Value(visitor)", TAB_DOC, true, false, TAB_AFTER_BLOCK),
+    known(
+        "HashMap<String,Value>",
+        TAB_DOC,
+        true,
+        false,
+        TAB_AFTER_BLOCK,
+    ),
+    known(
+        "BTreeMap<String,String>",
+        TAB_DOC,
+        true,
+        false,
+        TAB_AFTER_BLOCK,
+    ),
+    known("Option<Value>", TAB_DOC, true, false, TAB_AFTER_BLOCK),
+    known("struct Doc", TAB_DOC, true, false, TAB_AFTER_BLOCK),
+    known("struct{v: Value}", TAB_DOC, true, false, TAB_AFTER_BLOCK),
+    known("Value", LS_DOC, true, true, LINE_SEPARATOR),
+    known("Value(visitor)", LS_DOC, true, true, LINE_SEPARATOR),
+    known("Option<Value>", LS_DOC, true, true, LINE_SEPARATOR),
+    known(
+        "HashMap<String,Value>",
+        "a: 1\na: 2\n",
+        false,
+        true,
+        DUPLICATE_KEYS,
+    ),
+    known(
+        "HashMap<String,i64>",
+        "a: 1\na: 2\n",
+        false,
+        true,
+        DUPLICATE_KEYS,
+    ),
+    known(
+        "BTreeMap<String,String>",
+        "a: 1\na: 2\n",
+        false,
+        true,
+        DUPLICATE_KEYS,
+    ),
+    known(
+        "HashMap<String,Value>",
+        "{a: 1, a: 1}",
+        false,
+        true,
+        DUPLICATE_KEYS,
+    ),
+    known(
+        "HashMap<String,i64>",
+        "{a: 1, a: 1}",
+        false,
+        true,
+        DUPLICATE_KEYS,
+    ),
+    known(
+        "BTreeMap<String,String>",
+        "{a: 1, a: 1}",
+        false,
+        true,
+        DUPLICATE_KEYS,
+    ),
 ];
 
-const TAB_AFTER_BLOCK: &str = "saphyr accepts a tab-only line after a block scalar";
-const LINE_SEPARATOR: &str = "U+2028 is a line break in YAML 1.1 only";
-const DUPLICATE_KEYS: &str = "duplicate keys rejected for map targets too";
+/// saphyr's loader copies an anchor's subtree at each alias and refuses a
+/// document once those copies exceed 100,000 nodes in total; serde_yaml
+/// follows aliases without copying and refuses only after more than 100 alias
+/// jumps per document event. A 1,001-item anchor costs saphyr 1,002 nodes per
+/// alias, so 99 aliases (99,198 nodes) read the same in both and 100 aliases
+/// (100,200 nodes) are refused here but accepted by serde_yaml. Listed in the
+/// #3678 pull request; the budget is kept because saphyr really does copy.
+#[test]
+fn alias_expansion_budget_boundary() {
+    let anchor: String = (0..1001).map(|i| format!("  - {i}\n")).collect();
+    let document =
+        |aliases: usize| format!("base: &a\n{anchor}refs:\n{}", "  - *a\n".repeat(aliases));
+
+    let mut diff = Diff::default();
+    diff.value(&document(99));
+    assert!(diff.divergences.is_empty(), "{:#?}", diff.divergences);
+
+    let over = document(100);
+    assert!(terraphim_yaml::from_str::<Value>(&over).is_err());
+    assert!(serde_yaml::from_str::<serde_yaml::Value>(&over).is_ok());
+}
 
 #[test]
 fn deep_nesting_is_an_error_not_a_crash() {

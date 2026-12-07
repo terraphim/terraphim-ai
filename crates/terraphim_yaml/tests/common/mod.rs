@@ -53,29 +53,58 @@ impl<'de> Deserialize<'de> for F {
     }
 }
 
+/// One disagreement: which target and input, and whether each library
+/// succeeded. `detail` holds both results for the failure message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Divergence {
+    pub target: String,
+    pub src: String,
+    pub ours_ok: bool,
+    pub reference_ok: bool,
+    pub detail: String,
+}
+
+impl std::fmt::Display for Divergence {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {:?}: {}", self.target, self.src, self.detail)
+    }
+}
+
 /// Collects disagreements between the two implementations.
 #[derive(Default)]
 pub struct Diff {
-    pub divergences: Vec<String>,
+    pub divergences: Vec<Divergence>,
     pub compared: usize,
 }
 
 impl Diff {
+    fn record<A: PartialEq + Debug, E1: std::fmt::Display, E2: std::fmt::Display>(
+        &mut self,
+        target: &str,
+        src: &str,
+        ours: &Result<A, E1>,
+        reference: &Result<A, E2>,
+    ) {
+        match (ours, reference) {
+            (Ok(a), Ok(b)) if a == b => {}
+            (Err(_), Err(_)) => {}
+            _ => self.divergences.push(Divergence {
+                target: target.to_owned(),
+                src: src.to_owned(),
+                ours_ok: ours.is_ok(),
+                reference_ok: reference.is_ok(),
+                detail: format!("ours {}, serde_yaml {}", show(ours), show(reference)),
+            }),
+        }
+    }
+
     /// Deserialise `src` into `T` with both libraries. Agreement means both
     /// succeed with equal values, or both fail.
     pub fn typed<T: DeserializeOwned + PartialEq + Debug>(&mut self, target: &str, src: &str) {
         self.compared += 1;
         let ours = terraphim_yaml::from_str::<T>(src);
         let theirs = serde_yaml::from_str::<T>(src);
-        match (&ours, &theirs) {
-            (Ok(a), Ok(b)) if a == b => {}
-            (Err(_), Err(_)) => {}
-            _ => self.divergences.push(format!(
-                "{target} {src:?}: ours {}, serde_yaml {}",
-                show(&ours),
-                show(&theirs)
-            )),
-        }
+        self.record(target, src, &ours, &theirs);
     }
 
     /// Compare the dynamic value two ways: serde_yaml's own `Value`
@@ -85,25 +114,9 @@ impl Diff {
         self.compared += 1;
         let ours = terraphim_yaml::from_str::<Value>(src);
         let theirs = serde_yaml::from_str::<serde_yaml::Value>(src).map(|v| convert(&v));
-        match (&ours, &theirs) {
-            (Ok(a), Ok(b)) if a == b => {}
-            (Err(_), Err(_)) => {}
-            _ => self.divergences.push(format!(
-                "Value {src:?}: ours {}, serde_yaml {}",
-                show(&ours),
-                show(&theirs)
-            )),
-        }
+        self.record("Value", src, &ours, &theirs);
         let via_reference = serde_yaml::from_str::<Value>(src);
-        match (&ours, &via_reference) {
-            (Ok(a), Ok(b)) if a == b => {}
-            (Err(_), Err(_)) => {}
-            _ => self.divergences.push(format!(
-                "Value(visitor) {src:?}: ours {}, serde_yaml deserializer {}",
-                show(&ours),
-                show(&via_reference)
-            )),
-        }
+        self.record("Value(visitor)", src, &ours, &via_reference);
     }
 }
 

@@ -81,7 +81,11 @@ fn repository_yaml_files_read_the_same() {
         "{} of {} comparisons diverged:\n{}",
         diff.divergences.len(),
         diff.compared,
-        diff.divergences.join("\n")
+        diff.divergences
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
     );
     // The workspace has 43 workflow files and 6 runner fixtures, among
     // others; a much smaller count means the walk went wrong.
