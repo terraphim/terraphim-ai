@@ -85,12 +85,20 @@ ignore = [
     { id = "RUSTSEC-2026-0462", reason = "rmcp 0.9.1 streamable-HTTP client transport not compiled in; blocked on terraphim_middleware release on rmcp >= 3.9" },
 
     # libsqlite3-sys 0.30.1 bundles an SQLite affected by CVE-2026-119375
-    # (fixed in libsqlite3-sys >= 0.39). Pulled by rusqlite 0.32 in
-    # terraphim_persistence =1.20.2 and terraphim-session-analyzer (every
-    # release up to 1.23.0 still requires rusqlite 0.32). Exposure needs a
-    # database plus `-wal` file written by a less trusted party; terraphim only
-    # opens its own data directory and the user's own local session stores.
-    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys via rusqlite 0.32 pinned by registry terraphim_persistence/session-analyzer; no in-tree fix" },
+    # (fixed in libsqlite3-sys >= 0.39). `links = "sqlite3"` allows only one
+    # libsqlite3-sys in the graph, and two consumers pin it to 0.30:
+    #   - rusqlite 0.32, required by registry terraphim_persistence =1.20.2 and
+    #     terraphim-session-analyzer (every release up to 1.23.0);
+    #   - sqlx-sqlite 0.8.6 (bundled), via opendal 0.54 `services-sqlite`,
+    #     enabled by terraphim_persistence's `sqlite` feature, which
+    #     terraphim_server turns on by default.
+    # Exposure needs a database plus `-wal` file written by a less trusted
+    # party; terraphim only opens its own data directory and the user's own
+    # local session stores.
+    # TODO: remove once both paths allow libsqlite3-sys >= 0.39 (a
+    # terraphim_persistence/session-analyzer release on rusqlite >= 0.41 and an
+    # opendal/sqlx release whose sqlx-sqlite accepts it).
+    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.30 pinned by rusqlite 0.32 (registry terraphim_persistence/session-analyzer) and sqlx-sqlite 0.8.6 (opendal services-sqlite); no in-tree fix" },
 
     # curve25519-dalek 4.1.3 AVX-512 scalar multiplication bug. In 4.0.0-4.1.3
     # the AVX-512 backend is only compiled on a nightly toolchain; this
@@ -150,6 +158,15 @@ license-files = [{ path = "LICENSE", hash = 0xbd0eed23 }]
 [bans]
 multiple-versions = "warn"
 wildcards = "allow"
+deny = [
+    # zip < 9.0.5 carries RUSTSEC-2026-0367..0369, 0429, 0545..0548, which are
+    # ignored above only because the one remaining copy (zip 8.6.0) is reached
+    # through the registry terraphim_update 1.23.0 on a dev-dependency path.
+    # This ban keeps that exception from covering any new consumer: only
+    # terraphim_update may depend on zip < 9.0.5 directly.
+    # TODO: drop together with the zip advisory ignores.
+    { crate = "zip:<9.0.5", wrappers = ["terraphim_update"], reason = "zip < 9.0.5 is vulnerable; only the registry terraphim_update dev path is excepted" },
+]
 
 [sources]
 unknown-registry = "warn"
