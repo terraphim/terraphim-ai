@@ -621,13 +621,16 @@ impl HttpProvider {
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-    use tokio::net::{TcpListener, TcpSocket};
+    use tokio::net::TcpListener;
     use tokio::task::JoinHandle;
 
-    fn bound_without_listener() -> TcpSocket {
-        let socket = TcpSocket::new_v4().unwrap();
-        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
-        socket
+    fn reserved_refused_endpoint() -> std::net::TcpStream {
+        // A merely bound socket drops incoming SYNs on Darwin. A connected
+        // client's source port stays reserved and refuses new connections.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        drop(listener.accept().unwrap());
+        client
     }
 
     async fn serve_completion() -> (String, JoinHandle<Option<String>>) {
@@ -801,7 +804,7 @@ mod tests {
         let clients = discover(
             Some("ollama"),
             None,
-            bound_without_listener().local_addr().unwrap(),
+            reserved_refused_endpoint().local_addr().unwrap(),
             Some("http://127.0.0.1:3456".into()),
             || panic!("explicit Ollama must skip OpenRouter discovery"),
         )
@@ -813,7 +816,7 @@ mod tests {
 
     #[tokio::test]
     async fn discovery_skips_unreachable_ollama() {
-        let socket = bound_without_listener();
+        let socket = reserved_refused_endpoint();
         let clients = discover(None, None, socket.local_addr().unwrap(), None, || {
             Some("test-fixture".into())
         })
@@ -825,7 +828,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_falls_back_after_transport_failure() {
-        let socket = bound_without_listener();
+        let socket = reserved_refused_endpoint();
         let (url, server) = serve_completion().await;
         let clients = [
             Provider::Http(
@@ -860,7 +863,7 @@ mod tests {
             stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 8\r\nConnection: close\r\n\r\nbad auth").await.unwrap();
         });
 
-        let unavailable = bound_without_listener();
+        let unavailable = reserved_refused_endpoint();
         let addr = unavailable.local_addr().unwrap();
         let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let clients = [
@@ -900,7 +903,7 @@ mod tests {
 
     #[tokio::test]
     async fn exhausted_transport_errors_keep_each_provider_and_cause() {
-        let socket = bound_without_listener();
+        let socket = reserved_refused_endpoint();
         let addr = socket.local_addr().unwrap();
         let clients = [
             Provider::Http(HttpProvider::ollama(addr, DEFAULT_OLLAMA_MODEL).unwrap()),
