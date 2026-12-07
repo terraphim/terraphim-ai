@@ -424,10 +424,13 @@ fn f64_edges() -> Vec<f64> {
     v
 }
 
-/// Every finite or infinite f64 this crate writes reads back to the same
-/// bits (sign included) through this crate, as a typed f64 and inside a
-/// Value, and through serde_yaml. NaN reads back as NaN. 200,000 random bit
-/// patterns plus the edges.
+/// Sampled evidence, not a proof over all floats. For each of 200,000
+/// random f64 bit patterns plus the edges, the text this crate writes reads
+/// back to the same bits (sign included) through this crate, as a typed f64
+/// and inside a Value, and through serde_yaml; NaN reads back as NaN. The
+/// general property rests on std's float `{:?}` (shortest digits that parse
+/// back to the same value) and on correctly rounded `str::parse::<f64>`; this
+/// test samples it rather than proving it.
 #[test]
 fn f64_text_round_trips_bit_exact() {
     let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
@@ -458,7 +461,9 @@ fn f64_text_round_trips_bit_exact() {
     }
 }
 
-/// The same for f32: 100,000 random bit patterns plus edge cases.
+/// The same sampled check for f32: 100,000 random bit patterns plus edges.
+/// An f32 is read through f64 and then narrowed, as in serde_yaml, so a
+/// double-rounding case outside the sample is not excluded by this test.
 #[test]
 fn f32_text_round_trips_bit_exact() {
     let mut rng = XorShift(0xD1B5_4A32_D192_ED03);
