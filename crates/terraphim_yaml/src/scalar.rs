@@ -339,3 +339,24 @@ pub(crate) fn invalid_scalar_type(scalar: &ScalarRef<'_>, exp: &dyn de::Expected
         Err(invalid_type) => invalid_type,
     }
 }
+
+/// The text of a float, with no third-party formatter: `.nan`, `.inf` and
+/// `-.inf` as YAML spells them, otherwise Rust's shortest round-trip `{:?}`
+/// form, which always keeps a `.` or an exponent (`1.0`, `1e20`, `1e-7`), so
+/// it reads back as a float. serde_yaml uses `ryu`; where the two texts
+/// differ (exponent thresholds) the differential tests pin each case.
+pub(crate) fn float_text<F: std::fmt::Debug + Into<f64> + Copy>(v: F) -> String {
+    let wide: f64 = v.into();
+    if wide.is_nan() {
+        ".nan".to_owned()
+    } else if wide.is_infinite() {
+        if wide.is_sign_negative() {
+            "-.inf"
+        } else {
+            ".inf"
+        }
+        .to_owned()
+    } else {
+        format!("{v:?}")
+    }
+}

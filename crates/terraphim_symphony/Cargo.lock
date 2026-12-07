@@ -1895,8 +1895,6 @@ name = "terraphim_yaml"
 version = "0.1.0"
 dependencies = [
  "indexmap",
- "itoa",
- "ryu",
  "saphyr",
  "saphyr-parser",
  "serde",

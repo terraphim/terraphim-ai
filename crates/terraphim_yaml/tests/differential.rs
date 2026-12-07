@@ -593,43 +593,162 @@ fn owner_listed_behaviours() {
     assert!(terraphim_yaml::from_str::<Value>("a: 1\na: 2\n").is_err());
 }
 
+/// Floats at the exponent thresholds and extremes, and some ordinary ones.
+const FLOATS: &[f64] = &[
+    0.0,
+    -0.0,
+    0.1,
+    0.3,
+    1.0,
+    -1.0,
+    1.5,
+    3.25,
+    100.0,
+    123456789.123,
+    9.9e15,
+    1e15,
+    1e16,
+    1.5e16,
+    1e17,
+    1e20,
+    -1e20,
+    1e21,
+    1e-4,
+    9.99e-5,
+    2.5e-5,
+    -2.5e-5,
+    1e-5,
+    9.9e-6,
+    1e-6,
+    1e-7,
+    2.5e-300,
+    1.5e300,
+    f64::MAX,
+    f64::MIN_POSITIVE,
+    5e-324,
+    1.0 / 3.0,
+    f64::INFINITY,
+    f64::NEG_INFINITY,
+];
+const FLOATS_F32: &[f32] = &[0.1, 1.0, 1e20, 1e-7, 16777216.0, 3.4028235e38];
+
+/// Number text, compared with serde_yaml (which uses ryu and itoa; this
+/// crate uses std formatting, by owner decision). Integers always match.
+/// Float texts that differ are pinned here exactly as (case, ours,
+/// serde_yaml), and listed in the #3678 pull request. Every value must still
+/// read back as the same number through both libraries.
 #[test]
-fn number_display_matches_serde_yaml() {
-    // gitea_runner turns numeric action-input defaults into strings with
-    // `Number`'s Display, so it must format exactly as serde_yaml's does.
+fn number_text_against_serde_yaml() {
+    let mut differences: Vec<(String, String, String)> = Vec::new();
+
     for literal in [
         "0",
         "10",
         "-3",
         "0x1A",
         "0o17",
-        "1.50",
-        "0.1",
-        "1e3",
-        "1e300",
-        "-2.5e-300",
-        "123456789.123",
-        ".inf",
-        "-.inf",
-        ".nan",
         "18446744073709551615",
         "-9223372036854775808",
-        "1_000",
         "+7",
+        "1_000",
     ] {
         let ours = terraphim_yaml::from_str::<Value>(literal).unwrap();
         let theirs = serde_yaml::from_str::<serde_yaml::Value>(literal).unwrap();
-        let (Value::Number(ours), serde_yaml::Value::Number(theirs)) = (&ours, &theirs) else {
-            assert_eq!(
-                format!("{ours:?}").contains("String"),
-                matches!(theirs, serde_yaml::Value::String(_)),
-                "{literal}: {ours:?} vs {theirs:?}"
-            );
-            continue;
-        };
-        assert_eq!(ours.to_string(), theirs.to_string(), "{literal}");
+        match (&ours, &theirs) {
+            (Value::Number(o), serde_yaml::Value::Number(t)) => {
+                assert_eq!(o.to_string(), t.to_string(), "{literal}")
+            }
+            _ => assert_eq!(common::convert(&theirs), ours, "{literal}"),
+        }
     }
+
+    for &f in FLOATS {
+        let display = Value::from(f);
+        let Value::Number(ours) = &display else {
+            unreachable!()
+        };
+        let theirs = serde_yaml::Number::from(f).to_string();
+        if ours.to_string() != theirs {
+            differences.push((format!("Display {f:?}"), ours.to_string(), theirs));
+        }
+        let ours_text = terraphim_yaml::to_string(&f).unwrap();
+        let theirs_text = serde_yaml::to_string(&f).unwrap();
+        if ours_text != theirs_text {
+            differences.push((
+                format!("to_string {f:?}"),
+                ours_text.clone(),
+                theirs_text.clone(),
+            ));
+        }
+        for text in [&ours_text, &theirs_text] {
+            let back_ours: f64 = terraphim_yaml::from_str(text).unwrap();
+            let back_ref: f64 = serde_yaml::from_str(text).unwrap();
+            assert!(
+                back_ours == f || (back_ours.is_nan() && f.is_nan()),
+                "{text:?}"
+            );
+            assert!(
+                back_ref == f || (back_ref.is_nan() && f.is_nan()),
+                "{text:?}"
+            );
+            assert_eq!(
+                back_ours.is_sign_negative(),
+                f.is_sign_negative(),
+                "{text:?}"
+            );
+        }
+    }
+    for &f in FLOATS_F32 {
+        let ours_text = terraphim_yaml::to_string(&f).unwrap();
+        let theirs_text = serde_yaml::to_string(&f).unwrap();
+        if ours_text != theirs_text {
+            differences.push((
+                format!("to_string {f:?}f32"),
+                ours_text.clone(),
+                theirs_text.clone(),
+            ));
+        }
+        for text in [&ours_text, &theirs_text] {
+            assert_eq!(
+                terraphim_yaml::from_str::<f32>(text).unwrap(),
+                f,
+                "{text:?}"
+            );
+            assert_eq!(serde_yaml::from_str::<f32>(text).unwrap(), f, "{text:?}");
+        }
+    }
+
+    let found: Vec<(&str, &str, &str)> = differences
+        .iter()
+        .map(|(c, o, t)| (c.as_str(), o.as_str(), t.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        NUMBER_TEXT_DIFFERENCES,
+        "number text differences changed; found:\n{}",
+        differences
+            .iter()
+            .map(|d| format!("    ({:?}, {:?}, {:?}),", d.0, d.1, d.2))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }
+
+/// (case, terraphim_yaml text, serde_yaml text). Both read back as the same
+/// number in both libraries (checked above).
+/// std's `{:?}` writes magnitudes in [1e-5, 1e-4) with an exponent; ryu
+/// writes them as decimals. Nothing else differs in the sweep, including the
+/// large-exponent threshold (1e16) and f32.
+const NUMBER_TEXT_DIFFERENCES: &[(&str, &str, &str)] = &[
+    ("Display 9.99e-5", "9.99e-5", "0.0000999"),
+    ("to_string 9.99e-5", "9.99e-5\n", "0.0000999\n"),
+    ("Display 2.5e-5", "2.5e-5", "0.000025"),
+    ("to_string 2.5e-5", "2.5e-5\n", "0.000025\n"),
+    ("Display -2.5e-5", "-2.5e-5", "-0.000025"),
+    ("to_string -2.5e-5", "-2.5e-5\n", "-0.000025\n"),
+    ("Display 1e-5", "1e-5", "0.00001"),
+    ("to_string 1e-5", "1e-5\n", "0.00001\n"),
+];
 
 #[test]
 fn index_operator_returns_null_for_missing_entries() {

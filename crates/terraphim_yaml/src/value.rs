@@ -279,22 +279,16 @@ impl Hash for Number {
     }
 }
 
-/// Formats as `serde_yaml` does: `itoa` for integers, `ryu` for finite
-/// floats, and `.nan`, `.inf`, `-.inf`.
+/// Integers in decimal; floats as `.nan`, `.inf`, `-.inf` or Rust's shortest
+/// round-trip form (see `scalar::float_text`). serde_yaml formats finite
+/// floats with `ryu`; the texts that differ are pinned in the differential
+/// tests and listed in the #3678 pull request.
 impl Display for Number {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.n {
-            N::PosInt(i) => formatter.write_str(itoa::Buffer::new().format(i)),
-            N::NegInt(i) => formatter.write_str(itoa::Buffer::new().format(i)),
-            N::Float(f) if f.is_nan() => formatter.write_str(".nan"),
-            N::Float(f) if f.is_infinite() => {
-                if f.is_sign_negative() {
-                    formatter.write_str("-.inf")
-                } else {
-                    formatter.write_str(".inf")
-                }
-            }
-            N::Float(f) => formatter.write_str(ryu::Buffer::new().format_finite(f)),
+            N::PosInt(i) => write!(formatter, "{i}"),
+            N::NegInt(i) => write!(formatter, "{i}"),
+            N::Float(f) => formatter.write_str(&crate::scalar::float_text(f)),
         }
     }
 }

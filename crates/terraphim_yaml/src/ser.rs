@@ -18,7 +18,7 @@ use saphyr_parser::{ScalarStyle, Tag as ParserTag};
 use serde::ser::{self, Serialize};
 
 use crate::error::{Error, Result};
-use crate::scalar::plain_reads_as_string;
+use crate::scalar::{float_text, plain_reads_as_string};
 
 /// Serialise `value` as a YAML document. The output has no leading `---`
 /// and ends with a newline.
@@ -170,23 +170,8 @@ fn escape_double_quoted(s: &str) -> String {
     out
 }
 
-fn float_text(v: f64) -> String {
-    if v.is_nan() {
-        ".nan".to_owned()
-    } else if v.is_infinite() {
-        (if v.is_sign_negative() {
-            "-.inf"
-        } else {
-            ".inf"
-        })
-        .to_owned()
-    } else {
-        ryu::Buffer::new().format_finite(v).to_owned()
-    }
-}
-
-fn int_text(v: impl itoa::Integer) -> Node {
-    Node::Plain(itoa::Buffer::new().format(v).to_owned())
+fn int_text(v: impl std::fmt::Display) -> Node {
+    Node::Plain(v.to_string())
 }
 
 struct Serializer;
@@ -247,11 +232,7 @@ impl ser::Serializer for Serializer {
     }
 
     fn serialize_f32(self, v: f32) -> Result<Node> {
-        Ok(Node::Plain(if v.is_finite() {
-            ryu::Buffer::new().format_finite(v).to_owned()
-        } else {
-            float_text(f64::from(v))
-        }))
+        Ok(Node::Plain(float_text(v)))
     }
 
     fn serialize_f64(self, v: f64) -> Result<Node> {
