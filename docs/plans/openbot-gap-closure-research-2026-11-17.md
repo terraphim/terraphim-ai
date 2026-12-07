@@ -1,5 +1,7 @@
 # Research Document: Closing the OpenBot Capability Gap in Terraphim
 
+> **Repository edition, 7 December 2026.** Kairo wrote the original November report. This edition corrects storage, routes and OpenBot product attribution and records [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853). A separate explicit approval may permit one named task once in a denied repository. Other tasks remain denied, and the same task is denied after use. Without an underlying denial, an ordinary approval expires when its chat ends. Revoking a parent grant ends inherited access; separately approved tasks keep their one-use permission until used. Behaviour for already-running actions is unspecified.
+
 **Status**: Draft (awaiting gate review)
 **Author**: Kairo (Terraphim)
 **Date**: 2026-11-17
@@ -101,7 +103,7 @@ Nine fork-only subsystems, all confirmed present on `origin/main` via `git cat-f
 | Human decision gate | Propose → approve → consume; **no decide route for arbitrary callers** — humans decide by comment in the UI | `routers/api/v1/robot/decision.go` |
 | Idempotency keys | Guarded insert on (user, endpoint, key); replays the handler's **own verbatim response** | `services/robot/idempotency.go:4-21` |
 
-This is the single strongest overlap with OpenBot: it solves *the same problem* (who may do what; how does an agent ask a human) from the server side, where OpenBot solves it user-facing with CEL.
+This is the single strongest overlap with OpenBot: it solves *the same problem* (who may do what; how does an agent ask a human) from the server side, where OpenBot solves it in its user-facing ability policy model and governed requests.
 
 #### 3. `gitea-robot` / `gtr` — the agent-facing client
 
@@ -318,7 +320,7 @@ The plugin table is authoritative — **26 plugins**, 6 of which can never be of
 | `axum` | 0.8.7 | Low | — |
 | `uuid` / `ulid` | 1.0 / 1.0 | Low | — |
 | `tokio` | workspace | Low | — |
-| Effect/durable-engine (TS) | n/a | **Avoided** — see eliminated scope | Rust-native durable store on SQLite |
+| Effect/durable-engine (TS) | n/a | **Avoided** — see eliminated scope | Rust-native durable execution documents on OpenDAL KV |
 
 ---
 
@@ -335,7 +337,7 @@ The plugin table is authoritative — **26 plugins**, 6 of which can never be of
 | llm-proxy's FSL licence complicates shipping the server with it as a dependency | Medium | Medium | Keep the server's provider path pluggable; make llm-proxy an **optional** feature/target, with the metering interface defined independently of its implementation. |
 | Scope creep back toward 26-plugin parity | **High** | High | The Avoid-At-All-Cost list is binding. Each phase gate re-checks it. |
 | ~~No tracker reference to trace requirements against~~ | — | — | **Resolved**: tracked in Gitea via `gtr` — `terraphim/terraphim-ai#3585` (epic), #3586–#3589 (phases), #3590 (decisions), #3592 (gate), #3593 (scope), plus `terraphim/better-auth-rust#9–#12`, `terraphim/terraphim-build#192`, `terraphim/terraphim-agents#219`, `terraphim/terraphim-clients#540` |
-| better-auth-rust's Postgres arms panic at runtime | **High** | **High** | **Constrain v1 to SQLite** for the workspace tier, or fund implementing the 147 arms in better-auth-rust as a separate workstream before claiming Postgres support. Do not ship a Postgres configuration that panics on first write. |
+| better-auth-rust's Postgres arms panic at runtime | **High** | **High** | **Constrain v1 to SQLite** for the authentication tier, or fund implementing the 147 arms in better-auth-rust as a separate workstream before claiming Postgres support. Do not ship a Postgres configuration that panics on first write. |
 | SCIM cross-tenant escalation ships with the identity spine | Medium | **High** | **Do not mount the SCIM routes** in the workspace until `validate_scim_token` compares the token's org to the path and checks a provisioning role. Add a regression test. |
 
 ### Open Questions — **eight answered on 17 November; Q5 remained open**
@@ -343,10 +345,10 @@ The plugin table is authoritative — **26 plugins**, 6 of which can never be of
 | # | Question | Decision | Consequence recorded in the design |
 |---|----------|----------|-----------------------------------|
 | Q1 | Where does the durable execution core live? | **New crate `terraphim_execution` in `terraphim-ai`**, OpenDAL KV one-document-per-execution (TinyClaw `CronStore` idiom) + `terraphim_lockfile` flock | No new dependency, no schema; one write commits state + event log together. Reuses `terraphim-build`'s receipt and exit-class contracts. |
-| Q2 | Where do the workspace's own entities live? | **Also on Terraphim's own KV store**, same document idiom. `better-auth-rust` keeps sqlx for **authentication only** | A `WorkspaceIdentity` facade mirrors membership mutations into KV; the reconciliation rule is fixed (KV first, auth second, revert on failure). |
+| Q2 | Where are workspace entities stored? | Execution and workspace entities use the OpenDAL KV document store. SQL belongs to authentication. | Create a non-authorising pending membership, confirm the authentication-side mutation, then publish the confirmed membership in KV under its version guard. For removal, mark the KV membership denied before removing it in authentication. Persist the intent, reconcile interrupted operations idempotently and never expose a pending or revoked membership to workspace reads. |
 | Q3 | Single-node or multi-node takeover for v1? | **Single-node**, but the document shape carries takeover from day one | `owner` + `generation` are on the document; only the *lease* changes when multi-node arrives. |
 | Q4 | Do ADF agents become rows, or stay TOML with a projection? | **ADF stays TOML**; the workspace projects documents → TOML and reads TOML back | The orchestrator's config loader is not rewritten. A hand-edited TOML wins over a stale projection. |
-| Q5 | Implement deny-wins grant semantics exactly, or approximate? | **Exactly** — *assumed, not confirmed; the question timed out unanswered* | Deny-wins is a safety property, so strict is the working default. **Needs confirming.** |
+| Q5 | What are the Terraphim grant rules? | The November parity assumption was superseded by [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853). | A separate explicit approval may permit one named task once in a denied repository. Other tasks remain denied, and the same task is denied after use. Without an underlying denial, an ordinary approval expires when its chat ends. Revoking a parent grant ends inherited access; separately approved tasks keep their one-use permission until used. Behaviour for already-running actions is unspecified. |
 | Q6 | Who owns the `/v1` API shape? | **Terraphim-native `/workspace/...`** — not OpenBot's `/v1` | Semantics are mirrored; paths are Terraphim's own, under one namespace that cannot collide with the existing unversioned routes. |
 | Q7 | Redis? | **No Redis** — a SQLite/in-memory session-store shim in `terraphim_server`; the upstream trait is better-auth-rust #10 | Preserves the single-binary self-hosting differentiator. |
 | Q8 | PostgreSQL? | **SQLite only for v1**; the server **refuses a Postgres URL at startup** with a clear message | Prevents the silent-panic failure mode. The arms are better-auth-rust #11. |
@@ -429,7 +431,7 @@ Four phases, each independently shippable and gated:
 - **Phase 1 — Durable execution core.** New crate `terraphim_execution` in `terraphim-ai`: `execution` (stable ID, owner, generation, org), `command_key` (idempotency), `execution_event` (append-only, cursor), `execution_limit`. Server routes migrate from `RwLock<HashMap>` to the store. Single-node; schema designed for takeover.
 - **Phase 2 — Identity spine.** Wire `better-auth-rust` into `terraphim_server`: orgs, members, invitations, sessions, user tokens, roles, audit. Add a `Principal` extractor. Every route gains a principal.
 - **Phase 3 — Workspace shell.** `/workspace/orgs`, `/workspace/bots` (CRUD, instructions, persona, skills, model), `/workspace/bots/{bot_id}/memory` (readable, with OpenBot's `for:` visibility tags over ADF's memory), bot list UI in the Svelte client, sharing and invitation flows. ADF projection so a workspace bot becomes a live agent.
-- **Phase 4 — Governed capability plane.** `/workspace/bots/{bot_id}/grants` (exact, deny-wins, scopes once/chat/lifetime), `/workspace/requests` (the pending-result + owner-chain decider model), `/workspace/bots/{bot_id}/rules` (plain-language, model-judged with mandatory quoting), audit trail, then org-level `/workspace/orgs/{org_id}/usage` + `/workspace/orgs/{org_id}/budgets` in micro-USD wired to the proxy's `BudgetManager` interface.
+- **Phase 4 — Governed capability plane.** `/workspace/bots/{bot_id}/grants` (Terraphim’s owner-approved task and chat scopes), `/workspace/requests` (the pending-result + owner-chain decider model), `/workspace/bots/{bot_id}/rules` (plain-language, model-judged with mandatory quoting), audit trail, then org-level `/workspace/orgs/{org_id}/usage` + `/workspace/orgs/{org_id}/budgets` in micro-USD wired to the proxy's `BudgetManager` interface.
 
 ### Risk Mitigation Recommendations
 
@@ -442,7 +444,7 @@ Four phases, each independently shippable and gated:
 
 ## Next Steps
 
-1. **Owner decisions** — eight answered on 17 November; Q5 remained open in [core #3590](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590).
+1. **Owner decisions.** Eight were recorded on 17 November. See [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853) for the 7 December resolution of Q5.
 2. **Track the programme in Gitea via `gtr`** — one issue per phase, plus a scope issue for the deliberately excluded capabilities, and every Avoid-At-All-Cost marker naming a real issue (`owner/repo#issue`). **No `General:` markers remain.** Tracked as `terraphim/terraphim-ai#3592`.
 3. **Run spike S1** (durable core on the KV store) and **spike S2** (better-auth-rust merge) in parallel as the highest-information next actions.
 4. **Phase 2 design** via `disciplined-design`, consuming this document. Design must produce: file changes, public API signatures, test strategy, step sequence, rollback plan, and an Avoid-At-All-Cost list traced to Gitea issues.

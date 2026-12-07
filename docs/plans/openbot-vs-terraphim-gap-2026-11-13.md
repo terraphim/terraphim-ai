@@ -1,5 +1,7 @@
 # OpenBot vs Terraphim — capability gap for shipping Terraphim as a full open-bot alternative
 
+> **Repository edition, 7 December 2026.** Kairo wrote the original November report. This edition corrects storage, routes and OpenBot product attribution and records [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853). A separate explicit approval may permit one named task once in a denied repository. Other tasks remain denied, and the same task is denied after use. Without an underlying denial, an ordinary approval expires when its chat ends. Revoking a parent grant ends inherited access; separately approved tasks keep their one-use permission until used. Behaviour for already-running actions is unspecified.
+
 Date: 2026-11-13
 Sources: `open.bot` (landing, `/builders`, `/compare`, `/changelog`), `docs.openbot.build` (all 229 pages, 382 API operations, 46 API tags), `github.com/CopilotKit/OpenBot` README, and local Terraphim source trees under `/home/alex/projects` plus the Gitea `terraphim` org (50 repos).
 

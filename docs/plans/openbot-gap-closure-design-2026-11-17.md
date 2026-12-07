@@ -1,5 +1,7 @@
 # Implementation Plan: Closing the OpenBot Capability Gap in Terraphim
 
+> **Repository edition, 7 December 2026.** Kairo wrote the original November report. This edition corrects storage, routes and OpenBot product attribution and records [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853). A separate explicit approval may permit one named task once in a denied repository. Other tasks remain denied, and the same task is denied after use. Without an underlying denial, an ordinary approval expires when its chat ends. Revoking a parent grant ends inherited access; separately approved tasks keep their one-use permission until used. Behaviour for already-running actions is unspecified.
+
 **Status**: Design recorded on 17 November. The repository edition reconciles superseded SQL instructions with the recorded KV decision. See [the programme epic](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3585) for current delivery status.
 **Research Doc**: [openbot-gap-closure-research-2026-11-17.md](openbot-gap-closure-research-2026-11-17.md)
 **Author**: Kairo (Terraphim)
@@ -16,10 +18,10 @@ Eight research questions were answered on 17 November. Q5 was recorded as an ass
 | # | Decision |
 |---|-----------|
 | Q1 | The durable execution core is a **new crate `terraphim_execution` in `terraphim-ai`**, using the **OpenDAL KV one-document-per-execution idiom** (TinyClaw's `CronStore` pattern) plus **`terraphim_lockfile`'s flock lease**. One write commits an execution's state and its event log together — no SQL transaction, no new dependency, no schema. |
-| Q2 | The **workspace domain also lives on the KV store** — organisations, members, invitations, capabilities, bots, grants, requests, rules and usage are all JSON documents under `workspace/{org}/…`. `better-auth-rust` keeps sqlx for **authentication only**. A `WorkspaceIdentity` facade mirrors membership mutations into KV; the KV document is written first and reverted if the auth service fails. |
+| Q2 | Workspace-domain entities are KV documents. The authentication service uses SQL. Create a non-authorising pending membership, confirm the authentication-side mutation, then publish the confirmed membership in KV under its version guard. For removal, mark the KV membership denied before removing it in authentication. Persist the intent, reconcile interrupted operations idempotently and never expose a pending or revoked membership to workspace reads. |
 | Q3 | **Single-node for v1**, with the document shape carrying takeover from day one (`owner` + `generation`); only the lease changes when multi-node arrives. |
 | Q4 | **ADF stays TOML.** The workspace projects bot documents → TOML and reads TOML back; the orchestrator's config loader is not rewritten. A hand-edited TOML wins over a stale projection. |
-| Q5 | Grants implemented **exactly** — deny beats every allow in any order, scopes `once`/`chat`/`lifetime`, revocation cascades. *Assumed: this question timed out unanswered, and deny-wins is a safety property, so strict is the working default until confirmed.* |
+| Q5 | See [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853). A separate explicit approval may permit one named task once in a denied repository. Other tasks remain denied, and the same task is denied after use. Without an underlying denial, an ordinary approval expires when its chat ends. Revoking a parent grant ends inherited access; separately approved tasks keep their one-use permission until used. Behaviour for already-running actions is unspecified. |
 | Q6 | **Terraphim-native `/workspace/...` paths**, not OpenBot's `/v1`. Semantics are mirrored; the paths are Terraphim's own. |
 | Q7 | **No Redis.** A SQLite/in-memory session-store shim lives in `terraphim_server`; the upstream `SessionStore` trait is better-auth-rust #10. |
 | Q8 | **SQLite only for v1.** The server **refuses a Postgres URL at startup** with a clear message rather than accepting it and panicking on first write. |
@@ -38,7 +40,7 @@ Turn Terraphim from a single-tenant semantic toolkit into a **governed, multi-te
 1. **A durable execution substrate** — stable execution IDs, generation-checked writes, command-key idempotency, and a cursor-based event log — replacing the server's in-memory `RwLock<HashMap>`.
 2. **An identity spine** — `better-auth-rust` wired into `terraphim_server`, giving organizations, members, invitations, user tokens and roles.
 3. **A workspace shell** — user-owned Bots with instructions, persona, skills and readable memory, plus an ADF projection so a workspace Bot becomes a live agent.
-4. **A governed capability plane** — Grants (exact, deny-wins), Requests (pending-result + owner-chain decider), Rules (model-judged with mandatory quoting), audit, and org-level usage/budgets in micro-USD.
+4. **A governed capability plane** — Grants bound to the approved task or chat, Requests (pending-result + owner-chain decider), Rules (model-judged with mandatory quoting), audit, and org-level usage/budgets in micro-USD.
 
 This is **not** OpenBot parity. It is a credible alternative built from Terraphim's own substrate, in a shape that makes the comparison legible (`/workspace/...` routes, Terraphim-native) without copying its TypeScript/Effect architecture.
 
@@ -171,7 +173,7 @@ Bot calls capability(action, target, arguments)
   1. member permissions      → DENY  (never reaches a decider)
      (platform ceiling → member policy → token policy; deny anywhere
       wins; no answer = refusal)
-  2. Grants (deny wins)     → ALLOW / DENY
+  2. Repository policy and named-task grant     → ALLOW / DENY
   3. Rules (judge model, must quote) → ALLOW / DENY
   4. decider above (owner chain)     → creates Request
   ⇒ Pending: tool returns {"pending":"req_…","note":"…"}; Turn continues
@@ -207,7 +209,7 @@ Bot calls capability(action, target, arguments)
 | Hard llm-proxy dependency | FSL-1.1-MIT sponsor-only; server must stay MIT/Apache | Licence entanglement in the core server | `Research:` Constraint T6 |
 | Multi-node takeover in v1 | Schema supports it; implementation does not | 2× the concurrency surface before any user-visible feature ships | `Research:` Open Question 3 |
 | Adopting OpenBot's `/v1` route shapes | Would imply an API compatibility Terraphim does not offer | Namespace coupling to another product; clients would assume fields that differ | `Research:` Open Question 6, as decided |
-| One-to-one plugin mirror (26 Rust modules) | OpenBot's plugin boundaries are graft/Effect artefacts, not domain boundaries | 27 shallow crates that reproduce the target's shape without its guarantees | `Research:` Interpretation A |
+| One-to-one plugin mirror (26 Rust modules) | OpenBot's plugin boundaries are graft/Effect artefacts, not domain boundaries | 26 shallow crates that reproduce the target's shape without its guarantees | `Research:` Interpretation A |
 | Building an OpenAPI spec + SDK now | Packaging, not capability | Delays every user-visible phase | `Research:` Eliminated row 11 |
 | Implementing Code Mode / Computers | Largest features, no workspace prerequisite | Swallows the programme | `Research:` Eliminated rows 4–5 |
 | A generic "workspace" abstraction layer | Premature; the three real consumers (server, ADF projection, gtr) do not need it | Speculative flexibility | `Research:` Recommendation 2 |
@@ -218,7 +220,7 @@ Bot calls capability(action, target, arguments)
 
 **What if this could be easy?** The smallest honest version of this plan is: *one document store (execution + workspace entities, all the same idiom), one existing library wired in (`better-auth-rust`), one new resource type (`bot`), one policy engine with three functions, one metering interface with one implementation.* That is roughly what the plan contains — and the decision to use the fleet's existing KV idiom rather than a relational store is what removes the schema, the migrations and the second dependency from it. Every "could be easier" temptation was declined for a stated reason:
 
-- *Could we use `RwLock<HashMap>` with a write-ahead log file?* Yes for v1, and it would survive restart — but it cannot express **generation-checked writes** (two nodes, or one node plus a retry, writing concurrently) without inventing a lock discipline. The generation column is 3 columns and one `WHERE generation = ?` clause. The WAL file would be a hand-rolled database.
+- *Could we use a process-local lock with a hand-written journal?* A process-local lock cannot guard competing writers in separate processes. The chosen design checks the generation under the execution’s cross-process lease before replacing its document.
 - *Could we skip `better-auth-rust` and write a users table?* Yes — and it would be ~15 tables of auth, OAuth, invitation, 2FA and SSO that better-auth-rust already implements and tests, with a drop-in Axum router. Writing them again is strictly worse.
 - *Could we skip the durable execution crate and add execution columns to existing tables?* The `execution` is a **first-class shared concept** used by grants, requests, usage, delegation and events. It needs its own crate so those consumers do not each reimplement it.
 
@@ -271,7 +273,7 @@ Bot calls capability(action, target, arguments)
 | `Cargo.toml` (workspace) | `crates/*` glob already covers the new crate; no change needed |
 | `terraphim_server/Cargo.toml` | Add `terraphim_execution` and `better-auth-rust`; the existing persistence service supplies the workspace KV store. |
 | `terraphim_server/src/lib.rs` | Merge `workspace::create_router()`; extend `AppState` with `workspace_store`, `execution_store`; add `Principal` layer |
-| `terraphim_server/src/api_conversations.rs` | Add `org_id` + `owner_principal` columns; scope list queries by org |
+| `terraphim_server/src/api.rs`, `lib.rs`, `workflows/mod.rs` | Migrate the registered conversation and workflow handlers to the durable store; enforce organisation and owner checks once Phase 2 supplies the principal. |
 | `terraphim_server/src/workflows/mod.rs` | Replace `RwLock<HashMap>` session map with `ExecutionStore`; keep the type alias as a thin shim during migration |
 | `terraphim_server/src/workflows/websocket.rs` | Subscribe to the event log instead of the in-process broadcast, or keep broadcast as a fast path over the log |
 | `terraphim_server/src/config_plane.rs` | Keep the bearer key for `/config*`; document that it is **not** the user identity path |
@@ -524,14 +526,18 @@ pub struct Grant {
     pub id: String,
     pub bot_id: String,
     pub capability: Capability,
-    /// `allow` or `deny`. A deny wins over every allow, in any order.
+    /// Repository denial remains in force except for a separately approved named task once.
     pub effect: GrantEffect,
-    /// `once` (used up by one call), `chat` (one chat), or `lifetime`.
+    /// A one-use approval for a bound task or ordinary permission for its chat.
     pub scope: GrantScope,
     /// The person, bot or rule that decided.
     pub granted_by: String,
-    /// The grant of the decider this one came from.
+    /// A grant this permission inherits from. Separately approved tasks have no parent.
     pub parent: Option<String>,
+    /// Repository and task binding for an independently approved one-use action.
+    pub repository: String,
+    pub task_id: Option<String>,
+    pub action_digest: Option<String>,
     /// The chat of a grant with scope `chat`.
     pub chat: Option<String>,
     pub status: GrantStatus,
@@ -543,7 +549,7 @@ pub enum GrantEffect { Allow, Deny }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum GrantScope { Once, Chat, Lifetime }
+pub enum GrantScope { Once, Chat }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -557,7 +563,7 @@ pub enum GrantStatus { Active, Used, Revoked }
 ///
 /// The checks run in a fixed order and the first that decides wins:
 ///  1. the member's own permissions — a denial here is never sent to a decider;
-///  2. Grants — a deny grant wins over any allow grant;
+///  2. Repository and task grants, including the one-use named-task exception;
 ///  3. Rules — a judge model reads the bot's active rules and may only
 ///     decide by quoting one;
 ///  4. the decider above in the owner chain — which produces a request.
@@ -738,7 +744,7 @@ All routes under `/workspace` accept a user token or session cookie and are **or
 | `GET` | `/workspace/bots/{bot_id}/memory` | Memory entries, filtered by visibility |
 | `GET` | `/workspace/bots/{bot_id}/grants` | Grants (`?status=active`) |
 | `POST` | `/workspace/bots/{bot_id}/grants` | Create a grant |
-| `DELETE` | `/workspace/bots/{bot_id}/grants/{grant_id}` | Revoke a grant **and every grant derived from it** |
+| `DELETE` | `/workspace/bots/{bot_id}/grants/{grant_id}` | Revoke the grant and inherited access; preserve separately approved one-use tasks. |
 | `GET` | `/workspace/bots/{bot_id}/rules` | Plain-language rules |
 | `POST` | `/workspace/bots/{bot_id}/rules` | Create a rule |
 | `GET` | `/workspace/requests` | Requests the caller may answer |
@@ -773,9 +779,9 @@ All routes under `/workspace` accept a user token or session cookie and are **or
 | `platform_ceiling_cannot_be_overridden` | `policy.rs` | An org role cannot allow what the platform ceiling denies |
 | `token_cannot_exceed_member` | `policy.rs` | A token policy may restrict but never widen its member's rights |
 | `list_applies_policy_in_query` | `policy.rs` | A denied row is absent from a list, and the list is empty when nothing is readable |
-| `grant_deny_beats_allow_regardless_of_order` | `capability.rs` | Deny wins |
-| `grant_once_is_consumed_by_first_use` | `capability.rs` | `Once` grant → status `Used` after one call |
-| `grant_revocation_cascades_to_derived_grants` | `grants.rs` | Revoking a parent revokes children |
+| `repository_denial_allows_only_named_task_once` | `capability.rs` | A different task is denied before and after use; only one consumption of the named approval succeeds. |
+| `ordinary_approval_ends_with_chat` | `capability.rs` | The originating chat can use the grant; another or ended chat cannot. |
+| `revoked_parent_preserves_separate_task` | `grants.rs` | Inherited access ends immediately; the independent task approval can still be consumed once. |
 | `rule_judge_allow_requires_a_quote` | `rules.rs` | An allow without a verbatim rule quote → no decision |
 | `judge_failure_escalates_never_allows` | `capability.rs` | `JudgeUnavailable` → pending, not allow |
 | `pending_result_shape_matches_contract` | `requests.rs` | `{"pending":"req_…","note":"…"}` |
@@ -834,7 +840,7 @@ proptest! {
 
 **Files**: none (process).
 **Description**:
-1. Eight design questions were answered on 17 November. The outstanding confirmation for grant semantics is tracked in [core #3590](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590).
+1. Follow the recorded November decisions and [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853) for task, chat and revocation scope.
 2. **Track the programme in Gitea via `gtr`** — one issue per phase, plus a scope issue for the deliberately excluded capabilities. Every Avoid-At-All-Cost marker names a real issue (`owner/repo#issue`); **no `General:` markers remain**. This gate item is tracked as `terraphim/terraphim-ai#3592`.
 3. Correct `openbot-vs-terraphim-gap-2026-11-13.md` (AG-UI item and OpenBot architecture description are wrong).
 4. Run spikes S1 and S2 in parallel.
@@ -952,6 +958,10 @@ The lock makes the check-and-write atomic between writers; the generation field 
 
 **Step 1.7 — Migrate the server's workflow state AND the conversation cache**
 
+**Files.** `terraphim_server/src/workflows/mod.rs`, `terraphim_server/src/api.rs` and the route registration in `terraphim_server/src/lib.rs`. Replace the process-local workflow state and the registered conversation handlers’ `CONTEXT_MANAGER` cache with the durable execution and conversation documents. Step 2.4 supplies principal and organisation scoping once the identity boundary exists.
+
+**Verification.** Through the registered HTTP routes, create a conversation, append a message, advance a workflow and record its cursor. Restart the real server with the same KV directory. Reopen both IDs, verify the message and event sequence, and reject a stale-generation write. Run the same reads for a different principal after Step 2.4. This step follows Steps 1.1–1.6.
+
 ---
 
 ### Phase 2 — Identity spine
@@ -983,8 +993,8 @@ The lock makes the check-and-write atomic between writers; the generation field 
 
 *The `WorkspaceIdentity` facade.* Because the workspace's own KV documents are authoritative for workspace-domain reads, the identity entities that the workspace queries — **organisations, members, invitations, capabilities** — are mirrored into KV documents under `workspace/{organization_id}/…`. better-auth-rust's `OrganizationService` still performs the mutations (invite, accept, reject, cancel, remove member, update role); the facade writes the resulting state through to the KV document.
 
-**The reconciliation rule, stated once so it is not ambiguous**: better-auth-rust's sqlx tables are the **authentication system's** store (users, sessions, credentials) and are authoritative for credential state. The KV documents are authoritative for **workspace-domain state** (who is in which organisation, with which role, holding which capability). The only flows that cross the boundary are the membership mutations listed above, and each one writes both sides in one logical action — the facade writes the KV document first (so a workspace query never sees a stale membership) and then calls the better-auth-rust service, recording the outcome; a failure in the service is surfaced and the KV document is reverted, because a KV document that claims a membership the auth system does not have is the dangerous direction.
-**Tests**: a member removed in better-auth-rust disappears from the workspace's member list; a member added through the facade appears immediately in the workspace list; a failed membership mutation leaves the KV document unchanged; a cross-org list is empty.
+**Membership consistency.** Create a non-authorising pending membership, confirm the authentication-side mutation, then publish the confirmed membership in KV under its version guard. For removal, mark the KV membership denied before removing it in authentication. Persist the intent, reconcile interrupted operations idempotently and never expose a pending or revoked membership to workspace reads. Test both operations while a mutation is pending and after a simulated interruption using the real stores. The authentication service retains ownership of credentials and sessions.
+**Tests**: a member removed in better-auth-rust disappears from the workspace's member list; a pending or failed add never authorises a workspace read; an interrupted removal stays denied and can be resumed; a cross-org list is empty.
 **Estimated**: 3 days.
 **Dependency**: Step 2.2.
 
@@ -993,7 +1003,7 @@ The lock makes the check-and-write atomic between writers; the generation field 
 **Description**: **correction to the earlier draft of this plan** — `terraphim_server/src/api_conversations.rs` is **dead code**: `lib.rs:128-136` never declares `mod api_conversations;`, so its 385 lines of OpenDAL-backed handlers are not compiled. The registered `/conversations*` handlers live in `api.rs` and all take `CONTEXT_MANAGER.lock().await`, whose `ContextManager.conversations_cache` is an in-memory `AHashMap`. Two consequences:
 
 1. **Conversations are in-memory and do not survive a restart.** That is not a column to add — it is a storage change, and it belongs to **Phase 1** (the execution store), not to a `organization_id` column. Phase 1's Step 1.6 must therefore also migrate the conversation cache onto the durable store, keyed by `(organization_id, conversation_id)`.
-2. **Org scoping is applied at the query layer**, which does not yet exist for conversations. Scope every list query in the database query, not after fetch.
+2. **Org scoping is applied at the query layer**, which does not yet exist for conversations. Apply the authorised organisation and owner when listing documents in the durable store.
 
 Also add `organization_id` and `owner_principal` to the `Conversation` model (`terraphim_types`), and make `ContextManager`'s cache a read-through over the durable store rather than the source of truth.
 **Tests**: cross-org list returns empty; cross-org fetch returns 404, not 403 (no existence leak); a conversation survives a server restart; a conversation written under org A is invisible to org B.
@@ -1008,7 +1018,7 @@ Check order, exactly: (1) the **platform ceiling** — deny rules only, applying
 
 **Tokens never do more than their member**: a token can do less, never more; removing a role from a member strips it from every token of that member. Policies are **re-read on every check**, so a role, member or token change takes effect at once.
 
-**Lists apply the policy as a condition in the database query itself** — a deny rule on one resource hides it from the list too, and a list the caller may not read is *empty*, not forbidden. Creating a resource still needs `write` on the full scope of that kind; list filtering never grants write.
+**Lists apply the policy when selecting documents in the durable store** — a deny rule on one resource hides it from the list too, and a list the caller may not read is *empty*, not forbidden. Creating a resource still needs `write` on the full scope of that kind; list filtering never grants write.
 
 Reuse the `Capability{resource, action, conditions}` vocabulary from better-auth-rust and map `CapabilityAction` onto the workspace action names. Workspace capability records are KV documents. Only the authentication service owns SQL tables.
 **Tests**: deny-overrides; a policy with no answer refuses; the platform ceiling cannot be overridden by an org role; a token cannot exceed its member; removing a role strips it from that member's tokens; a list with a deny rule on one row hides that row and returns the rest empty; the policy is re-read per check (a role change takes effect on the next call).
@@ -1068,19 +1078,19 @@ Reuse the `Capability{resource, action, conditions}` vocabulary from better-auth
 
 ### Phase 4 — Governed capability plane
 
-**Step 4.1 — Grant model and deny-wins evaluation**
+**Step 4.1 — Grants bound to a task or chat**
 **Files**: `terraphim_server/src/workspace/grants.rs`, `store.rs`
-**Description**: a `grant` **document** on the KV store (not a table — the workspace has no schema), mirroring OpenBot's 8 fields: `capability{action,target,arguments}`, `effect`, `scope`, `grantedBy`, `parent`, `chat`, `status`, plus `id` and `organization_id`. Evaluation loads the bot's active grants and resolves by exact match, **deny-wins**, first-allow-wins among allows; `once` grants are consumed by the first matching call; revocation cascades to derived grants.
+**Description.** Store scope, repository, approval identity, task or chat identity, expiry, status and provenance in the grant document. Distinguish an independently approved task from access inherited through a parent grant.
 
-**Implemented exactly, not approximately** (assumed 2026-11-17 — the question timed out unanswered in session, so the strict reading is the working default until confirmed otherwise). Deny-wins is a safety property: a deny must beat every allow in any order, and "approximately deny-wins" is not a thing.
-**Tests**: the 4 grant unit tests above + a cascade test.
+**Approved on 7 December.** A separate explicit approval may permit one named task once in a denied repository. Other tasks remain denied, and the same task is denied after use. Without an underlying denial, an ordinary approval expires when its chat ends. Revoking a parent grant ends inherited access; separately approved tasks keep their one-use permission until used. Behaviour for already-running actions is unspecified. See [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853). Record consumption with the action digest and use a guarded write so concurrent attempts cannot both succeed.
+**Tests.** Run the three capability cases and a concurrent-usage test. Verify that the one successful consumption names the approved task and digest.
 **Estimated**: 3 days.
 **Dependency**: Phase 3.
 
 **Step 4.2 — The four-step capability check**
 **Note**: `terraphim_platform_runtime::PolicyPlanner` (`decide(&self, command, workspace)`) has **no principal parameter** and **no implementor exists** in the fleet, so it cannot express the ability model's actor semantics. The `PolicySet` from Step 2.5 is a **separate, new** vocabulary; the orchestrator and `gitea_runner` may adopt it later, but this plan does not retrofit `PolicyPlanner`.
 **Files**: `terraphim_server/src/workspace/capability.rs`
-**Description**: implement OpenBot's order exactly — member permissions → grants → rules → decider. The member-permission step uses the `PolicySet` from Step 2.4 (platform ceiling → member policy → token policy, deny-overrides, fail-closed); a denial there never reaches a decider.
+**Description.** Evaluate platform and identity checks first. Apply [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853) within repository task policy. A separate explicit named-task approval authorises that task once only. Keep the remaining human decider and evidence-bound rule flow.
 **Tests**: the capability unit tests; a denial at step 1 creates no request.
 **Estimated**: 3 days.
 **Dependency**: Step 4.1.
@@ -1227,8 +1237,8 @@ Mirror OpenBot's `SetupRequired`: before the setup program runs, every route exc
 | REQ-PERM-02 Platform ceiling cannot be overridden | Step 2.4 | Step 2.4 | `platform_ceiling_cannot_be_overridden` |
 | REQ-PERM-03 Token never exceeds its member | Step 2.4 | Step 2.4 | `token_cannot_exceed_member` |
 | REQ-PERM-04 Policy applied in the list query | Step 2.4 | Step 2.4 | `list_applies_policy_in_query` |
-| REQ-CAP-01 Deny-wins grants | Step 4.1 | Step 4.1 | `grant_deny_beats_allow_regardless_of_order` |
-| REQ-CAP-02 Four-step capability check | Architecture / Data Flow | Step 4.2 | `grant_deny_beats_allow_*`, `judge_failure_escalates_never_allows` |
+| REQ-CAP-01 Task and chat grant scopes | Step 4.1 | Step 4.1 | `repository_denial_allows_only_named_task_once`, `ordinary_approval_ends_with_chat`, `revoked_parent_preserves_separate_task` |
+| REQ-CAP-02 Four-step capability check | Architecture / Data Flow | Step 4.2 | `repository_denial_allows_only_named_task_once`, `judge_failure_escalates_never_allows` |
 | REQ-CAP-03 Owner-chain decider | Step 4.3 | Step 4.3 | `request_answer_commits_atomically` |
 | REQ-CAP-04 Pending result, turn continues | Step 4.4 | Step 4.4 | `pending_result_shape_matches_contract` |
 | REQ-CAP-05 Rules require a quote | Step 4.5 | Step 4.5 | `rule_judge_allow_requires_a_quote` |
@@ -1282,7 +1292,7 @@ fn bench_claim_command(b: &mut Bencher) {
 | Item | Status | Owner |
 |------|--------|-------|
 | Replace `General:` markers with tracker references | **Done** — the tracker is **Gitea via `gtr`**, and every Avoid-At-All-Cost item names a real issue. No `General:` marker remains | Closed |
-| Research questions | Eight answered on 17 November. Confirm the exact grant semantics with the owner. | [Core #3590](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590) |
+| Research questions | Eight answered on 17 November, with Q5 revised on 7 December. | [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853) |
 | `better-auth-rust` axum version compatibility with server's axum 0.8.7 | Pending — verify first in Step 2.1 | Implementer |
 | **SCIM cross-tenant escalation** (`validate_scim_token` checks only JWT signature) | **Open — upstream fix needed in `better-auth-rust`** | Implementer (upstream PR) + Alex (merge) |
 | **better-auth-rust Postgres arms are `todo!()`** (147 of 183) | Open — v1 is SQLite-only; implementing them is a separate workstream if Postgres support is wanted | Alex |
