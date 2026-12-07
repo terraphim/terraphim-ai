@@ -379,3 +379,117 @@ fn output_has_no_document_marker_and_ends_with_newline() {
     assert_eq!(terraphim_yaml::to_string(&"word").unwrap(), "word\n");
     assert_eq!(terraphim_yaml::to_string(&"yes").unwrap(), "\"yes\"\n");
 }
+
+/// A small deterministic generator (xorshift64*), so the sweep is the same on
+/// every run and needs no extra dependency.
+struct XorShift(u64);
+
+impl XorShift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+}
+
+/// The f64 edge cases: signed zeros, subnormals, the extremes, the
+/// neighbours of 1e16 (where std switches to an exponent), the ryu
+/// thresholds, and a sum that is not exactly representable.
+fn f64_edges() -> Vec<f64> {
+    let mut v = vec![
+        0.0,
+        -0.0,
+        f64::from_bits(1),
+        -f64::from_bits(1),
+        f64::from_bits(0x000F_FFFF_FFFF_FFFF),
+        f64::MIN_POSITIVE,
+        f64::MIN_POSITIVE / 2.0,
+        f64::EPSILON,
+        f64::MAX,
+        f64::MIN,
+        0.1 + 0.2,
+        1.0 / 3.0,
+        1e-5,
+        1e-4,
+        1e15,
+        1e16,
+        1e17,
+        123456789012345680.0,
+    ];
+    for x in [1e16f64, 1e-4, 1e-5] {
+        v.push(f64::from_bits(x.to_bits() - 1));
+        v.push(f64::from_bits(x.to_bits() + 1));
+    }
+    v
+}
+
+/// Every finite or infinite f64 this crate writes reads back to the same
+/// bits (sign included) through this crate, as a typed f64 and inside a
+/// Value, and through serde_yaml. NaN reads back as NaN. 200,000 random bit
+/// patterns plus the edges.
+#[test]
+fn f64_text_round_trips_bit_exact() {
+    let mut rng = XorShift(0x9E37_79B9_7F4A_7C15);
+    let values: Vec<f64> = f64_edges()
+        .into_iter()
+        .chain((0..200_000).map(|_| f64::from_bits(rng.next())))
+        .collect();
+    for f in values {
+        let text = terraphim_yaml::to_string(&f).unwrap();
+        let ours: f64 = terraphim_yaml::from_str(&text).unwrap();
+        let reference: f64 = serde_yaml::from_str(&text)
+            .unwrap_or_else(|e| panic!("serde_yaml cannot read {text:?}: {e}"));
+        let in_value = terraphim_yaml::from_str::<Value>(&text).unwrap().as_f64();
+        if f.is_nan() {
+            assert!(
+                ours.is_nan() && reference.is_nan() && in_value.is_some_and(f64::is_nan),
+                "{text:?}"
+            );
+        } else {
+            assert_eq!(ours.to_bits(), f.to_bits(), "ours {text:?}");
+            assert_eq!(reference.to_bits(), f.to_bits(), "serde_yaml {text:?}");
+            assert_eq!(
+                in_value.map(f64::to_bits),
+                Some(f.to_bits()),
+                "Value {text:?}"
+            );
+        }
+    }
+}
+
+/// The same for f32: 100,000 random bit patterns plus edge cases.
+#[test]
+fn f32_text_round_trips_bit_exact() {
+    let mut rng = XorShift(0xD1B5_4A32_D192_ED03);
+    let edges = [
+        0.0f32,
+        -0.0,
+        f32::from_bits(1),
+        f32::MIN_POSITIVE,
+        f32::EPSILON,
+        f32::MAX,
+        f32::MIN,
+        0.1 + 0.2,
+        1e-6,
+        1e-4,
+        1e13,
+        1e16,
+    ];
+    let values: Vec<f32> = edges
+        .into_iter()
+        .chain((0..100_000).map(|_| f32::from_bits(rng.next() as u32)))
+        .collect();
+    for f in values {
+        let text = terraphim_yaml::to_string(&f).unwrap();
+        let ours: f32 = terraphim_yaml::from_str(&text).unwrap();
+        let reference: f32 = serde_yaml::from_str(&text)
+            .unwrap_or_else(|e| panic!("serde_yaml cannot read {text:?}: {e}"));
+        if f.is_nan() {
+            assert!(ours.is_nan() && reference.is_nan(), "{text:?}");
+        } else {
+            assert_eq!(ours.to_bits(), f.to_bits(), "ours {text:?}");
+            assert_eq!(reference.to_bits(), f.to_bits(), "serde_yaml {text:?}");
+        }
+    }
+}
