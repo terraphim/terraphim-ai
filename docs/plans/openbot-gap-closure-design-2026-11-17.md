@@ -1,6 +1,6 @@
 # Implementation Plan: Closing the OpenBot Capability Gap in Terraphim
 
-> **Repository edition, 7 December 2026.** Kairo wrote the original November report. This edition corrects storage, routes and OpenBot product attribution and records [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853). A separate explicit approval may permit one named task once in a denied repository. Other tasks remain denied, and the same task is denied after use. Without an underlying denial, an ordinary approval expires when its chat ends. Revoking a parent grant ends inherited access; separately approved tasks keep their one-use permission until used. Behaviour for already-running actions is unspecified.
+> **Repository edition, 7 December 2026.** Kairo wrote the original November report. This edition corrects storage, routes and OpenBot product attribution and records [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853). A separate explicit approval may permit one named task once in a denied repository. Other tasks remain denied, and the same task is denied after use. Without an underlying denial, an ordinary approval expires when its chat ends. Revoking a chat or repository grant ends permission inherited from that grant. An independently approved one-use task stays usable until consumed. No general precedence hierarchy or behaviour for already-running actions was decided.
 
 **Status**: Design recorded on 17 November. The repository edition reconciles superseded SQL instructions with the recorded KV decision. See [the programme epic](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3585) for current delivery status.
 **Research Doc**: [openbot-gap-closure-research-2026-11-17.md](openbot-gap-closure-research-2026-11-17.md)
@@ -21,7 +21,7 @@ Eight research questions were answered on 17 November. Q5 was recorded as an ass
 | Q2 | Workspace-domain entities are KV documents. The authentication service uses SQL. Create a non-authorising pending membership, confirm the authentication-side mutation, then publish the confirmed membership in KV under its version guard. For removal, mark the KV membership denied before removing it in authentication. Persist the intent, reconcile interrupted operations idempotently and never expose a pending or revoked membership to workspace reads. |
 | Q3 | **Single-node for v1**, with the document shape carrying takeover from day one (`owner` + `generation`); only the lease changes when multi-node arrives. |
 | Q4 | **ADF stays TOML.** The workspace projects bot documents → TOML and reads TOML back; the orchestrator's config loader is not rewritten. A hand-edited TOML wins over a stale projection. |
-| Q5 | See [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853). A separate explicit approval may permit one named task once in a denied repository. Other tasks remain denied, and the same task is denied after use. Without an underlying denial, an ordinary approval expires when its chat ends. Revoking a parent grant ends inherited access; separately approved tasks keep their one-use permission until used. Behaviour for already-running actions is unspecified. |
+| Q5 | See [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853). A separate explicit approval may permit one named task once in a denied repository. Other tasks remain denied, and the same task is denied after use. Without an underlying denial, an ordinary approval expires when its chat ends. Revoking a chat or repository grant ends permission inherited from that grant. An independently approved one-use task stays usable until consumed. No general precedence hierarchy or behaviour for already-running actions was decided. |
 | Q6 | **Terraphim-native `/workspace/...` paths**, not OpenBot's `/v1`. Semantics are mirrored; the paths are Terraphim's own. |
 | Q7 | **No Redis.** A SQLite/in-memory session-store shim lives in `terraphim_server`; the upstream `SessionStore` trait is better-auth-rust #10. |
 | Q8 | **SQLite only for v1.** The server **refuses a Postgres URL at startup** with a clear message rather than accepting it and panicking on first write. |
@@ -528,11 +528,14 @@ pub struct Grant {
     pub capability: Capability,
     /// Repository denial remains in force except for a separately approved named task once.
     pub effect: GrantEffect,
-    /// A one-use approval for a bound task or ordinary permission for its chat.
+    /// Ordinary approval uses Chat. A named-task exception uses Once.
+    /// Lifetime is representable; these decisions neither issue nor default to it.
     pub scope: GrantScope,
     /// The person, bot or rule that decided.
     pub granted_by: String,
-    /// A grant this permission inherits from. Separately approved tasks have no parent.
+    /// Identify the chat or repository grant supplying inherited access.
+    /// A separately approved task is independent of that grant. Other
+    /// relationships establish no new propagation or precedence semantics.
     pub parent: Option<String>,
     /// Repository and task binding for an independently approved one-use action.
     pub repository: String,
@@ -549,7 +552,7 @@ pub enum GrantEffect { Allow, Deny }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum GrantScope { Once, Chat }
+pub enum GrantScope { Once, Chat, Lifetime }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -744,7 +747,7 @@ All routes under `/workspace` accept a user token or session cookie and are **or
 | `GET` | `/workspace/bots/{bot_id}/memory` | Memory entries, filtered by visibility |
 | `GET` | `/workspace/bots/{bot_id}/grants` | Grants (`?status=active`) |
 | `POST` | `/workspace/bots/{bot_id}/grants` | Create a grant |
-| `DELETE` | `/workspace/bots/{bot_id}/grants/{grant_id}` | Revoke the grant and inherited access; preserve separately approved one-use tasks. |
+| `DELETE` | `/workspace/bots/{bot_id}/grants/{grant_id}` | When revoking a chat or repository grant, end its inherited permissions and retain independently approved tasks. No general propagation rule is specified here. |
 | `GET` | `/workspace/bots/{bot_id}/rules` | Plain-language rules |
 | `POST` | `/workspace/bots/{bot_id}/rules` | Create a rule |
 | `GET` | `/workspace/requests` | Requests the caller may answer |
@@ -781,7 +784,7 @@ All routes under `/workspace` accept a user token or session cookie and are **or
 | `list_applies_policy_in_query` | `policy.rs` | A denied row is absent from a list, and the list is empty when nothing is readable |
 | `repository_denial_allows_only_named_task_once` | `capability.rs` | A different task is denied before and after use; only one consumption of the named approval succeeds. |
 | `ordinary_approval_ends_with_chat` | `capability.rs` | The originating chat can use the grant; another or ended chat cannot. |
-| `revoked_parent_preserves_separate_task` | `grants.rs` | Inherited access ends immediately; the independent task approval can still be consumed once. |
+| `revoked_chat_or_repository_grant_preserves_separate_task` | `grants.rs` | Revoking the chat or repository grant ends its inherited permissions; the independent task approval can still be consumed once. |
 | `rule_judge_allow_requires_a_quote` | `rules.rs` | An allow without a verbatim rule quote → no decision |
 | `judge_failure_escalates_never_allows` | `capability.rs` | `JudgeUnavailable` → pending, not allow |
 | `pending_result_shape_matches_contract` | `requests.rs` | `{"pending":"req_…","note":"…"}` |
@@ -1007,7 +1010,7 @@ The lock makes the check-and-write atomic between writers; the generation field 
 
 Also add `organization_id` and `owner_principal` to the `Conversation` model (`terraphim_types`), and make `ContextManager`'s cache a read-through over the durable store rather than the source of truth.
 **Tests**: cross-org list returns empty; cross-org fetch returns 404, not 403 (no existence leak); a conversation survives a server restart; a conversation written under org A is invisible to org B.
-**Estimated**: 3 days (2 days org scoping + 1 day durable migration, which overlaps Step 1.6).
+**Estimated**: 3 days (2 days org scoping + 1 day durable migration, which overlaps Step 1.7).
 **Dependency**: Step 2.3 and Step 1.6.
 
 **Step 2.5 — Permission model (Resource / Action / Role / Policy)**
@@ -1080,9 +1083,9 @@ Reuse the `Capability{resource, action, conditions}` vocabulary from better-auth
 
 **Step 4.1 — Grants bound to a task or chat**
 **Files**: `terraphim_server/src/workspace/grants.rs`, `store.rs`
-**Description.** Store scope, repository, approval identity, task or chat identity, expiry, status and provenance in the grant document. Distinguish an independently approved task from access inherited through a parent grant.
+**Description.** Store scope, repository, approval identity, task or chat identity, expiry, status and provenance in the grant document. Distinguish an independently approved task from access inherited through a chat or repository grant.
 
-**Approved on 7 December.** A separate explicit approval may permit one named task once in a denied repository. Other tasks remain denied, and the same task is denied after use. Without an underlying denial, an ordinary approval expires when its chat ends. Revoking a parent grant ends inherited access; separately approved tasks keep their one-use permission until used. Behaviour for already-running actions is unspecified. See [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853). Record consumption with the action digest and use a guarded write so concurrent attempts cannot both succeed.
+**Approved on 7 December.** A separate explicit approval may permit one named task once in a denied repository. Other tasks remain denied, and the same task is denied after use. Without an underlying denial, an ordinary approval expires when its chat ends. Revoking a chat or repository grant ends permission inherited from that grant. An independently approved one-use task stays usable until consumed. No general precedence hierarchy or behaviour for already-running actions was decided. See [the owner’s grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853). Record consumption with the action digest and use a guarded write so concurrent attempts cannot both succeed.
 **Tests.** Run the three capability cases and a concurrent-usage test. Verify that the one successful consumption names the approved task and digest.
 **Estimated**: 3 days.
 **Dependency**: Phase 3.
@@ -1237,14 +1240,14 @@ Mirror OpenBot's `SetupRequired`: before the setup program runs, every route exc
 | REQ-PERM-02 Platform ceiling cannot be overridden | Step 2.4 | Step 2.4 | `platform_ceiling_cannot_be_overridden` |
 | REQ-PERM-03 Token never exceeds its member | Step 2.4 | Step 2.4 | `token_cannot_exceed_member` |
 | REQ-PERM-04 Policy applied in the list query | Step 2.4 | Step 2.4 | `list_applies_policy_in_query` |
-| REQ-CAP-01 Task and chat grant scopes | Step 4.1 | Step 4.1 | `repository_denial_allows_only_named_task_once`, `ordinary_approval_ends_with_chat`, `revoked_parent_preserves_separate_task` |
+| REQ-CAP-01 Task and chat grant scopes | Step 4.1 | Step 4.1 | `repository_denial_allows_only_named_task_once`, `ordinary_approval_ends_with_chat`, `revoked_chat_or_repository_grant_preserves_separate_task` |
 | REQ-CAP-02 Four-step capability check | Architecture / Data Flow | Step 4.2 | `repository_denial_allows_only_named_task_once`, `judge_failure_escalates_never_allows` |
 | REQ-CAP-03 Owner-chain decider | Step 4.3 | Step 4.3 | `request_answer_commits_atomically` |
 | REQ-CAP-04 Pending result, turn continues | Step 4.4 | Step 4.4 | `pending_result_shape_matches_contract` |
 | REQ-CAP-05 Rules require a quote | Step 4.5 | Step 4.5 | `rule_judge_allow_requires_a_quote` |
 | REQ-USG-01 Usage events in micro-USD | Step 4.6 | Step 4.6 | `usage_unknown_is_null_not_zero` |
 | REQ-USG-02 Unknown usage never charges twice | Step 4.6 | Step 4.6 | `usage_confirmed_receipt_charges_once` |
-| REQ-EXEC-05 Conversations survive restart | Step 1.6 | Step 1.6 | `conversation_survives_restart` |
+| REQ-EXEC-05 Conversations survive restart | Step 1.7 | Step 1.7 | `conversation_survives_restart` |
 | REQ-SEC-03 No Redis dependency | Key Design Decisions | Step 2.1 | `server_starts_without_redis` |
 | REQ-SEC-04 MCP tool calls are governed | Step 4.7 | Step 4.7 | `mcp_tool_call_refused_without_grant` |
 | REQ-FEA-01 Feature-off contract | Step 4.8 | Step 4.8 | 503 body + header test |
