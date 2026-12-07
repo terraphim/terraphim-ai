@@ -1183,7 +1183,6 @@ Mirror OpenBot's `SetupRequired`: before the setup program runs, every route exc
 | Crate | Version | Justification |
 |-------|---------|---------------|
 | `terraphim_execution` | path (workspace member) | Durable execution primitives — **no new external dependency** |
-| `terraphim_lockfile` | registry — **must be published** (currently a path dep in `terraphim-agents`) | Cross-process `flock` lease for read-modify-write |
 | `terraphim-build` | registry — **must be published** (private; absent from crates.io and the `terraphim` sparse index). Blocked on the `rch-common` licence decision (terraphim-build #164) — see Phase 0 | The house receipt / exit-class / envelope contract and the remedy catalogue |
 | `terraphim_lockfile` | registry — **published, 1.21.2**, `yanked: false`, verified consumable by a scratch consumer | The flock lease |
 | `terraphim_persistence` | registry (already a server dependency) | OpenDAL operators — the execution store's storage |

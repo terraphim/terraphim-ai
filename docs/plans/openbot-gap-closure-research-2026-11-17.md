@@ -11,7 +11,7 @@
 
 ## Executive Summary
 
-OpenBot is not a plugin list — it is a **durable, multi-tenant, governed agent platform** built on an Effect-based durable workflow engine, PostgreSQL, and a 27-plugin host with a hard dependency graph. The earlier audit compared *surface names* and concluded "no AG-UI, no durable execution, no org layer." The first half of that was wrong and the second half was right for the wrong reason.
+OpenBot is not a plugin list — it is a **durable, multi-tenant, governed agent platform** built on an Effect-based durable workflow engine, PostgreSQL, and a 26-plugin host with a hard dependency graph. The earlier audit compared *surface names* and concluded "no AG-UI, no durable execution, no org layer." The first half of that was wrong and the second half was right for the wrong reason.
 
 This research establishes three findings that reframe the entire gap:
 
@@ -218,7 +218,7 @@ The plugin table is authoritative — **26 plugins**, 6 of which can never be of
 | T1 | **No durable execution substrate exists.** Server workflow state is `RwLock<HashMap<String, WorkflowStatus>>` — in-memory, lost on restart, no generation counter, no command-key idempotency, no takeover, no cursor-based event log. | `terraphim_server/src/workflows/mod.rs:204` |
 | T2 | **The server has no principal.** Auth is a single bearer key guarding only `/config*`; every other route is unauthenticated. | `terraphim_server/src/config_plane.rs:159-215` |
 | T3 | **ADF agents are TOML files, not rows.** `OrchestratorConfig::from_file` + `include` globs. There is no per-user, per-org agent store, and no runtime agent CRUD API. | `terraphim-agents/crates/terraphim_orchestrator/src/config.rs:119, 1845` |
-| T4 | **better-auth-rust SQL is dialect-dependent.** `ON CONFLICT` (Postgres) and `INSERT OR IGNORE` (SQLite) coexist; migrations are per-backend. New tables need both. | `better-auth-rust/src/db/repositories/team_repository.rs:453`, `webhook_replay_repository.rs:37,52`, `src/db/migrations.rs` |
+| T4 | **better-auth-rust SQL is dialect-dependent.** `ON CONFLICT` (Postgres) and `INSERT OR IGNORE` (SQLite) coexist; migrations are per-backend. This constraint applies to the authentication library; the workspace persists KV documents. | `better-auth-rust/src/db/repositories/team_repository.rs:453`, `webhook_replay_repository.rs:37,52`, `src/db/migrations.rs` |
 | T9 | **better-auth-rust's Postgres data path does not exist.** 147 of 183 `Database::PostgreSQL` match arms in `src/db/repositories/` are `todo!()` panics across all 18 repository files. The library is effectively SQLite-only today. | `organization_repository.rs:170` and 17 sibling files; counted across the tree |
 | T10 | **SCIM tenant isolation and provisioning authority must be enforced before deployment.** Keep SCIM disabled until the identity service enforces organisation-bound provisioning credentials, requires a provisioning role and passes cross-organisation isolation tests. | [better-auth-rust #9](https://git.terraphim.cloud/terraphim/better-auth-rust/issues/9) |
 | T5 | **The workspace crates live in different repositories with different release trains.** `terraphim-ai` (24 members), `terraphim-clients` (11), `terraphim-agents` (13 crates), `terraphim-config-persistence`, `terraphim-service`. Cross-repo changes need coordinated releases. Note `terraphim-core` **does not exist on disk** — its crates (`terraphim_types`, `terraphim_automata`, `terraphim_rolegraph`) are consumed from the `terraphim` registry only. | Workspace manifests of each repo; `crates/RELOCATED.md` |
@@ -302,8 +302,8 @@ The plugin table is authoritative — **26 plugins**, 6 of which can never be of
 
 | Dependency | Impact | Risk |
 |------------|--------|------|
-| `terraphim-ai` `gitea/main` | Workspace schema + server crate land here | Medium — 24-member workspace, registry deps |
-| `terraphim-config-persistence` | Hosts the SQLite schema + `DeviceStorage` persistence for new workspace tables | Medium — OpenDAL abstraction, not raw SQL |
+| `terraphim-ai` main | Workspace document types and server routes land here | Medium — workspace packages and registry dependencies |
+| `terraphim-config-persistence` | Supplies the OpenDAL KV operator for execution and workspace documents | Medium — verify durable behaviour against the enabled persistence backend. |
 | `terraphim-agents` (ADF) | Agents, personas, memory, budgets become workspace-visible | High — separate repo/release train, TOML config |
 | `better-auth-rust` | Identity spine | Medium — private, dialect-split SQL, must wire an Axum router |
 | Gitea fork `terraphim/gitea` | Source of governance semantics to port to Rust | Low — read-only reference |
@@ -330,10 +330,10 @@ The plugin table is authoritative — **26 plugins**, 6 of which can never be of
 |------|------------|--------|------------|
 | Durable execution becomes a multi-month project and swallows everything | **High** | High | Scope to a **minimum durable core**: stable ID, generation counter, command-key idempotency, append-only event log with cursor, single-node first. No takeover/multi-node in phase 1. |
 | Fork semantics get re-derived in Rust and drift from the Go implementation | Medium | Medium | Treat the fork as the **normative spec**. Port the documented invariants (scope vocabulary, human-only enforcement, fail-open leases, idempotent replay) and add a parity test list. |
-| better-auth-rust's dialect-split SQL causes a migration bug that only appears on Postgres | Medium | High | Every new table gets **both** dialect migrations in the same PR; CI matrix runs SQLite + Postgres. |
-| ADF's TOML config model fights a database-backed agent store | Medium | High | Keep ADF's config model; add a **projection**: the workspace owns the DB rows, and a synchroniser renders TOML for ADF. Do not rewrite ADF. |
+| The authentication backend is configured with an unsupported SQL dialect | Medium | High | Use SQLite for authentication in v1 and verify that the service refuses an unsupported Postgres connection. Execution and workspace data use the KV store. |
+| ADF's TOML config model fights a database-backed agent store | Medium | High | Keep ADF's config model; add a **projection**: the workspace owns the bot documents, and a synchroniser renders TOML for ADF. Do not rewrite ADF. |
 | llm-proxy's FSL licence complicates shipping the server with it as a dependency | Medium | Medium | Keep the server's provider path pluggable; make llm-proxy an **optional** feature/target, with the metering interface defined independently of its implementation. |
-| Scope creep back toward 27-plugin parity | **High** | High | The Avoid-At-All-Cost list is binding. Each phase gate re-checks it. |
+| Scope creep back toward 26-plugin parity | **High** | High | The Avoid-At-All-Cost list is binding. Each phase gate re-checks it. |
 | ~~No tracker reference to trace requirements against~~ | — | — | **Resolved**: tracked in Gitea via `gtr` — `terraphim/terraphim-ai#3585` (epic), #3586–#3589 (phases), #3590 (decisions), #3592 (gate), #3593 (scope), plus `terraphim/better-auth-rust#9–#12`, `terraphim/terraphim-build#192`, `terraphim/terraphim-agents#219`, `terraphim/terraphim-clients#540` |
 | better-auth-rust's Postgres arms panic at runtime | **High** | **High** | **Constrain v1 to SQLite** for the workspace tier, or fund implementing the 147 arms in better-auth-rust as a separate workstream before claiming Postgres support. Do not ship a Postgres configuration that panics on first write. |
 | SCIM cross-tenant escalation ships with the identity spine | Medium | **High** | **Do not mount the SCIM routes** in the workspace until `validate_scim_token` compares the token's org to the path and checks a provisioning role. Add a regression test. |
@@ -345,7 +345,7 @@ The plugin table is authoritative — **26 plugins**, 6 of which can never be of
 | Q1 | Where does the durable execution core live? | **New crate `terraphim_execution` in `terraphim-ai`**, OpenDAL KV one-document-per-execution (TinyClaw `CronStore` idiom) + `terraphim_lockfile` flock | No new dependency, no schema; one write commits state + event log together. Reuses `terraphim-build`'s receipt and exit-class contracts. |
 | Q2 | Where do the workspace's own entities live? | **Also on Terraphim's own KV store**, same document idiom. `better-auth-rust` keeps sqlx for **authentication only** | A `WorkspaceIdentity` facade mirrors membership mutations into KV; the reconciliation rule is fixed (KV first, auth second, revert on failure). |
 | Q3 | Single-node or multi-node takeover for v1? | **Single-node**, but the document shape carries takeover from day one | `owner` + `generation` are on the document; only the *lease* changes when multi-node arrives. |
-| Q4 | Do ADF agents become rows, or stay TOML with a projection? | **ADF stays TOML**; the workspace projects rows → TOML and reads TOML back | The orchestrator's config loader is not rewritten. A hand-edited TOML wins over a stale projection. |
+| Q4 | Do ADF agents become rows, or stay TOML with a projection? | **ADF stays TOML**; the workspace projects documents → TOML and reads TOML back | The orchestrator's config loader is not rewritten. A hand-edited TOML wins over a stale projection. |
 | Q5 | Implement deny-wins grant semantics exactly, or approximate? | **Exactly** — *assumed, not confirmed; the question timed out unanswered* | Deny-wins is a safety property, so strict is the working default. **Needs confirming.** |
 | Q6 | Who owns the `/v1` API shape? | **Terraphim-native `/workspace/...`** — not OpenBot's `/v1` | Semantics are mirrored; paths are Terraphim's own, under one namespace that cannot collide with the existing unversioned routes. |
 | Q7 | Redis? | **No Redis** — a SQLite/in-memory session-store shim in `terraphim_server`; the upstream trait is better-auth-rust #10 | Preserves the single-binary self-hosting differentiator. |
@@ -361,7 +361,7 @@ The plugin table is authoritative — **26 plugins**, 6 of which can never be of
 | OpenBot's `Rules` are model-judged, not CEL | Manual: "a judge model reads the Rules"; "must quote the text of a Rule"; no CEL anywhere | Low — 0 CEL references in the corpus | Yes |
 | The 747 KB corpus is `openbot-build/openbot`, not the CopilotKit template | Manual states `AGPL-3.0-only` and links `github.com/openbot-build/openbot`; the CopilotKit README is a separate file | Low | Yes |
 | `terraphim_server` can adopt an external Axum router | `better-auth-rust::auth_router(state) -> Router` returns `Router` (state-erased) and `terraphim_server` composes `Router`s via `.merge()` | Low | Yes — `build_router_with_security` already merges `workflows::create_router()` |
-| SQLite suffices for the workspace store | `terraphim_server` already defaults to `sqlite`; `better-auth-rust` supports SQLite via sqlx | Medium | Yes |
+| OpenDAL KV can support the required workspace consistency | The existing operator persists versioned documents and the design uses a lease for guarded writes | Medium | Spike S1 verifies the execution guarantees. |
 
 ### Multiple Interpretations Considered
 
@@ -411,7 +411,7 @@ The plugin table is authoritative — **26 plugins**, 6 of which can never be of
 | S1. Durable core on the KV store | Prove generation-checked writes, command-key idempotency, and a cursor event log on the OpenDAL KV substrate (the TinyClaw `CronStore` idiom: one JSON document per entity plus an index document, written whole through `DeviceStorage::fastest_op`). *Originally written as "on SQLite"; superseded by decision Q1 (KV store, no relational schema).* | 3–5 days |
 | S2. better-auth-rust into terraphim_server | Prove `auth_router` merges cleanly, org routes work, and the SQLite dialect path is sound | 2–3 days |
 | S3. Grant engine parity | Implement OpenBot's four-step check + deny-wins + pending-result against the fork's semantics | 3–5 days |
-| S4. ADF projection | Prove workspace rows → TOML → live agent without rewriting ADF | 3–5 days |
+| S4. ADF projection | Prove workspace documents → TOML → live agent without rewriting ADF | 3–5 days |
 | S5. OpenBot payload-shape probe | Verify the exact **payload shapes** for the semantics Terraphim mirrors (grant, request, rule, memory) from the OpenBot source, not the docs prose. *Originally written as "verify the exact `/v1/*` paths"; superseded by decision Q6 — the paths are Terraphim-native, so the probe is about payloads, not routes.* | 1–2 days |
 
 ---
@@ -428,14 +428,14 @@ Four phases, each independently shippable and gated:
 
 - **Phase 1 — Durable execution core.** New crate `terraphim_execution` in `terraphim-ai`: `execution` (stable ID, owner, generation, org), `command_key` (idempotency), `execution_event` (append-only, cursor), `execution_limit`. Server routes migrate from `RwLock<HashMap>` to the store. Single-node; schema designed for takeover.
 - **Phase 2 — Identity spine.** Wire `better-auth-rust` into `terraphim_server`: orgs, members, invitations, sessions, user tokens, roles, audit. Add a `Principal` extractor. Every route gains a principal.
-- **Phase 3 — Workspace shell.** `/v1/organizations`, `/v1/bots` (CRUD, instructions, persona, skills, model), `/v1/bots/{id}/memory` (readable, with OpenBot's `for:` visibility tags over ADF's memory), bot list UI in the Svelte client, sharing and invitation flows. ADF projection so a workspace bot becomes a live agent.
-- **Phase 4 — Governed capability plane.** `/v1/bots/{id}/grants` (exact, deny-wins, scopes once/chat/lifetime), `/v1/requests` (the pending-result + owner-chain decider model), `/v1/rules` (plain-language, model-judged with mandatory quoting), audit trail, then org-level `/v1/usage` + `/v1/budgets` in micro-USD wired to the proxy's `BudgetManager` interface.
+- **Phase 3 — Workspace shell.** `/workspace/orgs`, `/workspace/bots` (CRUD, instructions, persona, skills, model), `/workspace/bots/{bot_id}/memory` (readable, with OpenBot's `for:` visibility tags over ADF's memory), bot list UI in the Svelte client, sharing and invitation flows. ADF projection so a workspace bot becomes a live agent.
+- **Phase 4 — Governed capability plane.** `/workspace/bots/{bot_id}/grants` (exact, deny-wins, scopes once/chat/lifetime), `/workspace/requests` (the pending-result + owner-chain decider model), `/workspace/bots/{bot_id}/rules` (plain-language, model-judged with mandatory quoting), audit trail, then org-level `/workspace/orgs/{org_id}/usage` + `/workspace/orgs/{org_id}/budgets` in micro-USD wired to the proxy's `BudgetManager` interface.
 
 ### Risk Mitigation Recommendations
 
 - **Spike S1 before committing to Phase 1 scope.** If a durable core on the KV store cannot meet the generation + cursor semantics in 5 days, escalate: the fallback is a dedicated `terraphim_execution` service with its own SQLite file and a narrow RPC, not a schema change to `terraphim_persistence`.
 - **Port invariants, not code.** For each fork subsystem, write the invariant as a Rust doc-comment *and* a test before writing the implementation.
-- **One dialect per phase, two in CI.** Any schema change touches SQLite and Postgres migrations in the same change — but note that better-auth-rust's Postgres *data path* does not exist (T9), so a Postgres workspace tier needs better-auth-rust's Postgres arms implemented first, or its own data path.
+- **Storage verification.** Run the durable execution and workspace checks against the configured KV backend. Exercise SQLite for authentication and test the startup refusal for unsupported Postgres authentication.
 - **Bind the Avoid-At-All-Cost list to each phase gate.** A phase that grows scope is sent back.
 
 ---
