@@ -34,12 +34,14 @@ ureq = "3.3"
 dirs = "5.0"
 dialoguer = "0.12"
 # zipsign-api for signature verification (also pulled by self_update)
-zipsign-api = "0.2"
+zipsign-api = "0.2.2"
 base64 = "0.22"
 # Archive extraction
 flate2 = "1.1"
 tar = "0.4"
-zip = "8"
+# zip 7.x/8.x are yanked and carry RUSTSEC-2026-0367..0369, 0429, 0545..0548;
+# 9.0.5 is the first release clear of all of them.
+zip = "9.0.5"
 tempfile = { workspace = true }
 
 

@@ -1148,10 +1148,10 @@ impl TerraphimUpdater {
 
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
-            #[allow(clippy::needless_borrows_for_generic_args)]
-            let outpath = target_dir.join(file.mangled_name());
+            // zip 9 made entry names fallible: an undecodable name is an error.
+            let outpath = target_dir.join(file.mangled_name()?);
 
-            if file.name().ends_with('/') {
+            if file.is_dir() {
                 fs::create_dir_all(&outpath)?;
             } else {
                 if let Some(parent) = outpath.parent() {
@@ -2071,5 +2071,39 @@ mod tests {
             format!("v{}", version_with_v)
         };
         assert_eq!(version_tag_2, "v1.5.2");
+    }
+
+    #[test]
+    fn extract_zip_writes_entries_and_keeps_traversal_inside_target() {
+        use zip::write::SimpleFileOptions;
+
+        let work = TempDir::new().expect("tempdir");
+        let archive_path = work.path().join("release.zip");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&archive_path).expect("create zip"));
+        let options = SimpleFileOptions::default();
+        writer.add_directory("bin/", options).expect("add dir");
+        writer
+            .start_file("bin/terraphim", options)
+            .expect("start file");
+        writer.write_all(b"binary").expect("write file");
+        writer.start_file("../escape", options).expect("start file");
+        writer.write_all(b"outside").expect("write file");
+        writer.finish().expect("finish zip");
+
+        let target = work.path().join("out");
+        fs::create_dir_all(&target).expect("create target");
+        TerraphimUpdater::extract_zip(&archive_path, &target).expect("extract zip");
+
+        assert!(target.join("bin").is_dir());
+        assert_eq!(
+            fs::read(target.join("bin/terraphim")).expect("read entry"),
+            b"binary"
+        );
+        // mangled_name drops the `..` component, so the entry lands in the target.
+        assert_eq!(
+            fs::read(target.join("escape")).expect("read entry"),
+            b"outside"
+        );
+        assert!(!work.path().join("escape").exists());
     }
 }
