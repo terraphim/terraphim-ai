@@ -1005,13 +1005,13 @@ The lock makes the check-and-write atomic between writers; the generation field 
 **Files**: `terraphim_server/src/api.rs`, `lib.rs`
 **Description**: **correction to the earlier draft of this plan** — `terraphim_server/src/api_conversations.rs` is **dead code**: `lib.rs:128-136` never declares `mod api_conversations;`, so its 385 lines of OpenDAL-backed handlers are not compiled. The registered `/conversations*` handlers live in `api.rs` and all take `CONTEXT_MANAGER.lock().await`, whose `ContextManager.conversations_cache` is an in-memory `AHashMap`. Two consequences:
 
-1. **Conversations are in-memory and do not survive a restart.** That is not a column to add — it is a storage change, and it belongs to **Phase 1** (the execution store), not to a `organization_id` column. Phase 1's Step 1.6 must therefore also migrate the conversation cache onto the durable store, keyed by `(organization_id, conversation_id)`.
+1. **Conversations are in-memory and do not survive a restart.** That is not a column to add — it is a storage change, and it belongs to **Phase 1** (the execution store), not to a `organization_id` column. Phase 1's Step 1.7 must therefore also migrate the conversation cache onto the durable store, keyed by `(organization_id, conversation_id)`.
 2. **Org scoping is applied at the query layer**, which does not yet exist for conversations. Apply the authorised organisation and owner when listing documents in the durable store.
 
 Also add `organization_id` and `owner_principal` to the `Conversation` model (`terraphim_types`), and make `ContextManager`'s cache a read-through over the durable store rather than the source of truth.
 **Tests**: cross-org list returns empty; cross-org fetch returns 404, not 403 (no existence leak); a conversation survives a server restart; a conversation written under org A is invisible to org B.
 **Estimated**: 3 days (2 days org scoping + 1 day durable migration, which overlaps Step 1.7).
-**Dependency**: Step 2.3 and Step 1.6.
+**Dependency**: Step 2.3 and Step 1.7.
 
 **Step 2.5 — Permission model (Resource / Action / Role / Policy)**
 **Files**: `terraphim_server/src/workspace/policy.rs`, `store.rs`

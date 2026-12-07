@@ -412,7 +412,7 @@ The plugin table is authoritative — **26 plugins**, 6 of which can never be of
 |-------|----------------|------------------|
 | S1. Durable core on the KV store | Prove generation-checked writes, command-key idempotency, and a cursor event log on the OpenDAL KV substrate (the TinyClaw `CronStore` idiom: one JSON document per entity plus an index document, written whole through `DeviceStorage::fastest_op`). *Originally written as "on SQLite"; superseded by decision Q1 (KV store, no relational schema).* | 3–5 days |
 | S2. better-auth-rust into terraphim_server | Prove `auth_router` merges cleanly, org routes work, and the SQLite dialect path is sound | 2–3 days |
-| S3. Grant engine parity | Implement OpenBot's four-step check + deny-wins + pending-result against the fork's semantics | 3–5 days |
+| S3. Grant decision checks | Exercise [the owner’s 7 December grant decisions](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590#issuecomment-128853) against the real Gitea decision source. Check the matching task, an unrelated task, repeat consumption, chat end and parent revocation. | 3–5 days |
 | S4. ADF projection | Prove workspace documents → TOML → live agent without rewriting ADF | 3–5 days |
 | S5. OpenBot payload-shape probe | Verify the exact **payload shapes** for the semantics Terraphim mirrors (grant, request, rule, memory) from the OpenBot source, not the docs prose. *Originally written as "verify the exact `/v1/*` paths"; superseded by decision Q6 — the paths are Terraphim-native, so the probe is about payloads, not routes.* | 1–2 days |
 
