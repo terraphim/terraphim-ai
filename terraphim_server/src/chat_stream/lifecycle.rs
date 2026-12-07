@@ -106,7 +106,7 @@ impl Drop for Relay {
 fn response(addr: SocketAddr, tokens: u32) -> BodyDataStream {
     let (messages, options) = prompt(tokens);
     let turn = ActiveChats::default().register(None).unwrap();
-    let reply = respond(turn, provider(addr), messages, options);
+    let reply = respond(turn, provider(addr), messages, options, None);
     assert_eq!(reply.headers()[header::CONTENT_TYPE], "text/event-stream");
     reply.into_body().into_data_stream()
 }
@@ -212,6 +212,7 @@ async fn stop_while_backpressured_disconnects_before_the_queue_drains() {
         provider(relay.addr),
         messages,
         opts,
+        None,
     );
     let capacity = events.max_capacity();
     within(Duration::from_secs(120), async {

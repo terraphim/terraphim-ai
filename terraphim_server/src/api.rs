@@ -701,13 +701,22 @@ pub struct ChatResponse {
     pub error: Option<String>,
 }
 
+/// Stream-only HTTP extension. Ordinary Rust and JSON chat clients keep their existing request.
+#[derive(Deserialize)]
+pub(crate) struct ChatWithRoleSearch {
+    #[serde(flatten)]
+    chat: ChatRequest,
+    role_search_query: Option<String>,
+}
+
 /// Handle chat completion via generic LLM client (OpenRouter, Ollama, etc.)
 pub(crate) async fn chat_completion(
     State(app_state): State<AppState>,
     Extension(active): Extension<crate::chat_stream::ActiveChats>,
     headers: HeaderMap,
-    Json(request): Json<ChatRequest>,
+    Json(input): Json<ChatWithRoleSearch>,
 ) -> Result<Response> {
+    let request = input.chat;
     let turn = active.register(request.request_id)?;
     let wants_stream = crate::chat_stream::accepts_events(&headers);
     let role_name = RoleName::new(&request.role);
@@ -882,12 +891,31 @@ pub(crate) async fn chat_completion(
         temperature: request.temperature.or(Some(0.7)),
     };
 
-    if wants_stream && !has_vm_execution && llm_client.supports_chat_stream() {
+    let can_stream = wants_stream && !has_vm_execution && llm_client.supports_chat_stream();
+    let search = if let Some(query) = input.role_search_query {
+        if !can_stream || query.trim().is_empty() || query.chars().count() > 512 {
+            return Err(crate::error::ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                anyhow::anyhow!(
+                    "Role search requires a streaming role and a query of 1–512 characters."
+                ),
+            ));
+        }
+        Some(crate::chat_stream::RoleSearch {
+            query: query.trim().to_string(),
+            role: role_name,
+            config: app_state.config_state,
+        })
+    } else {
+        None
+    };
+    if can_stream {
         return Ok(crate::chat_stream::respond(
             turn,
             llm_client,
             messages_json,
             chat_opts,
+            search,
         ));
     }
 
@@ -2066,6 +2094,15 @@ pub struct AddMessageRequest {
     pub role: Option<String>,
 }
 
+/// HTTP extension of the existing message input for clients preserving a completed tool trace.
+#[derive(Deserialize)]
+pub(crate) struct AddMessageWithTrace {
+    #[serde(flatten)]
+    message: AddMessageRequest,
+    #[serde(default)]
+    role_search_trace: Vec<protocol_engine_events::EngineEvent>,
+}
+
 /// Response for adding a message
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AddMessageResponse {
@@ -2251,12 +2288,13 @@ pub(crate) async fn get_conversation(
 /// Add a message to a conversation
 pub(crate) async fn add_message_to_conversation(
     Path(conversation_id): Path<String>,
-    Json(request): Json<AddMessageRequest>,
+    Json(input): Json<AddMessageWithTrace>,
 ) -> Result<Json<AddMessageResponse>> {
     let conv_id = ConversationId::from_string(conversation_id);
+    let request = input.message;
     let role = request.role.unwrap_or_else(|| "user".to_string());
 
-    let message = if role == "user" {
+    let mut message = if role == "user" {
         terraphim_types::ChatMessage::user(request.content)
     } else if role == "assistant" {
         terraphim_types::ChatMessage::assistant(request.content, None)
@@ -2270,6 +2308,15 @@ pub(crate) async fn add_message_to_conversation(
         }));
     };
 
+    if !input.role_search_trace.is_empty() {
+        if role != "assistant" {
+            return Err(crate::error::ApiError(
+                StatusCode::BAD_REQUEST,
+                anyhow::anyhow!("Tool traces belong to completed assistant messages."),
+            ));
+        }
+        message.add_context(crate::chat_stream::stored_trace(&input.role_search_trace)?);
+    }
     let mut manager = CONTEXT_MANAGER.lock().await;
     match manager.add_message(&conv_id, message) {
         Ok(message_id) => Ok(Json(AddMessageResponse {

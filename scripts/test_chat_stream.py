@@ -13,7 +13,11 @@ def main():
     parser.add_argument("base_url", help="Loopback URL of the Terraphim server")
     parser.add_argument("role", help="Configured role with a streaming chat model")
     parser.add_argument("--expect-model", help="Exact provider model expected in the JSON reply")
+    parser.add_argument("--role-search", help="Term present in this disposable role's indexed Markdown")
+    parser.add_argument("--record-search", help="Write the live contract events as JSON Lines")
     args = parser.parse_args()
+    if args.record_search and not args.role_search:
+        parser.error("--record-search needs --role-search")
     base = args.base_url.rstrip("/")
 
     def post(path, body, accept="application/json"):
@@ -71,6 +75,54 @@ def main():
         assert reply["status"] == "success" and reply["message"].strip(), reply
         if args.expect_model:
             assert reply["model_used"] == args.expect_model, reply["model_used"]
+    if args.role_search:
+        with post("/documents/search", {"role": args.role, "search_term": args.role_search, "limit": 5}) as response:
+            titles = [row["title"][:160] for row in json.load(response)["results"]][:5]
+        assert titles, "Index at least one matching Markdown document in the disposable role"
+        request = completion("Summarise the attached search results in one sentence.", 80, str(uuid.uuid4()))
+        request["role_search_query"] = args.role_search
+        with post("/chat", request, "text/event-stream") as response:
+            frames = [json.loads(line[5:]) for line in response if line.startswith(b"data:")]
+        assert frames[-1].get("status") == "success" and frames[-1].get("done") is True, frames[-1]
+        events = [frame["event"] for frame in frames]
+        start, requested, running, done, *replies, end = events
+        assert start["type"] == "message_start" and start["role"] == "assistant"
+        assert requested["type"] == "tool_call_requested" and args.role in requested["title"]
+        assert running == {"type": "tool_call_running", "id": requested["id"]}
+        assert done == {"type": "tool_call_done", "id": requested["id"], "output": "\n".join(titles)}
+        assert replies and all(delta["type"] == "message_delta" and delta["id"] == start["id"] for delta in replies)
+        assert "".join(delta["text"] for delta in replies).strip()
+        assert end == {"type": "message_end", "id": start["id"]}
+        with post("/conversations", {"role": args.role, "title": "Disposable role search trace"}) as response:
+            conversation = json.load(response)["conversation_id"]
+        trace = [requested, running, done]
+        answer = "".join(delta["text"] for delta in replies)
+        with post(f"/conversations/{conversation}/messages",
+                  {"role": "assistant", "content": answer, "role_search_trace": trace}) as response:
+            assert json.load(response)["message_id"]
+        with urlopen(f"{base}/conversations/{conversation}", timeout=10) as response:
+            message, = json.load(response)["conversation"]["messages"]
+            context, = message["context_items"]
+            assert context["metadata"]["format"] == "terraphim.role-search-trace.v1"
+            assert message["content"] == answer and json.loads(context["content"]) == trace
+        for incorrect_role, incorrect_trace in (("user", trace), ("assistant", [requested, done])):
+            try:
+                with post(f"/conversations/{conversation}/messages",
+                          {"role": incorrect_role, "content": "Invalid trace", "role_search_trace": incorrect_trace}):
+                    raise AssertionError("Accepted invalid message trace")
+            except HTTPError as error:
+                assert error.code == 400, error.code
+        if args.record_search:
+            with open(args.record_search, "x", encoding="utf-8") as recording:
+                for event in events:
+                    recording.write(json.dumps(event, ensure_ascii=False) + "\n")
+        print(f"Real role search returned {len(titles)} indexed documents and {len(replies)} provider deltas.")
+        for invalid in ("", "x" * 513):
+            try:
+                with post("/chat", {**request, "role_search_query": invalid}, "text/event-stream"):
+                    raise AssertionError("Accepted an invalid role search")
+            except HTTPError as error:
+                assert error.code == 422, error.code
     print("Pre-cancellation and existing JSON client passed.")
 
 
