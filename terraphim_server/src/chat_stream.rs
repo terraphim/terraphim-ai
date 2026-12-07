@@ -1,4 +1,7 @@
 //! Per-request chat cancellation and delivery of provider deltas as SSE.
+mod role_search;
+pub(crate) use role_search::{RoleSearch, stored_trace};
+
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -9,6 +12,7 @@ use axum::extract::{ConnectInfo, Extension, Json};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response, Sse, sse::Event};
 use futures_util::stream;
+use protocol_engine_events::EngineEvent;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use terraphim_service::llm::{ChatOptions, LlmClient};
@@ -151,8 +155,9 @@ pub(crate) fn respond(
     llm: Arc<dyn LlmClient>,
     messages: Vec<Value>,
     opts: ChatOptions,
+    search: Option<RoleSearch>,
 ) -> Response {
-    let rx = stream_events(turn, llm, messages, opts);
+    let rx = stream_events(turn, llm, messages, opts, search);
     let events = stream::unfold(rx, |mut rx| async {
         let value = rx.recv().await?;
         Some((
@@ -166,22 +171,50 @@ pub(crate) fn respond(
 fn stream_events(
     turn: Turn,
     llm: Arc<dyn LlmClient>,
-    messages: Vec<Value>,
+    mut messages: Vec<Value>,
     opts: ChatOptions,
+    search: Option<RoleSearch>,
 ) -> mpsc::Receiver<Value> {
     let (tx, rx) = mpsc::channel(4);
     tokio::spawn(async move {
+        // Only the opt-in response includes the published transcript vocabulary.
+        let message_id = search.as_ref().map(|_| Uuid::new_v4().to_string());
         let generate = async {
+            if let Some(id) = &message_id {
+                tx.send(json!({"event": EngineEvent::MessageStart { id: id.clone(), role: "assistant".into() }}))
+                    .await.map_err(|_| "Client disconnected")?;
+            }
+            if let Some(search) = search {
+                let reference = search.run(&tx).await?;
+                let position = messages
+                    .iter()
+                    .rposition(|message| message["role"] == "user")
+                    .unwrap_or(messages.len());
+                messages.insert(position, reference);
+            }
             log::debug!("Chat stream opening upstream");
-            let mut upstream = llm.chat_completion_stream(messages, opts).await?;
+            let mut upstream = llm
+                .chat_completion_stream(messages, opts)
+                .await
+                .map_err(|_| "The provider interrupted the reply")?;
             // Reserve capacity before asking the provider for another delta.
             while let Ok(permit) = tx.reserve().await {
-                let Some(delta) = upstream.next_delta().await? else {
+                let Some(delta) = upstream
+                    .next_delta()
+                    .await
+                    .map_err(|_| "The provider interrupted the reply")?
+                else {
                     break;
                 };
-                permit.send(json!({"delta": delta}));
+                let frame = match &message_id {
+                    Some(id) => {
+                        json!({"event": EngineEvent::MessageDelta { id: id.clone(), text: delta }})
+                    }
+                    None => json!({"delta": delta}),
+                };
+                permit.send(frame);
             }
-            Ok::<(), terraphim_service::ServiceError>(())
+            Ok::<(), &'static str>(())
         };
         let terminal = tokio::select! {
             biased;
@@ -196,9 +229,12 @@ fn stream_events(
             result = generate => match result {
                 Ok(()) => {
                     log::info!("Chat stream completed");
-                    json!({"status":"success","done":true})
+                    match &message_id {
+                        Some(id) => json!({"status":"success","done":true,"event":EngineEvent::MessageEnd { id: id.clone() }}),
+                        None => json!({"status":"success","done":true}),
+                    }
                 },
-                Err(_) => json!({"status":"error","done":true,"error":"The provider interrupted the reply"}),
+                Err(reason) => json!({"status":"error","done":true,"error":reason}),
             }
         };
         drop(turn);

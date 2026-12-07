@@ -9254,6 +9254,7 @@ dependencies = [
  "log",
  "mime_guess",
  "portpicker",
+ "protocol-engine-events",
  "rand 0.10.2",
  "regex",
  "reqwest 0.12.28",
