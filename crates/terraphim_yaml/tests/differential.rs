@@ -152,6 +152,11 @@ const DOCUMENTS: &[&str] = &[
     "{a: 1, a: 1}",
     "key: [a, b]\nother: {c: d}\n",
     "!Tagged\na: 1\n",
+    // Tags on keys and items inside a tagged collection are their own.
+    "!Outer\n!Key x: y\n",
+    "v: !Outer {!Key x: y, plain: !Val z}\n",
+    "!Outer [!Item a, b]\n",
+    "!Outer\n? !Key [1, 2]\n: v\n",
     "x: !Variant {a: 1}\n",
     "x: !Variant [1, 2]\n",
     "x: !!map {a: 1}\n",

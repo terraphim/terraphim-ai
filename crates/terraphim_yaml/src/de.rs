@@ -160,7 +160,6 @@ impl<'a, 'p> Deserializer<'a, 'p> {
             entries: entries.iter().collect::<Vec<_>>().into_iter(),
             path: self.path,
             remaining_depth: depth,
-            key_enum: self.current_enum.clone(),
             len: 0,
             value: None,
             key: None,
@@ -191,7 +190,6 @@ impl<'a, 'p> Deserializer<'a, 'p> {
             entries: Vec::new().into_iter(),
             path: self.path,
             remaining_depth: self.remaining_depth,
-            key_enum: None,
             len: 0,
             value: None,
             key: None,
@@ -602,8 +600,6 @@ struct MapAccess<'a, 'p> {
     entries: std::vec::IntoIter<(&'a Yaml<'a>, &'a Yaml<'a>)>,
     path: Path<'p>,
     remaining_depth: u8,
-    /// Keys are read with the mapping's own enum state, as `serde_yaml` does.
-    key_enum: Option<CurrentEnum>,
     len: usize,
     value: Option<&'a Yaml<'a>>,
     key: Option<&'a str>,
@@ -626,7 +622,10 @@ impl<'de> de::MapAccess<'de> for MapAccess<'_, '_> {
             node: Some(key),
             path: self.path,
             remaining_depth: self.remaining_depth,
-            current_enum: self.key_enum.clone(),
+            // serde_yaml clears the enum state when it consumes the
+            // mapping's start event (`next_event_mark`), so keys inside a
+            // `!Tag`ged mapping keep their own tags.
+            current_enum: None,
         };
         seed.deserialize(&mut key_de).map(Some)
     }
