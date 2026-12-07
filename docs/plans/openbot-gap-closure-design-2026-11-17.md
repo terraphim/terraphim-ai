@@ -1,6 +1,6 @@
 # Implementation Plan: Closing the OpenBot Capability Gap in Terraphim
 
-**Status**: Draft (awaiting gate review)
+**Status**: Design recorded on 17 November. The repository edition reconciles superseded SQL instructions with the recorded KV decision. See [the programme epic](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3585) for current delivery status.
 **Research Doc**: [openbot-gap-closure-research-2026-11-17.md](openbot-gap-closure-research-2026-11-17.md)
 **Author**: Kairo (Terraphim)
 **Date**: 2026-11-17
@@ -18,7 +18,7 @@ Eight research questions were answered on 17 November. Q5 was recorded as an ass
 | Q1 | The durable execution core is a **new crate `terraphim_execution` in `terraphim-ai`**, using the **OpenDAL KV one-document-per-execution idiom** (TinyClaw's `CronStore` pattern) plus **`terraphim_lockfile`'s flock lease**. One write commits an execution's state and its event log together — no SQL transaction, no new dependency, no schema. |
 | Q2 | The **workspace domain also lives on the KV store** — organisations, members, invitations, capabilities, bots, grants, requests, rules and usage are all JSON documents under `workspace/{org}/…`. `better-auth-rust` keeps sqlx for **authentication only**. A `WorkspaceIdentity` facade mirrors membership mutations into KV; the KV document is written first and reverted if the auth service fails. |
 | Q3 | **Single-node for v1**, with the document shape carrying takeover from day one (`owner` + `generation`); only the lease changes when multi-node arrives. |
-| Q4 | **ADF stays TOML.** The workspace projects rows → TOML and reads TOML back; the orchestrator's config loader is not rewritten. A hand-edited TOML wins over a stale projection. |
+| Q4 | **ADF stays TOML.** The workspace projects bot documents → TOML and reads TOML back; the orchestrator's config loader is not rewritten. A hand-edited TOML wins over a stale projection. |
 | Q5 | Grants implemented **exactly** — deny beats every allow in any order, scopes `once`/`chat`/`lifetime`, revocation cascades. *Assumed: this question timed out unanswered, and deny-wins is a safety property, so strict is the working default until confirmed.* |
 | Q6 | **Terraphim-native `/workspace/...` paths**, not OpenBot's `/v1`. Semantics are mirrored; the paths are Terraphim's own. |
 | Q7 | **No Redis.** A SQLite/in-memory session-store shim lives in `terraphim_server`; the upstream `SessionStore` trait is better-auth-rust #10. |
@@ -122,7 +122,7 @@ Code Mode, Computers, Apps/OAuth grants, Vaults/secret providers, Channels (alre
                         │          │           └─────────┬──────────┘  │
                         │          │                     │             │
                         │  ┌───────▼─────────────────────▼──────────┐  │
-                        │  │  WorkspaceStore (sqlx, SQLite+PG)     │  │
+                        │  │  WorkspaceStore (OpenDAL KV)          │  │
                         │  │  org, member, bot, grant, request,    │  │
                         │  │  rule, audit, usage, budget            │  │
                         │  └───────────────────────────────────────┘  │
@@ -155,9 +155,9 @@ Code Mode, Computers, Apps/OAuth grants, Vaults/secret providers, Channels (alre
 **Phase 1 — durable execution:**
 ```
 Command(command_key, payload)
-  → claim command_key (guarded insert; different body hash → 409)
+  → claim the command-key document under its lease (different body hash → 409)
   → load execution; verify generation == expected
-  → apply state change + append events (same transaction)
+  → write the new state and events together in one execution document
   → return receipt {execution_id, command_key, sequence}
 
 Observer: GET /workspace/executions/{id}/observe?after=<cursor>
@@ -190,7 +190,7 @@ Bot calls capability(action, target, arguments)
 | **Multi-entity commits use a write-ahead intent**, not SQL transactions | Phase 4 requires the decision, grant, rule, audit row and notice to commit *together*. A per-execution document cannot span those entities, and a KV store has no multi-key transaction. The request document therefore carries a `commit_intent` listing the keys to write: the writer records the intent (one atomic write), writes each target, then clears it. A crash leaves a non-empty intent, which any reader replays — idempotent because each target write is a full overwrite. | SQL transactions (rejected with the substrate above); best-effort sequential writes with no recovery (loses work on crash, which is the exact failure OpenBot's F03 checks) |
 | **SQLite only for v1; the server refuses a Postgres URL at startup with a clear message** | **Decided by Alex, 2026-11-17.** Preserves single-binary self-hosting (Terraphim's structural advantage over OpenBot, which mandates PostgreSQL + object storage) — **and** better-auth-rust's Postgres repository arms are `todo!()` panics (147 of 183 across 17 files), so a Postgres workspace would panic on the first organisation write. Refusing the URL at startup turns a latent panic into a legible error. The arms are tracked upstream as `terraphim/better-auth-rust#11` | Postgres-only (forfeits the differentiator *and* panics); "SQLite + Postgres both working now" (would require implementing 147 arms in a different repository — a separate workstream, not a phase of this plan); accepting a Postgres URL and hoping (a silent panic on first write is worse than a refusal) |
 | Port the fork's **invariants**, not its code | The Go code is the normative spec and is battle-tested; a Rust port must be independently reviewed anyway, and a mechanical translation would import Go-specific concurrency assumptions | Mechanical port (imports unexamined assumptions); ignore the fork (loses proven failure semantics — fail-open leases, whole-undo revocation) |
-| **Projection** for ADF (workspace rows → TOML → live agent) | ADF's config model is load-bearing across 20+ task branches; rewriting it is unbounded risk | Rewrite ADF to read from the DB (touches the orchestrator's core); dual-write both (divergence) |
+| **Projection** for ADF (workspace documents → TOML → live agent) | ADF's config model is load-bearing across 20+ task branches; rewriting it is unbounded risk | Rewrite ADF to read from the DB (touches the orchestrator's core); dual-write both (divergence) |
 | **Terraphim-native `/workspace/...` paths** — `/workspace/orgs/…`, `/workspace/bots/…`, `/workspace/requests/…`, `/workspace/executions/…` | **Decided by Alex, 2026-11-17.** Terraphim is not OpenBot and should not wear its paths — mirroring them would imply a compatibility that does not exist and would couple the namespace to another product. The **semantics** are mirrored (four-step capability check, deny-wins grants, pending-result contract, `for:` memory tags); the *paths* are Terraphim's own, under one `/workspace` namespace that cannot collide with the existing unversioned routes | Mirror OpenBot's `/v1` paths (implies a compatibility Terraphim does not have); scatter the routes across the root (collides with the existing `/documents`, `/chat`, `/conversations` surface and makes the workspace indistinguishable from the config plane) |
 | Adopt OpenBot's plugin-off contract (`503 FeatureUnavailable`) | Small, high-leverage convention that makes capability negotiation honest; the OpenAPI document does not change when a feature is off | Per-feature 404s (clients cannot distinguish "off" from "wrong URL") |
 | **No Redis.** better-auth-rust's `AuthService::new` takes the *concrete* `RedisSessionStore`, and no `SessionStore` trait exists, so wiring it as-is would add a Redis dependency to a product whose differentiator is single-binary self-hosting. Upstream a `SessionStore` trait with a SQLite-backed and an in-memory implementation; until that lands, the workspace ships a **shim session store** in `terraphim_server` that satisfies the same surface. | Redis dependency (forfeits the differentiator that OpenBot itself cannot offer — it mandates PostgreSQL *and* object storage); reimplementing auth (discards 781 tested paths) | Accepting Redis (forfeits the differentiator that OpenBot itself cannot offer — it mandates PostgreSQL *and* object storage); reimplementing auth (discards 781 tested paths) |
@@ -242,7 +242,7 @@ Bot calls capability(action, target, arguments)
 | `crates/terraphim_execution/Cargo.toml` | New crate: durable execution primitives |
 | `crates/terraphim_execution/src/lib.rs` | Crate root; re-exports |
 | `crates/terraphim_execution/src/types.rs` | `ExecutionId`, `CommandKey`, `Generation`, `ExecutionEvent`, `Cursor` |
-| `crates/terraphim_execution/src/store.rs` | `ExecutionStore` trait + SQLite/Postgres impl |
+| `crates/terraphim_execution/src/store.rs` | ExecutionStore trait and OpenDAL KV implementation |
 | `crates/terraphim_execution/src/error.rs` | `ExecutionError` |
 | `crates/terraphim_execution/src/command.rs` | Command-key idempotency: claim, replay, conflict |
 | `crates/terraphim_execution/src/events.rs` | Append-only event log + cursor pagination |
@@ -261,17 +261,15 @@ Bot calls capability(action, target, arguments)
 | `terraphim_server/src/workspace/usage.rs` | `/workspace/orgs/{org_id}/usage`, `/workspace/orgs/{org_id}/budgets` |
 | `terraphim_server/src/workspace/capability.rs` | The four-step capability check |
 | `terraphim_server/src/workspace/memory.rs` | Bot memory view + `for:` visibility tags |
-| `terraphim_server/src/workspace/adf_projection.rs` | Workspace bot rows → ADF TOML |
+| `terraphim_server/src/workspace/adf_projection.rs` | Workspace bot documents → ADF TOML |
 | `terraphim_server/src/identity/mod.rs` | better-auth-rust wiring |
-| `terraphim_server/migrations/0001_workspace.sql` | SQLite workspace schema |
-| `terraphim_server/migrations/0001_workspace.pg.sql` | Postgres workspace schema |
 
 ### Modified Files
 
 | File | Changes |
 |------|---------|
 | `Cargo.toml` (workspace) | `crates/*` glob already covers the new crate; no change needed |
-| `terraphim_server/Cargo.toml` | Add `terraphim_execution` (path), `better-auth-rust` (path or registry), `sqlx` (sqlite+postgres) |
+| `terraphim_server/Cargo.toml` | Add `terraphim_execution` and `better-auth-rust`; the existing persistence service supplies the workspace KV store. |
 | `terraphim_server/src/lib.rs` | Merge `workspace::create_router()`; extend `AppState` with `workspace_store`, `execution_store`; add `Principal` layer |
 | `terraphim_server/src/api_conversations.rs` | Add `org_id` + `owner_principal` columns; scope list queries by org |
 | `terraphim_server/src/workflows/mod.rs` | Replace `RwLock<HashMap>` session map with `ExecutionStore`; keep the type alias as a thin shim during migration |
@@ -331,7 +329,7 @@ pub struct ExecutionEvent {
 }
 
 /// The kinds of event the log records. The set is open; new kinds must
-/// append, never renumber, because persisted rows carry the kind.
+/// append, never renumber, because persisted documents carry the kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
@@ -425,7 +423,7 @@ pub trait ExecutionStore: Send + Sync {
 
     /// Apply a state change guarded by the generation check.
     ///
-    /// The update and the appended events commit in one transaction. If the
+    /// The update and appended events are persisted in one document write. If the
     /// stored generation differs from `expected`, the write is refused —
     /// this is what stops a previous owner from advancing the new owner's
     /// state.
@@ -693,8 +691,8 @@ pub enum ExecutionError {
     Locked,
     #[error("execution is closed")]
     Closed,
-    #[error("database error")]
-    Database(#[from] sqlx::Error),
+    #[error("persistence error")]
+    Persistence(#[from] opendal::Error),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -767,7 +765,7 @@ All routes under `/workspace` accept a user token or session cookie and are **or
 | `claim_command_is_replayed_for_same_payload` | `command.rs` | Same key + same payload → `Replayed` |
 | `claim_command_conflicts_for_different_payload` | `command.rs` | Same key + different payload → `Conflict` |
 | `commit_rejects_stale_generation` | `store.rs` | Expected generation ≠ stored → `GenerationMismatch`, no write |
-| `commit_appends_events_atomically_with_state` | `store.rs` | A failed event insert rolls back the state change |
+| `commit_appends_events_atomically_with_state` | `store.rs` | An unsuccessful document replacement leaves both state and event history at their previous values. |
 | `events_after_returns_ordered_gapless_sequence` | `events.rs` | Sequences are 1..n with no gaps |
 | `cursor_roundtrips` | `types.rs` | Encode/decode a cursor |
 | `deny_overrides` | `policy.rs` | A deny rule wins over any allow in the same policy |
@@ -802,7 +800,7 @@ All routes under `/workspace` accept a user token or session cookie and are **or
 | `mcp_tool_call_refused_without_grant` | `terraphim-clients/crates/terraphim_mcp_server/tests/` | A tool call from an unscoped agent is refused naming the missing grant |
 | `bot_creation_projects_to_adf_toml` | `terraphim_server/tests/projection.rs` | A created bot renders valid ADF TOML |
 | `request_answer_commits_atomically` | `terraphim_server/tests/requests.rs` | decision + grant + audit + notice all-or-nothing |
-| `sqlite_and_postgres_migrations_agree` | `terraphim_execution/tests/parity.rs` | Same schema, same rows, both dialects |
+| `execution_document_reopens_with_state_and_events` | `terraphim_execution/tests/persistence.rs` | Reopen the OpenDAL-backed store and verify the persisted generation and event sequence together. |
 
 ### Property Tests
 
@@ -836,7 +834,7 @@ proptest! {
 
 **Files**: none (process).
 **Description**:
-1. ~~Alex answers research open questions 1–6.~~ **Done — all nine answered 2026-11-17** (see *Decisions taken* above).
+1. Eight design questions were answered on 17 November. The outstanding confirmation for grant semantics is tracked in [core #3590](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590).
 2. **Track the programme in Gitea via `gtr`** — one issue per phase, plus a scope issue for the deliberately excluded capabilities. Every Avoid-At-All-Cost marker names a real issue (`owner/repo#issue`); **no `General:` markers remain**. This gate item is tracked as `terraphim/terraphim-ai#3592`.
 3. Correct `openbot-vs-terraphim-gap-2026-11-13.md` (AG-UI item and OpenBot architecture description are wrong).
 4. Run spikes S1 and S2 in parallel.
@@ -971,7 +969,7 @@ The lock makes the check-and-write atomic between writers; the generation field 
 **Description**: two verified defects must be closed before the identity spine is merged.
 
 1. **SCIM tenant isolation.** Keep SCIM disabled until the identity service enforces organisation-bound provisioning credentials, requires a provisioning role and passes cross-organisation isolation tests. Make the SCIM router independently selectable so that other authentication routes remain available. [better-auth-rust #9](https://git.terraphim.cloud/terraphim/better-auth-rust/issues/9)
-2. **Postgres arms panic.** 147 of 183 `Database::PostgreSQL` match arms across `src/db/repositories/` are `todo!()`. The workspace ships SQLite for v1 (see Key Design Decisions), so this is not a v1 blocker — but the failure mode must not be reachable: the server must **reject a Postgres `DATABASE_URL` at startup with a clear error** rather than accepting it and panicking on the first organization write.
+2. **Postgres arms panic.** 147 of 183 `Database::PostgreSQL` match arms across `src/db/repositories/` are `todo!()`. The authentication service ships SQLite for v1 (see Key Design Decisions), so this is not a v1 blocker — but the failure mode must not be reachable: the server must **reject a Postgres `DATABASE_URL` at startup with a clear error** rather than accepting it and panicking on the first organization write.
 
 **Tests**: a SCIM request with a valid token from org A against org B's path is refused (401/403); a SCIM request without a provisioning role is refused; the server refuses to start with a Postgres URL and names the reason.
 **Estimated**: 2 days (1 day upstream fix + 1 day guard and exclusion).
@@ -1003,7 +1001,7 @@ Also add `organization_id` and `owner_principal` to the `Conversation` model (`t
 **Dependency**: Step 2.3 and Step 1.6.
 
 **Step 2.5 — Permission model (Resource / Action / Role / Policy)**
-**Files**: `terraphim_server/src/workspace/policy.rs`, `store.rs`, migrations
+**Files**: `terraphim_server/src/workspace/policy.rs`, `store.rs`
 **Description**: port OpenBot's `ability`-library model, not its TypeScript implementation: **Resource** (kind + actions + path, discoverable at `GET /workspace/orgs/{org_id}/resources`), **Rule** (`Allow`/`Deny` over actions × resources, optionally conditioned), **Policy** (a tree of rules giving one answer: allow/deny/no-answer), **Role** (a named policy; orgs may add their own). Serialised shape `{"_tag":"Rules","algorithm":"denyOverrides","rules":[...]}` so a policy can be stored and transported as JSON.
 
 Check order, exactly: (1) the **platform ceiling** — deny rules only, applying in every organisation; (2) the **member policy** — the member's roles plus their own member policy; (3) the **token policy**, when the caller uses a user token. "A deny anywhere means no." The member policy and the token policy must *also* allow the call. **With no answer, the answer is no** — fail-closed.
@@ -1012,14 +1010,14 @@ Check order, exactly: (1) the **platform ceiling** — deny rules only, applying
 
 **Lists apply the policy as a condition in the database query itself** — a deny rule on one resource hides it from the list too, and a list the caller may not read is *empty*, not forbidden. Creating a resource still needs `write` on the full scope of that kind; list filtering never grants write.
 
-`better-auth-rust` already has `capabilities` and `user_capabilities` tables and a `Capability{resource, action, conditions}` type — reuse those tables rather than adding parallel ones, and map `CapabilityAction` (Read/Write/Delete/Execute/Admin) onto OpenBot's action names.
+Reuse the `Capability{resource, action, conditions}` vocabulary from better-auth-rust and map `CapabilityAction` onto the workspace action names. Workspace capability records are KV documents. Only the authentication service owns SQL tables.
 **Tests**: deny-overrides; a policy with no answer refuses; the platform ceiling cannot be overridden by an org role; a token cannot exceed its member; removing a role strips it from that member's tokens; a list with a deny rule on one row hides that row and returns the rest empty; the policy is re-read per check (a role change takes effect on the next call).
 **Estimated**: 4 days.
 **Dependency**: Step 2.5.
 
 **Step 2.6 — Audit trail**
 **Files**: `terraphim_server/src/workspace/audit.rs`
-**Description**: `audit_log` table; record permitted, refused and failed actions with actor, subject, and the rule that caused a refusal.
+**Description**: record permitted, refused and failed actions as audit documents, including actor, subject and the rule responsible for a refusal.
 **Tests**: a refusal carries the causing rule; an allowed write is queryable by actor.
 **Estimated**: 1 day.
 **Dependency**: Step 2.5.
@@ -1029,15 +1027,15 @@ Check order, exactly: (1) the **platform ceiling** — deny rules only, applying
 ### Phase 3 — Workspace shell
 
 **Step 3.1 — Bot model and routes**
-**Files**: `terraphim_server/src/workspace/bots.rs`, `store.rs`, migrations
-**Description**: `bot` table (id, organization_id, owner_principal, name, role, instructions, model, persona, skill_chain, capabilities, budget_monthly_cents, archived_at, revision). `GET/POST /workspace/bots`, `GET/PATCH /workspace/bots/{id}`, archive. Fields map 1:1 onto ADF's `AgentDefinition` so the projection is lossless.
+**Files**: `terraphim_server/src/workspace/bots.rs`, `store.rs`
+**Description**: `bot` document (id, organization_id, owner_principal, name, role, instructions, model, persona, skill_chain, capabilities, budget_monthly_cents, archived_at, revision). `GET/POST /workspace/bots`, `GET/PATCH /workspace/bots/{id}`, archive. Fields map 1:1 onto ADF's `AgentDefinition` so the projection is lossless.
 **Tests**: CRUD; archive cascades to owned bots; revision increments; `expected` mismatch → 409.
 **Estimated**: 3 days.
 **Dependency**: Phase 2.
 
 **Step 3.2 — ADF projection (decided 2026-11-17: ADF stays TOML)**
 **Files**: `terraphim_server/src/workspace/adf_projection.rs`
-**Description**: render workspace bot rows into an ADF TOML fragment; write it to the ADF config directory; the orchestrator's existing `include` glob picks it up. Bidirectional: read `AgentDefinition` back into rows so an operator-authored TOML agent is visible in the workspace. **The orchestrator's config loader is not rewritten** — its model is load-bearing across 20+ task branches.
+**Description**: render workspace bot documents into an ADF TOML fragment; write it to the ADF config directory; the orchestrator's existing `include` glob picks it up. Bidirectional: read `AgentDefinition` back into rows so an operator-authored TOML agent is visible in the workspace. **The orchestrator's config loader is not rewritten** — its model is load-bearing across 20+ task branches.
 
 **Precedence, stated so it cannot drift**: a **hand-edited TOML wins over a stale projection**. Each projected file records the content hash it was generated from; on the next projection a file whose hash still matches is regenerated, while a file an operator has edited is **left alone** and the divergence is surfaced in the workspace rather than silently overwritten. Operators must not lose work to a projection.
 **Tests**: a created bot renders valid TOML that `OrchestratorConfig::from_file` accepts; an operator-authored TOML agent appears in `GET /workspace/bots` marked as operator-managed; **a hand-edited projected file is never overwritten** and the divergence is reported; regenerating an unmodified projected file is idempotent.
@@ -1088,8 +1086,8 @@ Check order, exactly: (1) the **platform ceiling** — deny rules only, applying
 **Dependency**: Step 4.1.
 
 **Step 4.3 — Requests and the decider chain**
-**Files**: `terraphim_server/src/workspace/requests.rs`, migrations
-**Description**: `request` table (id, bot_id, capability, status, revision, expires_at, decider_principal, chat). The owner chain is `person → top bot → … → bot`; a request travels **up** the chain, not the way the work came. A decider can only allow what it may do itself — if it lacks the capability, the request escalates further with its support. Answering commits decision + grant + rule + audit + notice together.
+**Files**: `terraphim_server/src/workspace/requests.rs`
+**Description**: `request` document (id, bot_id, capability, status, revision, expires_at, decider_principal, chat). The owner chain is `person → top bot → … → bot`; a request travels **up** the chain, not the way the work came. A decider can only allow what it may do itself — if it lacks the capability, the request escalates further with its support. Answering commits decision + grant + rule + audit + notice together.
 **Tests**: the request unit tests; escalation when the decider lacks the capability; a request nobody answers is denied after the org's timeout (default 24h).
 **Estimated**: 5 days.
 **Dependency**: Step 4.2.
@@ -1109,7 +1107,7 @@ Check order, exactly: (1) the **platform ceiling** — deny rules only, applying
 **Dependency**: Step 4.2.
 
 **Step 4.6 — Usage and budgets in micro-USD**
-**Files**: `terraphim_server/src/workspace/usage.rs`, `migrations`
+**Files**: `terraphim_server/src/workspace/usage.rs`
 **Description**: `usage_event` (id, organization_id, member_id, bot_id, user_token_id, chat_id, execution_id, source ∈ {turn, compaction, judge, bot_memory, other}, status ∈ {pending, confirmed, unknown}, tokens, cost_micros, reserved_micros, estimated_micros) and `budget` (scope: organization|member|bot|user_token, period: day|month, limit_micros).
 
 **Failure surface reuses the house vocabulary**: capability denials classify as `ExitClass::PolicyDenied` (a grant or rule denied it) or `ExitClass::DangerDenied`; a policy that cannot be parsed is `PolicyPoisoned`; a disabled capability is `FeatureOff`; contention is `ConcurrencyLost`; a budget stop is `BudgetMissing`. `terraphim_build::remedy_for` with `kg/remedies.json` supplies the remedy catalogue. The workspace's sealed error records therefore read the same way as the build wrapper's. Unknown usage is `null`, never zero. An estimate is reserved before the call and kept as `estimated_micros` after. A confirmed receipt never charges twice. The metering interface is defined **independently** of `terraphim-llm-proxy`, with an adapter that maps the proxy's `BudgetManager` onto it.
@@ -1137,10 +1135,10 @@ Check order, exactly: (1) the **platform ceiling** — deny rules only, applying
 
 | Phase | Rollback |
 |-------|----------|
-| 1 | The `WorkflowSessions` alias is retained for one release as a shim behind a feature flag `TERRAPHIM_EXECUTION_DURABLE=false`. Reverting the flag restores the in-memory path; the durable tables are left in place (no data loss risk) and drained by a migration later. |
+| 1 | The `WorkflowSessions` alias is retained for one release as a shim behind a feature flag `TERRAPHIM_EXECUTION_DURABLE=false`. Reverting the flag restores the in-memory path; existing execution documents are retained and can be read when the durable path is re-enabled. |
 | 2 | Identity is additive: `/auth/*` routes are new and do not shadow existing ones. Rollback = remove the merge and the `Principal` layer; no existing route changes behaviour unless it was org-scoped, in which case the scope filter is behind `TERRAPHIM_ORG_SCOPE=false`. |
 | 3 | Bot routes are new. The ADF projection writes only to a dedicated `adf/projected/` directory that the orchestrator's `include` glob points at; rollback = remove the include line. Hand-authored TOML is never touched. |
-| 4 | Grants, requests and rules are new tables and new routes. Rollback = disable the feature in the feature registry; the routes then answer 503 `FeatureUnavailable` rather than disappearing, so clients keep a stable contract. Usage metering can be disabled independently (`TERRAPHIM_METERING=false`) with the server falling back to no metering rather than to estimated charges. |
+| 4 | Grants, requests and rules are new KV documents and new routes. Rollback = disable the feature in the feature registry; the routes then answer 503 `FeatureUnavailable` rather than disappearing, so clients keep a stable contract. Usage metering can be disabled independently (`TERRAPHIM_METERING=false`) with the server falling back to no metering rather than to estimated charges. |
 
 **Feature flags** (all default-on except where noted):
 - `TERRAPHIM_EXECUTION_DURABLE` — durable execution vs in-memory (default: on after phase 1 ships)
@@ -1169,7 +1167,7 @@ Each is a JSON document in the same idiom as phase 1's execution document, with 
 ### Data Migration
 
 1. **Conversations** (phase 2): existing conversations have no organization. Assign them to a configurable `DEFAULT_ORGANIZATION_ID` (a single bootstrap org created by the setup program) and set `owner_principal` to the setup admin. No row is deleted.
-2. **Existing ADF agents** (phase 3): read every `AgentDefinition` from the orchestrator's TOML and project it into `bot` rows marked `managed_by = 'adf_config'`. The projection then treats it as operator-managed and never overwrites it. This preserves the existing fleet with zero downtime.
+2. **Existing ADF agents** (phase 3): read every `AgentDefinition` from the orchestrator's TOML and project it into `bot` documents marked `managed_by = 'adf_config'`. The projection then treats it as operator-managed and never overwrites it. This preserves the existing fleet with zero downtime.
 3. **Existing grants**: none exist. No migration.
 
 ### Setup gate
@@ -1257,12 +1255,12 @@ Mirror OpenBot's `SetupRequired`: before the setup program runs, every route exc
 
 | Metric | Target | Measurement |
 |-------|--------|-------------|
-| Command claim | < 5 ms p99 | SQLite local; index on `(organization_id, command_key)` |
-| Generation-guarded commit | < 10 ms p99 | Single transaction: one update + one insert |
-| Event page (100 events) | < 20 ms p99 | Index on `(execution_id, sequence)` |
+| Command claim | < 5 ms p99 | Read the command-key document and persist its claim under the per-key lease. |
+| Generation-guarded commit | < 10 ms p99 | Read the leased execution document, check its generation and atomically replace it. |
+| Event page (100 events) | < 20 ms p99 | Read the execution document and filter its bounded event window by sequence. |
 | Capability check (no rules) | < 2 ms p99 | Grants loaded per bot; rules only consulted when no grant decides |
 | Capability check (with judge) | < 3 s | Model call; runs only when steps 1–2 do not decide |
-| Bot list (100 bots) | < 50 ms | Index on `(organization_id, owner_principal)` |
+| Bot list (100 bots) | < 50 ms | Enumerate the organisation’s bot documents and apply the owner filter. |
 
 ### Benchmarks to Add
 
@@ -1285,7 +1283,7 @@ fn bench_claim_command(b: &mut Bencher) {
 | Item | Status | Owner |
 |------|--------|-------|
 | Replace `General:` markers with tracker references | **Done** — the tracker is **Gitea via `gtr`**, and every Avoid-At-All-Cost item names a real issue. No `General:` marker remains | Closed |
-| Research open questions 1–6 | **Done** — all nine answered 2026-11-17 | Closed |
+| Research questions | Eight answered on 17 November. Confirm the exact grant semantics with the owner. | [Core #3590](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590) |
 | `better-auth-rust` axum version compatibility with server's axum 0.8.7 | Pending — verify first in Step 2.1 | Implementer |
 | **SCIM cross-tenant escalation** (`validate_scim_token` checks only JWT signature) | **Open — upstream fix needed in `better-auth-rust`** | Implementer (upstream PR) + Alex (merge) |
 | **better-auth-rust Postgres arms are `todo!()`** (147 of 183) | Open — v1 is SQLite-only; implementing them is a separate workstream if Postgres support is wanted | Alex |
@@ -1295,11 +1293,11 @@ fn bench_claim_command(b: &mut Bencher) {
 | **`extract_auth_user` is `pub(crate)`** — consumers must re-implement cookie/JWT resolution or upstream it | Open | Implementer |
 | **`admin_middleware` is not applied by `auth_router`** — every `/admin/*` call fails with "Database not available" | Open — the workspace must layer it itself | Implementer |
 | **`webauthn-rs` requires OpenSSL 3** — the crate cannot build on an OpenSSL 1.1 host | Open — make passkeys an optional feature | Implementer |
-| **better-auth-rust's migration system is not versioned** (no `schema_migrations`, `migrate --revert` is a no-op stub) | Open — matters once the workspace owns its schema | Implementer |
+| **better-auth-rust's migration system is not versioned** (no `schema_migrations`, `migrate --revert` is a no-op stub) | Open — applies to the authentication database | Implementer |
 | **`terraphim-build` is unpublished** — absent from crates.io and from the `terraphim` sparse index | **Open — blocks reusing the house receipt/exit contract.** The publish itself is now understood: cargo requires every dependency to carry a version requirement. `kache-core` is fixable (crates.io has 0.12.0, matching the pinned git tag). `rch-common` is **not** fixable mechanically — cargo strips the git spec and would demand crates.io `rch-common ^1.0.63`, which does not exist. Gated on the licence decision in terraphim-build **#164** | Implementer + Alex |
 | ~~**`terraphim_lockfile` is unpublished**~~ | **Resolved 2026-11-17** — it is published at **1.21.2** and verified consumable from the `terraphim` registry. The earlier claim was wrong | Closed |
 | Correct the standing gap report's AG-UI and architecture claims | Pending | Phase 0 |
-| Spike S1 (durable core on SQLite) | Pending | Phase 0 |
+| Spike S1 (durable core on OpenDAL KV) | Pending | Phase 0 |
 | Spike S2 (better-auth-rust merge) | Pending | Phase 0 |
 | Exact payload shapes for the OpenBot semantics we mirror (grant, request, rule, memory) — from OpenBot source, not prose (spike S5) | Pending | Phase 0 |
 

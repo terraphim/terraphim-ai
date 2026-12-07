@@ -338,7 +338,7 @@ The plugin table is authoritative — **26 plugins**, 6 of which can never be of
 | better-auth-rust's Postgres arms panic at runtime | **High** | **High** | **Constrain v1 to SQLite** for the workspace tier, or fund implementing the 147 arms in better-auth-rust as a separate workstream before claiming Postgres support. Do not ship a Postgres configuration that panics on first write. |
 | SCIM cross-tenant escalation ships with the identity spine | Medium | **High** | **Do not mount the SCIM routes** in the workspace until `validate_scim_token` compares the token's org to the path and checks a provisioning role. Add a regression test. |
 
-### Open Questions — **all resolved 2026-11-17**
+### Open Questions — **eight answered on 17 November; Q5 remained open**
 
 | # | Question | Decision | Consequence recorded in the design |
 |---|----------|----------|-----------------------------------|
@@ -442,7 +442,7 @@ Four phases, each independently shippable and gated:
 
 ## Next Steps
 
-1. ~~**Alex's decisions on the six open questions**~~ — **Done: all nine answered 2026-11-17.**
+1. **Owner decisions** — eight answered on 17 November; Q5 remained open in [core #3590](https://git.terraphim.cloud/terraphim/terraphim-ai/issues/3590).
 2. **Track the programme in Gitea via `gtr`** — one issue per phase, plus a scope issue for the deliberately excluded capabilities, and every Avoid-At-All-Cost marker naming a real issue (`owner/repo#issue`). **No `General:` markers remain.** Tracked as `terraphim/terraphim-ai#3592`.
 3. **Run spike S1** (durable core on the KV store) and **spike S2** (better-auth-rust merge) in parallel as the highest-information next actions.
 4. **Phase 2 design** via `disciplined-design`, consuming this document. Design must produce: file changes, public API signatures, test strategy, step sequence, rollback plan, and an Avoid-At-All-Cost list traced to Gitea issues.
