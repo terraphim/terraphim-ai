@@ -271,20 +271,26 @@ fn scalars_and_documents_match_serde_yaml() {
         diff.typed::<Shape>("enum", doc);
     }
 
-    // Each known divergence is matched exactly: target, input, and which
-    // library succeeded. Anything else, or a listed entry that no longer
-    // happens, fails with the full list.
+    // Each known divergence is matched exactly: target, input, which library
+    // succeeded, and both results (values or error messages). Anything else,
+    // or a listed entry that no longer happens, fails with the full list.
     let matches = |d: &common::Divergence, k: &Known| {
         d.target == k.target
             && d.src == k.src
             && d.ours_ok == k.ours_ok
             && d.reference_ok == k.reference_ok
+            && d.detail == k.detail
     };
     let unexpected: Vec<String> = diff
         .divergences
         .iter()
         .filter(|d| !KNOWN_DIVERGENCES.iter().any(|k| matches(d, k)))
-        .map(ToString::to_string)
+        .map(|d| {
+            format!(
+                "known({:?}, {:?}, {}, {}, {:?}, REASON),",
+                d.target, d.src, d.ours_ok, d.reference_ok, d.detail
+            )
+        })
         .collect();
     let stale: Vec<String> = KNOWN_DIVERGENCES
         .iter()
@@ -309,6 +315,8 @@ struct Known {
     src: &'static str,
     ours_ok: bool,
     reference_ok: bool,
+    /// Both results exactly as recorded: "ours Ok(..)/Err(..), serde_yaml ..".
+    detail: &'static str,
     reason: &'static str,
 }
 
@@ -317,6 +325,7 @@ const fn known(
     src: &'static str,
     ours_ok: bool,
     reference_ok: bool,
+    detail: &'static str,
     reason: &'static str,
 ) -> Known {
     Known {
@@ -324,6 +333,7 @@ const fn known(
         src,
         ours_ok,
         reference_ok,
+        detail,
         reason,
     }
 }
@@ -344,33 +354,12 @@ const LS_DOC: &str = "'a\u{2028}  b'\n";
 const DUPLICATE_KEYS: &str = "duplicate keys rejected for map targets too";
 
 const KNOWN_DIVERGENCES: &[Known] = &[
-    known("Value", TAB_DOC, true, false, TAB_AFTER_BLOCK),
-    known("Value(visitor)", TAB_DOC, true, false, TAB_AFTER_BLOCK),
-    known(
-        "HashMap<String,Value>",
-        TAB_DOC,
-        true,
-        false,
-        TAB_AFTER_BLOCK,
-    ),
-    known(
-        "BTreeMap<String,String>",
-        TAB_DOC,
-        true,
-        false,
-        TAB_AFTER_BLOCK,
-    ),
-    known("Option<Value>", TAB_DOC, true, false, TAB_AFTER_BLOCK),
-    known("struct Doc", TAB_DOC, true, false, TAB_AFTER_BLOCK),
-    known("struct{v: Value}", TAB_DOC, true, false, TAB_AFTER_BLOCK),
-    known("Value", LS_DOC, true, true, LINE_SEPARATOR),
-    known("Value(visitor)", LS_DOC, true, true, LINE_SEPARATOR),
-    known("Option<Value>", LS_DOC, true, true, LINE_SEPARATOR),
     known(
         "HashMap<String,Value>",
         "a: 1\na: 2\n",
         false,
         true,
+        "ours Err(duplicated key in mapping at byte 5 line 2 column 1), serde_yaml Ok({\"a\": Number(Number(2))})",
         DUPLICATE_KEYS,
     ),
     known(
@@ -378,6 +367,7 @@ const KNOWN_DIVERGENCES: &[Known] = &[
         "a: 1\na: 2\n",
         false,
         true,
+        "ours Err(duplicated key in mapping at byte 5 line 2 column 1), serde_yaml Ok({\"a\": 2})",
         DUPLICATE_KEYS,
     ),
     known(
@@ -385,6 +375,7 @@ const KNOWN_DIVERGENCES: &[Known] = &[
         "a: 1\na: 2\n",
         false,
         true,
+        "ours Err(duplicated key in mapping at byte 5 line 2 column 1), serde_yaml Ok({\"a\": \"2\"})",
         DUPLICATE_KEYS,
     ),
     known(
@@ -392,6 +383,7 @@ const KNOWN_DIVERGENCES: &[Known] = &[
         "{a: 1, a: 1}",
         false,
         true,
+        "ours Err(duplicated key in mapping at byte 7 line 1 column 8), serde_yaml Ok({\"a\": Number(Number(1))})",
         DUPLICATE_KEYS,
     ),
     known(
@@ -399,6 +391,7 @@ const KNOWN_DIVERGENCES: &[Known] = &[
         "{a: 1, a: 1}",
         false,
         true,
+        "ours Err(duplicated key in mapping at byte 7 line 1 column 8), serde_yaml Ok({\"a\": 1})",
         DUPLICATE_KEYS,
     ),
     known(
@@ -406,7 +399,88 @@ const KNOWN_DIVERGENCES: &[Known] = &[
         "{a: 1, a: 1}",
         false,
         true,
+        "ours Err(duplicated key in mapping at byte 7 line 1 column 8), serde_yaml Ok({\"a\": \"1\"})",
         DUPLICATE_KEYS,
+    ),
+    known(
+        "Value",
+        TAB_DOC,
+        true,
+        false,
+        "ours Ok(Mapping(Mapping {String(\"v\"): String(\"a\\n\")})), serde_yaml Err(found a tab character where an indentation space is expected at line 3 column 1, while scanning a block scalar at line 1 column 4)",
+        TAB_AFTER_BLOCK,
+    ),
+    known(
+        "Value(visitor)",
+        TAB_DOC,
+        true,
+        false,
+        "ours Ok(Mapping(Mapping {String(\"v\"): String(\"a\\n\")})), serde_yaml Err(found a tab character where an indentation space is expected at line 3 column 1, while scanning a block scalar at line 1 column 4)",
+        TAB_AFTER_BLOCK,
+    ),
+    known(
+        "HashMap<String,Value>",
+        TAB_DOC,
+        true,
+        false,
+        "ours Ok({\"v\": String(\"a\\n\")}), serde_yaml Err(found a tab character where an indentation space is expected at line 3 column 1, while scanning a block scalar at line 1 column 4)",
+        TAB_AFTER_BLOCK,
+    ),
+    known(
+        "BTreeMap<String,String>",
+        TAB_DOC,
+        true,
+        false,
+        "ours Ok({\"v\": \"a\\n\"}), serde_yaml Err(found a tab character where an indentation space is expected at line 3 column 1, while scanning a block scalar at line 1 column 4)",
+        TAB_AFTER_BLOCK,
+    ),
+    known(
+        "Option<Value>",
+        TAB_DOC,
+        true,
+        false,
+        "ours Ok(Some(Mapping(Mapping {String(\"v\"): String(\"a\\n\")}))), serde_yaml Err(found a tab character where an indentation space is expected at line 3 column 1, while scanning a block scalar at line 1 column 4)",
+        TAB_AFTER_BLOCK,
+    ),
+    known(
+        "struct Doc",
+        TAB_DOC,
+        true,
+        false,
+        "ours Ok(Doc { a: None, key: None }), serde_yaml Err(found a tab character where an indentation space is expected at line 3 column 1, while scanning a block scalar at line 1 column 4)",
+        TAB_AFTER_BLOCK,
+    ),
+    known(
+        "struct{v: Value}",
+        TAB_DOC,
+        true,
+        false,
+        "ours Ok(Wrapped { v: String(\"a\\n\") }), serde_yaml Err(found a tab character where an indentation space is expected at line 3 column 1, while scanning a block scalar at line 1 column 4)",
+        TAB_AFTER_BLOCK,
+    ),
+    known(
+        "Value",
+        LS_DOC,
+        true,
+        true,
+        "ours Ok(String(\"a\\u{2028}  b\")), serde_yaml Ok(String(\"a\\u{2028}b\"))",
+        LINE_SEPARATOR,
+    ),
+    known(
+        "Value(visitor)",
+        LS_DOC,
+        true,
+        true,
+        "ours Ok(String(\"a\\u{2028}  b\")), serde_yaml Ok(String(\"a\\u{2028}b\"))",
+        LINE_SEPARATOR,
+    ),
+    known(
+        "Option<Value>",
+        LS_DOC,
+        true,
+        true,
+        "ours Ok(Some(String(\"a\\u{2028}  b\"))), serde_yaml Ok(Some(String(\"a\\u{2028}b\")))",
+        LINE_SEPARATOR,
     ),
 ];
 
