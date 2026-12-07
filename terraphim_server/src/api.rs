@@ -683,7 +683,8 @@ pub struct ChatRequest {
     pub messages: Vec<ChatMessage>,
     /// Optional model override
     pub model: Option<String>,
-    /// Optional conversation ID to include context from
+    /// Optional server-created conversation ID for same-role context and model routing.
+    /// Unknown IDs are treated like an omitted ID.
     pub conversation_id: Option<String>,
     /// Optional maximum tokens for the response
     pub max_tokens: Option<u32>,
@@ -757,8 +758,17 @@ pub(crate) async fn chat_completion(
 
     drop(config);
 
-    // Try to build an LLM client from the role configuration
-    let Some(llm_client) = llm::build_llm_from_role(&role) else {
+    let conversation = if let Some(id) = request.conversation_id.as_deref() {
+        let manager = CONTEXT_MANAGER.lock().await;
+        chat_conversation(&manager, id, &role_name)
+    } else {
+        None
+    };
+    let client = match &conversation {
+        Some((id, _)) => llm::build_llm_from_role_for_conversation(&role, *id),
+        None => llm::build_llm_from_role(&role),
+    };
+    let Some(llm_client) = client else {
         return Ok(Json(ChatResponse {
             status: Status::Error,
             message: None,
@@ -796,43 +806,37 @@ pub(crate) async fn chat_completion(
         messages_json.push(serde_json::json!({"role":"system","content":system}));
     }
 
-    // Inject context from conversation if provided
-    if let Some(conversation_id) = &request.conversation_id {
-        let conv_id = ConversationId::from_string(conversation_id.clone());
-        let manager = CONTEXT_MANAGER.lock().await;
+    if let Some((_, conversation)) = conversation {
+        // Build context content from all context items
+        let mut context_content = String::new();
 
-        if let Some(conversation) = manager.get_conversation(&conv_id) {
-            // Build context content from all context items
-            let mut context_content = String::new();
+        if !conversation.global_context.is_empty() {
+            context_content.push_str("=== CONTEXT INFORMATION ===\n");
+            context_content.push_str(
+                "The following information provides relevant context for this conversation:\n\n",
+            );
 
-            if !conversation.global_context.is_empty() {
-                context_content.push_str("=== CONTEXT INFORMATION ===\n");
-                context_content.push_str("The following information provides relevant context for this conversation:\n\n");
-
-                for (index, context_item) in conversation.global_context.iter().enumerate() {
-                    context_content.push_str(&format!(
-                        "Context Item {}: {}\n",
-                        index + 1,
-                        context_item.title
-                    ));
-                    if let Some(score) = context_item.relevance_score {
-                        context_content.push_str(&format!("Relevance Score: {:.2}\n", score));
-                    }
-                    context_content.push_str(&format!("Content: {}\n", context_item.content));
-                    if !context_item.metadata.is_empty() {
-                        context_content
-                            .push_str(&format!("Metadata: {:?}\n", context_item.metadata));
-                    }
-                    context_content.push_str("\n---\n\n");
+            for (index, context_item) in conversation.global_context.iter().enumerate() {
+                context_content.push_str(&format!(
+                    "Context Item {}: {}\n",
+                    index + 1,
+                    context_item.title
+                ));
+                if let Some(score) = context_item.relevance_score {
+                    context_content.push_str(&format!("Relevance Score: {:.2}\n", score));
                 }
-
-                context_content.push_str("=== END CONTEXT ===\n\n");
-                context_content.push_str("Please use this context information to inform your responses. You can reference specific context items when relevant.\n\n");
-
-                // Add context as a system message after the main system prompt
-                messages_json
-                    .push(serde_json::json!({"role": "system", "content": context_content}));
+                context_content.push_str(&format!("Content: {}\n", context_item.content));
+                if !context_item.metadata.is_empty() {
+                    context_content.push_str(&format!("Metadata: {:?}\n", context_item.metadata));
+                }
+                context_content.push_str("\n---\n\n");
             }
+
+            context_content.push_str("=== END CONTEXT ===\n\n");
+            context_content.push_str("Please use this context information to inform your responses. You can reference specific context items when relevant.\n\n");
+
+            // Add context as a system message after the main system prompt
+            messages_json.push(serde_json::json!({"role": "system", "content": context_content}));
         }
     }
 
@@ -2141,6 +2145,52 @@ pub struct DeleteContextResponse {
     pub status: Status,
     /// Human-readable error description; absent on success.
     pub error: Option<String>,
+}
+
+// The untrusted request ID is only a lookup key. Both routing and context use the
+// same stored, role-matched conversation; callers without a match remain stateless.
+fn chat_conversation(
+    manager: &ContextManager,
+    id: &str,
+    role: &RoleName,
+) -> Option<(uuid::Uuid, Arc<terraphim_types::Conversation>)> {
+    let stored = manager.get_conversation(&ConversationId::from_string(id.to_owned()))?;
+    if &stored.role != role {
+        return None;
+    }
+    Some((uuid::Uuid::parse_str(stored.id.as_str()).ok()?, stored))
+}
+
+#[cfg(test)]
+mod chat_conversation_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_a_stored_conversation_for_the_current_role_has_a_provider_session() {
+        let mut manager = ContextManager::new(ContextConfig::default());
+        let engineer = RoleName::new("Engineer");
+        let operator = RoleName::new("Operator");
+        let first = manager
+            .create_conversation("First".into(), engineer.clone())
+            .await
+            .unwrap();
+        let second = manager
+            .create_conversation("Second".into(), engineer.clone())
+            .await
+            .unwrap();
+        let first_session = chat_conversation(&manager, first.as_str(), &engineer)
+            .unwrap()
+            .0;
+        let second_session = chat_conversation(&manager, second.as_str(), &engineer)
+            .unwrap()
+            .0;
+        assert_eq!(first_session.to_string(), first.as_str());
+        assert_eq!(second_session.to_string(), second.as_str());
+        assert_ne!(first_session, second_session);
+        assert!(chat_conversation(&manager, first.as_str(), &operator).is_none());
+        assert!(chat_conversation(&manager, ConversationId::new().as_str(), &engineer).is_none());
+        assert!(chat_conversation(&manager, "caller-selected", &engineer).is_none());
+    }
 }
 
 /// Create a new conversation

@@ -102,6 +102,13 @@ example model with an ID returned by the Proxy’s `GET /v1/models`.
 }
 ```
 
+To keep the model selected by an `auto` Proxy role across turns, create a chat
+with `POST /conversations` and include its `conversation_id` in each
+`POST /chat` for that role. Creating a new conversation lets the Proxy choose
+again. Both JSON and streamed replies use the server's stored conversation ID.
+An omitted, unknown or different-role ID takes the stateless path and supplies
+no conversation context or Proxy session header.
+
 Send the role name and messages to `POST /chat` for a JSON reply. To stream a
 reply, include a fresh UUIDv4 in `request_id` and send
 `Accept: text/event-stream`. Stop that generation with `POST /chat/cancel`
