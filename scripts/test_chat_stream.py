@@ -27,7 +27,7 @@ def main():
 
     def completion(prompt, max_tokens, request_id=None):
         body = {"role": args.role, "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": max_tokens}
+                "max_tokens": max_tokens, "temperature": 0.0}
         if request_id:
             body["request_id"] = request_id
         return body
