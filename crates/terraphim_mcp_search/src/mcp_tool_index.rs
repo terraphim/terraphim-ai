@@ -32,7 +32,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use terraphim_automata::find_matches;
+use terraphim_automata::compiled::{CompiledMatcher, MatcherOptions};
 use terraphim_types::{McpToolEntry, NormalizedTerm, NormalizedTermValue, Thesaurus};
 
 /// Index of MCP tools for searchable discovery.
@@ -138,25 +138,22 @@ impl McpToolIndex {
             return Vec::new();
         }
 
-        // Search each tool's text for query matches
-        let mut results: Vec<&McpToolEntry> = Vec::new();
-        let mut seen_ids = std::collections::HashSet::new();
+        // One automaton per query, reused for every tool. Tool search matches a
+        // query word anywhere in a tool's text, including inside a longer
+        // identifier (`file` in `search_files`), so automata's word-boundary
+        // filter -- meant for concept extraction, where `ce` must not match
+        // inside `concept` -- is switched off. Overlap policy (leftmost-longest)
+        // and case-insensitivity stay at their defaults (terraphim-ai#3670).
+        let mut options = MatcherOptions::default();
+        options.word_boundaries = false;
+        let Ok(matcher) = CompiledMatcher::from_thesaurus(&thesaurus, options) else {
+            return Vec::new();
+        };
 
-        for (tool_idx, tool) in self.tools.iter().enumerate() {
-            let search_text = tool.search_text();
-
-            // Use terraphim_automata to find query keywords in the tool's search text
-            match find_matches(&search_text, &thesaurus, false) {
-                Ok(matches) => {
-                    if !matches.is_empty() && seen_ids.insert(tool_idx) {
-                        results.push(&self.tools[tool_idx]);
-                    }
-                }
-                Err(_) => continue,
-            }
-        }
-
-        results
+        self.tools
+            .iter()
+            .filter(|tool| matcher.find_iter(&tool.search_text()).next().is_some())
+            .collect()
     }
 
     /// Save the index to disk.
@@ -435,5 +432,55 @@ mod tests {
         let index = McpToolIndex::new(PathBuf::from("/tmp/test-new.json"));
         assert_eq!(index.tool_count(), 0);
         assert!(index.tools().is_empty());
+    }
+
+    /// A query word matches inside longer identifiers and words, not only as a
+    /// whole word: `file` finds `search_files` (via `files`/`filesystem`) and
+    /// `read_file`, but not `grep_text` (terraphim-ai#3670).
+    #[test]
+    fn test_search_matches_query_word_inside_identifiers() {
+        let mut index = McpToolIndex::new(PathBuf::from("/tmp/test-substring.json"));
+        index.add_tool(create_test_tool(
+            "search_files",
+            "Search for files",
+            "filesystem",
+        ));
+        index.add_tool(create_test_tool(
+            "read_file",
+            "Read file contents",
+            "filesystem",
+        ));
+        index.add_tool(create_test_tool(
+            "grep_text",
+            "Grep text with regex",
+            "search",
+        ));
+
+        let names: Vec<&str> = index
+            .search("file")
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(names, ["search_files", "read_file"]);
+
+        // Case-insensitive, as before.
+        let upper: Vec<&str> = index
+            .search("FILE")
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(upper, ["search_files", "read_file"]);
+    }
+
+    /// The match is on the tool text only: a word in no tool finds nothing.
+    #[test]
+    fn test_search_substring_has_no_false_positive() {
+        let mut index = McpToolIndex::new(PathBuf::from("/tmp/test-substring-none.json"));
+        index.add_tool(create_test_tool(
+            "search_files",
+            "Search for files",
+            "filesystem",
+        ));
+        assert!(index.search("zebra").is_empty());
     }
 }
