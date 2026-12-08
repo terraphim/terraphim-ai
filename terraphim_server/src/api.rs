@@ -19,8 +19,8 @@ use terraphim_persistence::Persistable;
 use terraphim_rolegraph::RoleGraph;
 use terraphim_rolegraph::magic_unpair;
 use terraphim_service::{TerraphimService, llm};
-use terraphim_types::RoleName;
 use terraphim_types::{Document, IndexedDocument, SearchQuery};
+use terraphim_types::{NormalizedTermValue, RoleName};
 
 use crate::error::{Result, Status};
 pub type SearchResultsStream = Sender<IndexedDocument>;
@@ -707,6 +707,32 @@ pub(crate) struct ChatWithRoleSearch {
     #[serde(flatten)]
     chat: ChatRequest,
     role_search_query: Option<String>,
+    /// Opt in to canonical SSE transcript events and measured usage when the provider supplies it.
+    #[serde(default)]
+    include_stream_usage: bool,
+}
+
+/// Decode a chat search term with the same wire representation as document search.
+/// The string conversion used by graph indexing lowercases case-sensitive queries.
+fn role_search_term(query: &str) -> serde_json::Result<NormalizedTermValue> {
+    serde_json::from_value(Value::String(query.trim().to_owned()))
+}
+
+#[cfg(test)]
+mod role_search_term_tests {
+    use super::*;
+
+    #[test]
+    fn chat_preserves_the_same_case_and_punctuation_as_document_search() {
+        let documents: SearchQuery = serde_json::from_value(serde_json::json!({
+            "search_term": "Which release word?"
+        }))
+        .unwrap();
+        assert_eq!(
+            role_search_term("  Which release word?  ").unwrap(),
+            documents.search_term
+        );
+    }
 }
 
 /// Handle chat completion via generic LLM client (OpenRouter, Ollama, etc.)
@@ -902,7 +928,7 @@ pub(crate) async fn chat_completion(
             ));
         }
         Some(crate::chat_stream::RoleSearch {
-            query: query.trim().to_string(),
+            query: role_search_term(&query)?,
             role: role_name,
             config: app_state.config_state,
         })
@@ -916,6 +942,7 @@ pub(crate) async fn chat_completion(
             messages_json,
             chat_opts,
             search,
+            input.include_stream_usage,
         ));
     }
 

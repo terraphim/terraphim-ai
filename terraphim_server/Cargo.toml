@@ -17,11 +17,12 @@ protocol-engine-events = { version = "=1.0.0", registry = "terraphim" }
 terraphim_persistence = { version = "1.20.2", default-features = false, features = ["memory"], registry = "terraphim" }
 terraphim_config = { version = "1.20.2", default-features = false, registry = "terraphim" }
 terraphim_middleware = { version = "1.21.0", default-features = false, registry = "terraphim" }
-terraphim_rolegraph = { version = "1.20.2", registry = "terraphim" }
+# ConfigState stores this public RoleGraphSync in its map.
+terraphim_rolegraph = { version = "=1.20.4" }
 terraphim_settings = { version = "1.20.2", registry = "terraphim" }
 terraphim_types = { version = "1.21.0", default-features = false, registry = "terraphim" }
 terraphim_automata = { version = "1.21.0", default-features = false, features = ["tokio-runtime"], registry = "terraphim" }
-terraphim_service = { version = "1.21.4", default-features = false, registry = "terraphim" }
+terraphim_service = { version = "1.21.5", default-features = false, registry = "terraphim" }
 terraphim_multi_agent = { version = "1.0.0", registry = "terraphim" }
 terraphim_update = { version = "1.23.0", registry = "terraphim" }
 

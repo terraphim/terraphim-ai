@@ -106,7 +106,7 @@ impl Drop for Relay {
 fn response(addr: SocketAddr, tokens: u32) -> BodyDataStream {
     let (messages, options) = prompt(tokens);
     let turn = ActiveChats::default().register(None).unwrap();
-    let reply = respond(turn, provider(addr), messages, options, None);
+    let reply = respond(turn, provider(addr), messages, options, None, false);
     assert_eq!(reply.headers()[header::CONTENT_TYPE], "text/event-stream");
     reply.into_body().into_data_stream()
 }
@@ -134,6 +134,41 @@ fn assert_delta(value: Value) {
         "{value}"
     );
     assert!(value.get("done").is_none(), "{value}");
+}
+
+#[tokio::test]
+#[ignore = "requires a running Ollama server and an installed model"]
+async fn negotiated_usage_is_measured_once_between_visible_text_and_completion() {
+    let addr = std::env::var("TERRAPHIM_TEST_OLLAMA_ADDR")
+        .expect("Ollama address")
+        .parse()
+        .unwrap();
+    let (messages, options) = prompt(10);
+    let turn = ActiveChats::default().register(None).unwrap();
+    let mut events = stream_events(turn, provider(addr), messages, options, None, true);
+    let mut frames = Vec::new();
+    while let Some(frame) = within(Duration::from_secs(90), events.recv()).await {
+        frames.push(frame);
+    }
+    let (last, body) = frames.split_last().unwrap();
+    let (usage, conversation) = body.split_last().unwrap();
+    let (first, deltas) = conversation.split_first().unwrap();
+    let id = &first["event"]["id"];
+    assert_eq!(first["event"]["type"], "message_start");
+    assert!(id.is_string());
+    assert!(!deltas.is_empty());
+    for delta in deltas {
+        assert_eq!(delta["event"]["type"], "message_delta");
+        assert_eq!(&delta["event"]["id"], id);
+        assert!(!delta["event"]["text"].as_str().unwrap().is_empty());
+    }
+    assert_eq!(usage["event"]["type"], "usage_update");
+    assert!(usage["event"]["input_tokens"].as_u64().unwrap() > 0);
+    assert!(usage["event"]["output_tokens"].as_u64().unwrap() > 0);
+    assert_eq!(
+        last,
+        &json!({"status":"success","done":true,"event":{"type":"message_end","id":id}})
+    );
 }
 
 #[tokio::test]
@@ -213,6 +248,7 @@ async fn stop_while_backpressured_disconnects_before_the_queue_drains() {
         messages,
         opts,
         None,
+        false,
     );
     let capacity = events.max_capacity();
     within(Duration::from_secs(120), async {
