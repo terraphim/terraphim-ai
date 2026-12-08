@@ -356,8 +356,8 @@ impl ServiceConfig {
     // --- Internal helpers ---
 
     /// Navigate a path of keys into the YAML config mapping, returning a cloned value.
-    fn get_value(&self, path: &[&str]) -> Option<serde_yaml::Value> {
-        let mut current = serde_yaml::Value::Mapping(self.workflow.config.clone());
+    fn get_value(&self, path: &[&str]) -> Option<terraphim_yaml::Value> {
+        let mut current = terraphim_yaml::Value::Mapping(self.workflow.config.clone());
         for key in path {
             current = current.as_mapping()?.get(*key)?.clone();
         }

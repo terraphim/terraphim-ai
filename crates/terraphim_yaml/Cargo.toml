@@ -1,0 +1,23 @@
+[package]
+name = "terraphim_yaml"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "YAML for Terraphim: serde_yaml 0.9 semantics over the saphyr parser, without unsafe code"
+
+[dependencies]
+# Dependency versions are spelled out (no `workspace = true`) so that
+# crates outside the workspace, such as terraphim_symphony, can use this
+# crate through a path dependency.
+saphyr = { version = "0.4.1", default-features = false }
+saphyr-parser = "0.4.1"
+serde = "1.0"
+indexmap = "2.2"
+
+[dev-dependencies]
+# Reference implementation for the differential tests only (#3678).
+serde_yaml = "0.9"
+serde = { version = "1.0", features = ["derive"] }

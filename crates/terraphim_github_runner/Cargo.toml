@@ -24,7 +24,8 @@ github-runner = [
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml = "0.9"
+# Workflow YAML with serde_yaml 0.9 semantics and no unsafe-libyaml (#3678).
+terraphim_yaml = { path = "../terraphim_yaml", version = "0.1.0" }
 uuid.workspace = true
 chrono.workspace = true
 async-trait.workspace = true

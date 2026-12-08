@@ -315,7 +315,7 @@ fn decoded_workflow_yaml(task: &Task) -> Option<String> {
 
 fn raw_workflow_name(task: &Task) -> Option<String> {
     let yaml = decoded_workflow_yaml(task)?;
-    serde_yaml::from_str::<serde_yaml::Value>(&yaml)
+    terraphim_yaml::from_str::<terraphim_yaml::Value>(&yaml)
         .ok()?
         .get("name")?
         .as_str()

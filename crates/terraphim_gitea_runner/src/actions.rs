@@ -99,22 +99,22 @@ pub async fn validate_action_node(program: &str, expected_major: u16) -> Result<
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 struct ActionMetadata {
     #[serde(default)]
     inputs: HashMap<String, ActionInput>,
     runs: ActionRuns,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 struct ActionInput {
     #[serde(default)]
-    default: Option<serde_yaml::Value>,
+    default: Option<terraphim_yaml::Value>,
     #[serde(default)]
     required: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, PartialEq)]
 struct ActionRuns {
     using: String,
     main: Option<String>,
@@ -809,7 +809,7 @@ fn resolve_javascript_action(
 ) -> Result<()> {
     let action_root = canonical_directory(action_dir, "action directory")?;
     let (metadata_path, contents) = read_action_metadata(&action_root)?;
-    let metadata: ActionMetadata = serde_yaml::from_str(&contents).map_err(|error| {
+    let metadata: ActionMetadata = terraphim_yaml::from_str(&contents).map_err(|error| {
         RunnerError::Compile(format!(
             "parse {} for `{reference}`: {error}",
             metadata_path.display()
@@ -1029,9 +1029,9 @@ fn attach_pinned_entrypoint(
     Ok(())
 }
 
-fn resolve_action_input_default(value: &serde_yaml::Value, task: &Task) -> Result<String> {
+fn resolve_action_input_default(value: &terraphim_yaml::Value, task: &Task) -> Result<String> {
     match value {
-        serde_yaml::Value::String(value)
+        terraphim_yaml::Value::String(value)
             if value.trim()
                 == "${{ github.server_url == 'https://github.com' && github.token || '' }}" =>
         {
@@ -1047,10 +1047,10 @@ fn resolve_action_input_default(value: &serde_yaml::Value, task: &Task) -> Resul
                 Ok(String::new())
             }
         }
-        serde_yaml::Value::String(value) => resolve_value(value, task),
-        serde_yaml::Value::Bool(value) => Ok(value.to_string()),
-        serde_yaml::Value::Number(value) => Ok(value.to_string()),
-        serde_yaml::Value::Null => Ok(String::new()),
+        terraphim_yaml::Value::String(value) => resolve_value(value, task),
+        terraphim_yaml::Value::Bool(value) => Ok(value.to_string()),
+        terraphim_yaml::Value::Number(value) => Ok(value.to_string()),
+        terraphim_yaml::Value::Null => Ok(String::new()),
         _ => Err(RunnerError::Compile(
             "action input default must be a scalar value".to_string(),
         )),
@@ -1159,6 +1159,48 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// Action metadata must read the same with terraphim_yaml as it did with
+    /// serde_yaml: both libraries deserialise the captured PR #230 action
+    /// files, and defaults that YAML resolves differently by type, into the
+    /// same `ActionMetadata` (#3678).
+    #[test]
+    fn action_metadata_reads_the_same_as_serde_yaml() {
+        let actions = pr230_fixture_root().join("actions");
+        let mut compared = 0;
+        for entry in std::fs::read_dir(&actions).unwrap() {
+            let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+            let ours: ActionMetadata = terraphim_yaml::from_str(&text).unwrap();
+            let reference: ActionMetadata = serde_yaml::from_str(&text).unwrap();
+            assert_eq!(ours, reference);
+            compared += 1;
+        }
+        assert_eq!(compared, 3, "PR #230 action fixtures");
+
+        for default in [
+            "0755",
+            "yes",
+            "on",
+            "true",
+            "\"true\"",
+            "1.50",
+            "10",
+            "0x1A",
+            "~",
+            "",
+            "!custom x",
+            "'${{ github.token }}'",
+            "[a, b]",
+            "{k: v}",
+        ] {
+            let text = format!(
+                "inputs:\n  v:\n    default: {default}\n    required: false\nruns:\n  using: node20\n  main: index.js\n"
+            );
+            let ours: ActionMetadata = terraphim_yaml::from_str(&text).unwrap();
+            let reference: ActionMetadata = serde_yaml::from_str(&text).unwrap();
+            assert_eq!(ours, reference, "default: {default}");
+        }
     }
 
     fn pr230_fixture_root() -> PathBuf {
@@ -1701,19 +1743,19 @@ mod tests {
     }
 
     fn single_job_payloads(yaml: &str) -> Vec<(String, String)> {
-        let document: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
+        let document: terraphim_yaml::Value = terraphim_yaml::from_str(yaml).unwrap();
         let jobs = document["jobs"].as_mapping().unwrap();
         jobs.iter()
             .map(|(name, job)| {
                 let name = name.as_str().unwrap().to_string();
                 let mut single = document.clone();
-                let mut one_job = serde_yaml::Mapping::new();
-                one_job.insert(serde_yaml::Value::String(name.clone()), job.clone());
+                let mut one_job = terraphim_yaml::Mapping::new();
+                one_job.insert(terraphim_yaml::Value::String(name.clone()), job.clone());
                 single.as_mapping_mut().unwrap().insert(
-                    serde_yaml::Value::String("jobs".to_string()),
-                    serde_yaml::Value::Mapping(one_job),
+                    terraphim_yaml::Value::String("jobs".to_string()),
+                    terraphim_yaml::Value::Mapping(one_job),
                 );
-                (name, serde_yaml::to_string(&single).unwrap())
+                (name, terraphim_yaml::to_string(&single).unwrap())
             })
             .collect()
     }
@@ -1788,7 +1830,7 @@ mod tests {
             let metadata_text =
                 std::fs::read_to_string(metadata_root.join(format!("{name}.yml"))).unwrap();
             std::fs::write(action_dir.join("action.yml"), &metadata_text).unwrap();
-            let metadata: ActionMetadata = serde_yaml::from_str(&metadata_text).unwrap();
+            let metadata: ActionMetadata = terraphim_yaml::from_str(&metadata_text).unwrap();
             for entrypoint in [metadata.runs.main, metadata.runs.post]
                 .into_iter()
                 .flatten()

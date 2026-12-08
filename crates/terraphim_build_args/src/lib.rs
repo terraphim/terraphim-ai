@@ -174,7 +174,7 @@ impl BuildConfig {
             toml::from_str(&content)
                 .map_err(|e| Error::ParseError(format!("TOML parse error: {}", e)))
         } else if path.ends_with(".yaml") || path.ends_with(".yml") {
-            serde_yaml::from_str(&content)
+            terraphim_yaml::from_str(&content)
                 .map_err(|e| Error::ParseError(format!("YAML parse error: {}", e)))
         } else if path.ends_with(".json") {
             serde_json::from_str(&content)
@@ -194,7 +194,7 @@ impl BuildConfig {
                 Error::SerializationError(format!("TOML serialization error: {}", e))
             })?
         } else if path.ends_with(".yaml") || path.ends_with(".yml") {
-            serde_yaml::to_string(self).map_err(|e| {
+            terraphim_yaml::to_string(self).map_err(|e| {
                 Error::SerializationError(format!("YAML serialization error: {}", e))
             })?
         } else if path.ends_with(".json") {

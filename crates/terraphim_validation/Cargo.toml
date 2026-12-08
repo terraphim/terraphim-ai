@@ -64,7 +64,8 @@ term_size = "0.3"
  gethostname = "1.1"
  os_info = "3.0"
  rustc_version = "0.4"
- serde_yaml = "0.9"
+ # YAML with serde_yaml 0.9 semantics and no unsafe-libyaml (#3678).
+ terraphim_yaml = { path = "../terraphim_yaml", version = "0.1.0" }
 
  # Desktop UI testing dependencies
  image = "0.24"
@@ -83,6 +84,8 @@ nix = { version = "0.28", optional = true }
 winapi = { version = "0.3", features = ["winuser", "processenv"], optional = true }
 
 [dev-dependencies]
+# Reference implementation for the YAML report test only (#3678).
+serde_yaml = "0.9"
 tokio-test = "0.4"
 # mockall = "0.12"
 pretty_assertions = "1.0"
