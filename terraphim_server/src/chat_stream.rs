@@ -156,8 +156,9 @@ pub(crate) fn respond(
     messages: Vec<Value>,
     opts: ChatOptions,
     search: Option<RoleSearch>,
+    include_usage: bool,
 ) -> Response {
-    let rx = stream_events(turn, llm, messages, opts, search);
+    let rx = stream_events(turn, llm, messages, opts, search, include_usage);
     let events = stream::unfold(rx, |mut rx| async {
         let value = rx.recv().await?;
         Some((
@@ -174,11 +175,12 @@ fn stream_events(
     mut messages: Vec<Value>,
     opts: ChatOptions,
     search: Option<RoleSearch>,
+    include_usage: bool,
 ) -> mpsc::Receiver<Value> {
     let (tx, rx) = mpsc::channel(4);
     tokio::spawn(async move {
         // Only the opt-in response includes the published transcript vocabulary.
-        let message_id = search.as_ref().map(|_| Uuid::new_v4().to_string());
+        let message_id = (search.is_some() || include_usage).then(|| Uuid::new_v4().to_string());
         let generate = async {
             if let Some(id) = &message_id {
                 tx.send(json!({"event": EngineEvent::MessageStart { id: id.clone(), role: "assistant".into() }}))
@@ -214,7 +216,7 @@ fn stream_events(
                 };
                 permit.send(frame);
             }
-            Ok::<(), &'static str>(())
+            Ok::<_, &'static str>(upstream.token_usage())
         };
         let terminal = tokio::select! {
             biased;
@@ -227,7 +229,16 @@ fn stream_events(
                 json!({"status":"error","done":true,"error":"Chat stopped"})
             },
             result = generate => match result {
-                Ok(()) => {
+                Ok(usage) => {
+                    if let Some(usage) = usage.filter(|_| include_usage) {
+                        let event = EngineEvent::UsageUpdate {
+                            input_tokens: usage.input_tokens,
+                            output_tokens: usage.output_tokens,
+                        };
+                        if tx.send(json!({"event": event})).await.is_err() {
+                            return;
+                        }
+                    }
                     log::info!("Chat stream completed");
                     match &message_id {
                         Some(id) => json!({"status":"success","done":true,"event":EngineEvent::MessageEnd { id: id.clone() }}),

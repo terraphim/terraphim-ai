@@ -15,6 +15,7 @@ def main():
     parser.add_argument("--expect-model", help="Exact provider model expected in the JSON reply")
     parser.add_argument("--role-search", help="Term present in this disposable role's indexed Markdown")
     parser.add_argument("--record-search", help="Write the live contract events as JSON Lines")
+    parser.add_argument("--record-usage", help="Verify provider-measured usage and save the actual events as a JSON array")
     args = parser.parse_args()
     if args.record_search and not args.role_search:
         parser.error("--record-search needs --role-search")
@@ -75,6 +76,37 @@ def main():
         assert reply["status"] == "success" and reply["message"].strip(), reply
         if args.expect_model:
             assert reply["model_used"] == args.expect_model, reply["model_used"]
+    if args.record_usage:
+        for cancelling in (True, False):
+            key = str(uuid.uuid4())
+            request = completion(prompt if cancelling else "Write only the word release.", 160 if cancelling else 10, key)
+            frames = []
+            with post("/chat", {**request, "include_stream_usage": True}, "text/event-stream") as response:
+                for raw in response:
+                    if not raw.startswith(b"data:"):
+                        continue
+                    frame = json.loads(raw[5:])
+                    frames.append(frame)
+                    if cancelling and len(frames) == 2:
+                        assert frame["event"]["type"] == "message_delta"
+                        stop(key)
+            if cancelling:
+                assert frames[-1] == {"status": "error", "done": True, "error": "Chat stopped"}
+                assert not any(f.get("event", {}).get("type") == "usage_update" for f in frames)
+                continue
+            assert frames[-1]["done"] and frames[-1]["status"] == "success"
+            events = [f["event"] for f in frames]
+            start, *deltas, usage, end = events
+            assert start["type"] == "message_start" and start["role"] == "assistant"
+            assert deltas and all(d["type"] == "message_delta" and d["id"] == start["id"] for d in deltas)
+            assert end == {"type": "message_end", "id": start["id"]}
+            assert usage["type"] == "usage_update" and all(
+                type(usage[k]) is int and usage[k] > 0 for k in ("input_tokens", "output_tokens"))
+            with open(args.record_usage, "w", encoding="utf-8") as output:
+                json.dump(events, output, ensure_ascii=False, indent=2)
+                output.write("\n")
+            print(f"Real provider reported {usage['input_tokens']} input and {usage['output_tokens']} output tokens.")
+
     if args.role_search:
         with post("/documents/search", {"role": args.role, "search_term": args.role_search, "limit": 5}) as response:
             titles = [row["title"][:160] for row in json.load(response)["results"]][:5]

@@ -707,6 +707,9 @@ pub(crate) struct ChatWithRoleSearch {
     #[serde(flatten)]
     chat: ChatRequest,
     role_search_query: Option<String>,
+    /// Opt in to canonical SSE transcript events and measured usage when the provider supplies it.
+    #[serde(default)]
+    include_stream_usage: bool,
 }
 
 /// Handle chat completion via generic LLM client (OpenRouter, Ollama, etc.)
@@ -916,6 +919,7 @@ pub(crate) async fn chat_completion(
             messages_json,
             chat_opts,
             search,
+            input.include_stream_usage,
         ));
     }
 
