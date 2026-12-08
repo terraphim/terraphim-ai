@@ -5,7 +5,10 @@ name = "terraphim_mcp_search"
 # 0.1.3 — re-publish against terraphim_automata 1.21.0 (`find_matches` now
 # takes `&Thesaurus`). The 0.1.0/0.1.2 Gitea copies still pass owned
 # `thesaurus.clone()` which no longer compiles against automata 1.21.0+.
-version = "0.1.3"
+# 0.1.4 — tool search keeps matching a query word inside longer tool
+# identifiers under terraphim_automata 1.23+, via automata 2.x CompiledMatcher
+# with word_boundaries=false (terraphim-ai#3670). Public API unchanged.
+version = "0.1.4"
 edition.workspace = true
 rust-version.workspace = true
 authors = ["Terraphim Team <team@terraphim.ai>"]
