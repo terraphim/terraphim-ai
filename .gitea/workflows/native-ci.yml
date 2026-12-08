@@ -60,9 +60,11 @@ jobs:
       # Deliberate scope: the workspace `--lib` command remains the stable baseline.
       # Targeted package-default runner/companion commands close known deterministic contract gaps.
       # Broad workspace `--all-targets` remains excluded from this merge gate (Refs #3222).
-      - run: CARGO_HTTP_TIMEOUT=600 cargo test --workspace --offline --lib --no-fail-fast
+      # Keep debug assertions, but omit test-profile symbols in this isolated native
+      # lane to bound generated storage (#3697). Build/release and developer profiles stay unchanged.
+      - run: CARGO_PROFILE_TEST_DEBUG=0 CARGO_HTTP_TIMEOUT=600 cargo test --workspace --offline --lib --no-fail-fast
       # Each runner integration scenario starts real processes and HTTP servers.
       # Keep scenarios separate on the shared worker so the short lease and
       # shutdown deadlines measure the runner under test (#3658).
-      - run: CARGO_HTTP_TIMEOUT=600 cargo test -p terraphim_gitea_runner --offline --no-fail-fast -- --test-threads=1
-      - run: CARGO_HTTP_TIMEOUT=600 CARGO_REGISTRIES_TERRAPHIM_INDEX=sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/ cargo test -p terraphim_llm_runner --offline --no-fail-fast
+      - run: CARGO_PROFILE_TEST_DEBUG=0 CARGO_HTTP_TIMEOUT=600 cargo test -p terraphim_gitea_runner --offline --no-fail-fast -- --test-threads=1
+      - run: CARGO_PROFILE_TEST_DEBUG=0 CARGO_HTTP_TIMEOUT=600 CARGO_REGISTRIES_TERRAPHIM_INDEX=sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/ cargo test -p terraphim_llm_runner --offline --no-fail-fast
