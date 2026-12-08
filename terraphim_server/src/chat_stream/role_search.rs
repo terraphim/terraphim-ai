@@ -3,12 +3,12 @@ use protocol_engine_events::EngineEvent;
 use serde_json::{Value, json};
 use terraphim_config::ConfigState;
 use terraphim_service::TerraphimService;
-use terraphim_types::{RoleName, SearchQuery};
+use terraphim_types::{NormalizedTermValue, RoleName, SearchQuery};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
 pub(crate) struct RoleSearch {
-    pub query: String,
+    pub query: NormalizedTermValue,
     pub role: RoleName,
     pub config: ConfigState,
 }
@@ -28,7 +28,7 @@ impl RoleSearch {
         .await?;
         emit(EngineEvent::ToolCallRunning { id: id.clone() }).await?;
         let search = SearchQuery {
-            search_term: self.query.into(),
+            search_term: self.query,
             role: Some(self.role),
             limit: Some(5),
             ..SearchQuery::default()
