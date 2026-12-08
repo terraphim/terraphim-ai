@@ -109,16 +109,15 @@ terraphim_types = { version = "1.21.0", registry = "terraphim" }
 # client and orchestrator. Exact pins prevent adding the client test from
 # re-resolving identical types from different registry sources.
 terraphim_types = { version = "=1.22.3", registry = "terraphim" }
-terraphim_automata = { version = "=1.21.0", registry = "terraphim" }
+# Config and the orchestrator share this implementation with filesystem traversal enabled.
+terraphim_automata = { version = "=1.23.2", registry = "terraphim" }
+terraphim_settings = { version = "=1.20.2", registry = "terraphim" }
 terraphim_rolegraph = { version = "=1.20.2", registry = "terraphim" }
-# crates.io file_search 1.20.3 still passes owned Thesaurus into automata 1.21.0.
-terraphim_file_search = { version = "1.21.0", registry = "terraphim" }
-# Gitea middleware 1.21.0 uses file_search 1.21.0 and a single ConfigState.
-terraphim_middleware = { version = "1.21.0", registry = "terraphim" }
-# Unify leftover crates.io config/persistence copies onto Gitea 1.20.2
-# with an exact-version pin so cargo cannot pick a different crates.io
-# release (e.g. 1.20.4) for transitive deps like terraphim_command_runtime.
-terraphim_config = { version = "=1.20.2", registry = "terraphim" }
+# These releases use the same native file watcher and configuration types as the service.
+terraphim_file_search = { version = "=1.21.1", registry = "terraphim" }
+terraphim_middleware = { version = "=1.21.1", registry = "terraphim" }
+# Share the ConfigState and storage types used by the service and published clients.
+terraphim_config = { version = "=1.20.5", registry = "terraphim" }
 terraphim_persistence = { version = "=1.20.2", registry = "terraphim" }
 # crates.io hooks 1.20.4 still passes owned Thesaurus.clone() into
 # terraphim_automata 1.21.0 (which now takes &Thesaurus). Gitea
