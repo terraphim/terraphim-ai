@@ -3,10 +3,15 @@ on:
   workflow_dispatch:
     inputs:
       test-name:
-        description: "Optional nextest test filter (substring) for flaky-test reproduction, e.g. test_terraphim_graph_search. Leave empty to run the full workspace serially."
+        description: "Optional nextest test filter (substring) for flaky-test reproduction, e.g. test_terraphim_graph_search."
         required: false
         type: string
         default: ""
+      full-serial:
+        description: "Run the whole workspace serially with retries. Expensive; enable only for deliberate flake triage."
+        required: false
+        type: boolean
+        default: false
 concurrency:
   group: ci-pr-${{ github.ref }}
   cancel-in-progress: true
@@ -498,7 +503,7 @@ jobs:
     runs-on: [self-hosted, linux-laptop-gpu]
     timeout-minutes: 20
     needs: [changes, rust-format]
-    if: github.event_name == 'workflow_dispatch' && needs.changes.outputs.rust-changed == 'true' && needs.rust-format.result == 'success'
+    if: github.event_name == 'workflow_dispatch' && needs.changes.outputs.rust-changed == 'true' && needs.rust-format.result == 'success' && (github.event.inputs.test-name != '' || github.event.inputs.full-serial == 'true')
 
     steps:
       - name: Fix workspace permissions
@@ -564,9 +569,12 @@ jobs:
           if [[ -n "${TEST_FILTER}" ]]; then
             echo "Reproducing flake with filter: ${TEST_FILTER}"
             cargo nextest run --workspace --profile flaky-repro "${TEST_FILTER}"
-          else
-            echo "Running full workspace serially with retries (no filter supplied)"
+          elif [[ "${{ github.event.inputs.full-serial }}" == "true" ]]; then
+            echo "Running the full workspace serial retry suite: full-serial input was set explicitly"
             cargo nextest run --workspace --profile flaky-repro --lib --bins
+          else
+            echo "Refusing an unfiltered full workspace serial retry run without the explicit full-serial input"
+            exit 1
           fi
 
       - name: mbx cache stats
