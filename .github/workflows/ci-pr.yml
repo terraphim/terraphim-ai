@@ -562,10 +562,17 @@ jobs:
         run: bash scripts/ci-check-flaky-repro-profile.sh
 
       - name: Run deterministic flaky-test reproduction
+        # The dispatch inputs are passed through the step environment, not
+        # interpolated into the script body: GitHub substitutes ${{ ... }} into
+        # shell SOURCE before bash parses it, so a quote-bearing test-name
+        # could terminate the assignment and inject a command that exits 0
+        # before nextest runs. As environment values they are never parsed.
+        env:
+          TEST_FILTER: ${{ github.event.inputs.test-name }}
+          FULL_SERIAL: ${{ github.event.inputs.full-serial }}
         run: |
           # [profile.flaky-repro]: test-threads=1 (serial, deterministic order) + retries=5.
           # Serial execution is nextest's only determinism primitive (no order seed exists).
-          TEST_FILTER="${{ github.event.inputs.test-name }}"
           if [[ "${TEST_FILTER}" == -* ]]; then
             echo "Refusing an option-like test-name: ${TEST_FILTER}"
             echo "test-name must be a test-name substring, not a nextest option."
@@ -574,7 +581,7 @@ jobs:
           if [[ -n "${TEST_FILTER}" ]]; then
             echo "Reproducing flake with filter: ${TEST_FILTER}"
             cargo nextest run --workspace --profile flaky-repro "${TEST_FILTER}"
-          elif [[ "${{ github.event.inputs.full-serial }}" == "true" ]]; then
+          elif [[ "${FULL_SERIAL}" == "true" ]]; then
             echo "Running the full workspace serial retry suite: full-serial input was set explicitly"
             cargo nextest run --workspace --profile flaky-repro --lib --bins
           else
