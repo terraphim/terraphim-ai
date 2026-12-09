@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       test-name:
-        description: "Optional nextest test filter (substring) for flaky-test reproduction, e.g. test_terraphim_graph_search."
+        description: "Optional nextest test filter (substring) for flaky-test reproduction, e.g. test_terraphim_graph_search. Must be a test-name substring, not a nextest option."
         required: false
         type: string
         default: ""
@@ -566,6 +566,11 @@ jobs:
           # [profile.flaky-repro]: test-threads=1 (serial, deterministic order) + retries=5.
           # Serial execution is nextest's only determinism primitive (no order seed exists).
           TEST_FILTER="${{ github.event.inputs.test-name }}"
+          if [[ "${TEST_FILTER}" == -* ]]; then
+            echo "Refusing an option-like test-name: ${TEST_FILTER}"
+            echo "test-name must be a test-name substring, not a nextest option."
+            exit 1
+          fi
           if [[ -n "${TEST_FILTER}" ]]; then
             echo "Reproducing flake with filter: ${TEST_FILTER}"
             cargo nextest run --workspace --profile flaky-repro "${TEST_FILTER}"
