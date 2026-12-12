@@ -32,8 +32,25 @@ linker = "riscv64-linux-gnu-gcc"
 # [target.x86_64-pc-windows-msvc]
 # rustflags = "-C target-feature=+crt-static"
 
-# [target.x86_64-unknown-linux-gnu]
-# rustflags = "-C target-cpu=native -C link-arg=-Wl,--as-needed"
+# Link with the system GNU ld instead of the toolchain's bundled rust-lld.
+#
+# rust-lld 22.1.2 (shipped with the pinned Rust 1.96 toolchain) can corrupt
+# its own heap while scanning relocations in parallel, then die with SIGSEGV
+# in lld::elf::addRelativeReloc. Observed on the self-hosted runner during
+# `cargo test --workspace`; the upstream report is llvm/llvm-project#192210
+# and is closed without a fix. The GCC LTO plugin is not involved: lld never
+# loads it when there are no LTO objects.
+#
+# `-C linker-features=-lld` stops rustc from asking for the self-contained
+# LLD, so the system GNU ld performs the link instead. Measured on
+# merge_coordinator's test binary: LLD 0.17s -> GNU ld 0.68s. Roughly 100
+# test binaries are linked per CI run, so this costs a few seconds of wall
+# time on a job that runs for minutes.
+#
+# Note: `RUSTFLAGS` in the environment overrides this section. Workflows that
+# set RUSTFLAGS (see vm-execution-tests.yml) still link with LLD.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "linker-features=-lld"]
 
 # Darwin: zlob (Zig-compiled static C lib from fff-core) references libSystem
 # symbols (_getenv, _isatty, _sigaction, etc.) but doesn't emit a
