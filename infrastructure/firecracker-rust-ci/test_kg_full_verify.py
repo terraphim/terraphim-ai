@@ -2,7 +2,7 @@
 
 import unittest
 
-from kg_full import COMMANDS, LOCK, REF, SHA
+from kg_full import COMMANDS, LOCK, PINS, REF, SHA
 from kg_full_verify import observe
 from kg_shadow import REPO
 
@@ -17,7 +17,8 @@ CASES = [
 class Records:
     def __init__(self, run=57562, backend="native", control="clean"):
         self.args = run, backend, control
-        push = run == 57561
+        push = run in (57561, 57583)
+        job_id = {57561: 104048, 57583: 104071}.get(run, 104050)
         outcome = "success" if control == "clean" else "failure"
         workflow = "native-ci.yml" if push else "kg-full-suite.yml"
         self.run = dict(
@@ -32,7 +33,7 @@ class Records:
             conclusion=outcome,
         )
         self.job = dict(
-            id=104050,
+            id=job_id,
             run_id=run,
             head_sha=SHA,
             runner_id=50,
@@ -86,23 +87,162 @@ class Records:
             dict(
                 context="native-ci / build (push)",
                 status="success",
-                target_url=f"/{REPO}/actions/runs/57561/jobs/104050",
+                target_url=f"/{REPO}/actions/runs/{run}/jobs/{job_id}",
             )
         ]
 
     def get(self, path, *, text=False):
         prefix = f"actions/runs/{self.args[0]}"
-        if path == "actions/jobs/104050/logs" and text:
+        if path == f"actions/jobs/{self.job['id']}/logs" and text:
             return "".join(STAMP + row + "\n" for row in self.rows)
-        if path == f"commits/{SHA}/statuses" and self.args[0] == 57561:
+        if path == f"commits/{self.run['head_sha']}/statuses" and self.args[0] in (
+            57561,
+            57583,
+        ):
             return self.statuses
         return {prefix: self.run, prefix + "/jobs": self.jobs}[path]
 
-    def verify(self):
-        return observe(self.get, *self.args)
+    def verify(self, *, pin="a"):
+        return observe(self.get, *self.args, pin=pin)
+
+
+def timed(backend="native", pin="a", run=57580):
+    records = Records(run, backend)
+    sha = PINS[pin][1]
+    records.run.update(head_sha=sha, created_at="2026-12-17T17:09:25Z")
+    records.job.update(
+        head_sha=sha,
+        started_at="2026-12-17T17:09:30Z",
+        completed_at="2026-12-17T17:09:43Z",
+    )
+    records.rows[0] = records.rows[0].replace(SHA, sha)
+    if backend == "firecracker":
+        records.rows[5] = (
+            "Guest root=ceee64830b3206ae2c239c4cc9c1cc69fb060d3272015dcb0bb65dc312cb7ee9 "
+            "deps=7e0920d63f051c3ae998d139d3e839a6842135cf9dfd4670805f2bdcc0bdc6d6 "
+            "rustdoc verified; restores=0"
+        )
+    records.rows.insert(-1, "Workload elapsed_ms=12345")
+    return records
 
 
 class FullVerifyTests(unittest.TestCase):
+    def test_b_push_requires_native_clean_timing_and_current_status(self):
+        records = timed(pin="b", run=57583)
+        result = records.verify(pin="b")
+        self.assertEqual((result["job"], result["elapsed_ms"]), (104071, 12345))
+        with self.assertRaises(ValueError):
+            timed(pin="a", run=57583).verify()
+        with self.assertRaises(ValueError):
+            timed("firecracker", "b", 57583).verify(pin="b")
+        for field, value in [
+            ("status", "pending"),
+            ("target_url", "/stale"),
+            ("context", "other"),
+        ]:
+            records = timed(pin="b", run=57583)
+            records.statuses[0][field] = value
+            with self.assertRaises(ValueError):
+                records.verify(pin="b")
+        records = timed(pin="b", run=57583)
+        records.rows.pop(-2)
+        with self.assertRaises(ValueError):
+            records.verify(pin="b")
+
+    def test_push_job_must_match_even_if_status_points_to_wrong_job(self):
+        for records, pin in [(Records(57561), "a"), (timed(pin="b", run=57583), "b")]:
+            records.job["id"] = 104050
+            records.statuses[0]["target_url"] = (
+                f"/{REPO}/actions/runs/{records.run['id']}/jobs/104050"
+            )
+            with self.assertRaises(ValueError):
+                records.verify(pin=pin)
+
+    def test_timed_clean_dispatch_binds_both_backends_to_operator_pin(self):
+        for pin in ("a", "b"):
+            for backend in ("native", "firecracker"):
+                records = timed(backend, pin)
+                result = records.verify(pin=pin)
+                self.assertEqual(result["sha"], PINS[pin][1])
+                self.assertEqual(result["elapsed_ms"], 12345)
+                self.assertEqual(result["created_at"], records.run["created_at"])
+                for field in ("started_at", "completed_at"):
+                    self.assertEqual(result[field], records.job[field])
+                self.assertEqual(result["cases"], CASES)
+                with self.assertRaises(ValueError):
+                    records.verify(pin="b" if pin == "a" else "a")
+
+    def test_wrong_pin_or_mixed_evidence(self):
+        for pin in ("b", "unknown"):
+            with self.assertRaises(ValueError):
+                Records(57561).verify(pin=pin)
+        records = timed(pin="b")
+        records.job["head_sha"] = SHA
+        with self.assertRaises(ValueError):
+            records.verify(pin="b")
+        records = timed(pin="b")
+        records.rows[0] = records.rows[0].replace(PINS["b"][1], SHA)
+        with self.assertRaises(ValueError):
+            records.verify(pin="b")
+
+    def test_timed_guest_rejects_either_layer_changing(self):
+        for field in ("root", "deps"):
+            records = timed("firecracker")
+            before, after = records.rows[5].split(f"{field}=")
+            records.rows[5] = before + f"{field}=0" + after[1:]
+            with self.assertRaises(ValueError):
+                records.verify()
+
+    def test_elapsed_must_be_positive_unique_and_fit_job(self):
+        for value in ("0", "-1", "01", "1.5", "15001"):
+            records = timed()
+            records.rows[-2] = f"Workload elapsed_ms={value}"
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                records.verify()
+        records = timed()
+        records.rows[-2] = "Workload elapsed_ms=15000"
+        self.assertEqual(records.verify()["elapsed_ms"], 15000)
+        records.rows.insert(-1, records.rows[-2])
+        with self.assertRaises(ValueError):
+            records.verify()
+        records = timed()
+        records.rows.insert(-3, records.rows.pop(-2))
+        with self.assertRaises(ValueError):
+            records.verify()
+
+    def test_timing_needs_valid_provider_window_and_every_log_timestamp(self):
+        for key, value in [
+            ("created_at", "2026-12-17T17:09:31Z"),
+            ("started_at", "2026-12-17T17:09:44Z"),
+            ("completed_at", "2026-12-17T17:09:43"),
+            ("completed_at", "2026-12-17T17:09:41Z"),
+        ]:
+            records = timed()
+            (records.run if key == "created_at" else records.job)[key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                records.verify()
+        for stamp in ("2026-12-17T17:09:29Z ", "2026-12-17T17:09:44Z "):
+            records = timed()
+
+            def get(path, *, text=False):
+                data = records.get(path, text=text)
+                return (
+                    data.replace(STAMP + "Compiled:", stamp + "Compiled:")
+                    if text
+                    else data
+                )
+
+            with self.assertRaises(ValueError):
+                observe(get, *records.args)
+
+    def test_log_precision_matches_the_provider_job_boundary(self):
+        records = timed()
+        records.job["completed_at"] = "2026-12-17T17:09:42Z"
+        self.assertEqual(records.verify()["elapsed_ms"], 12345)
+        records.job["completed_at"] = "2026-12-17T17:09:42.100Z"
+        with self.assertRaises(ValueError):
+            records.verify()
+
     def test_clean_both_backends_and_push(self):
         for run, backend in [
             (57561, "native"),
@@ -112,10 +252,12 @@ class FullVerifyTests(unittest.TestCase):
             records = Records(run, backend)
             result = records.verify()
             self.assertEqual(
-                (result["run"], result["job"], result["runner"]), (run, 104050, 50)
+                (result["run"], result["job"], result["runner"]),
+                (run, 104048 if run == 57561 else 104050, 50),
             )
             self.assertEqual(result["cases"], CASES)
             self.assertEqual(result["tests"], 3)
+            self.assertNotIn("elapsed_ms", result)
             self.assertNotIn("[Success]", str(result))
 
     def test_push_must_be_native_clean_and_status_current(self):

@@ -7,11 +7,14 @@ import sys
 from http.client import HTTPException
 
 from kg_base import require
-from kg_full import ASSERT, COMMANDS, COMPILE, LABEL, LOCK, MEMBERS, NATIVE, REF, SHA
+from kg_full import ASSERT, COMMANDS, COMPILE, LABEL, LOCK, MEMBERS, NATIVE, PINS
 from kg_pair import CONTEXT, timestamp
 from kg_shadow import REPO, expect, reader
 
-PUSH = 57561
+# Only these two native pushes are approved: run -> (pin, job, timed).
+PUSHES = {57561: ("a", 104048, False), 57583: ("b", 104071, True)}
+ROOT_KEY = "ceee64830b3206ae2c239c4cc9c1cc69fb060d3272015dcb0bb65dc312cb7ee9"
+DEPS_KEY = "7e0920d63f051c3ae998d139d3e839a6842135cf9dfd4670805f2bdcc0bdc6d6"
 NEGATIVE = {
     "compile": f"compile_error: {COMPILE}",
     "assertion": f"assertion: {ASSERT}",
@@ -85,14 +88,33 @@ def clean_cases(rows, backend):
     return cases
 
 
-def check_log(log, run, backend, control):
+def check_plan(run, backend, control, pin):
+    require(
+        type(run) is int
+        and 0 < run < 10**16
+        and pin in PINS
+        and backend in ("native", "firecracker")
+        and control in ("clean", *NEGATIVE)
+        and (pin == "a" or control == "clean"),
+        "invalid plan",
+    )
+    if run in PUSHES:
+        require(
+            (pin, backend, control) == (PUSHES[run][0], "native", "clean"), "wrong push"
+        )
+
+
+def check_log(log, run, backend, control, *, pin="a", timing=None):
+    """Return cases and optionally collect the bounds of a timed log."""
+    check_plan(run, backend, control, pin)
     lines = []
+    stamps = []
     for row in log.splitlines():
         stamp, space, message = row.partition(" ")
         require(space and message, "malformed log row")
-        timestamp(stamp)
+        stamps.append(timestamp(stamp))
         lines.append(message)
-    header = f"KG full {run} {backend} {control} sha={SHA} lock={LOCK}"
+    header = f"KG full {run} {backend} {control} sha={PINS[pin][1]} lock={LOCK}"
     require(lines and lines[0] == header, "unexpected full-suite header")
     passed = {"clean": 4, "compile": 2, "assertion": 3}[control]
     exits = [f"[Success] {cmd} (exit Some(0))" for cmd in COMMANDS[:passed]]
@@ -101,7 +123,22 @@ def check_log(log, run, backend, control):
     start = 1 + len(exits)
     require(lines[1:start] == exits, "unexpected command exits")
     if control == "clean":
-        return clean_cases(lines[start:], backend)
+        elapsed = re.fullmatch(r"Workload elapsed_ms=([1-9][0-9]{0,15})", lines[-2])
+        if run in PUSHES:
+            require(bool(elapsed) == PUSHES[run][2], "unexpected push timing")
+        if elapsed:
+            require(stamps == sorted(stamps), "out-of-order log timestamps")
+            if backend == "firecracker":
+                require(
+                    lines[start]
+                    == f"Guest root={ROOT_KEY} deps={DEPS_KEY} rustdoc verified; restores=0",
+                    "unexpected timed layers",
+                )
+            lines.pop(-2)
+        cases = clean_cases(lines[start:], backend)
+        if elapsed and timing is not None:
+            timing.update(elapsed_ms=int(elapsed[1]), first=stamps[0], last=stamps[-1])
+        return cases
     require(
         lines[start:] == [f"Verified negative control: {NEGATIVE[control]}; exit=101"],
         "unverified failure",
@@ -109,16 +146,33 @@ def check_log(log, run, backend, control):
     return []
 
 
-def observe(get, run_id, backend, control):
-    push = run_id == PUSH
+def verified_timing(run, job, timing):
+    if not timing:
+        return {}  # Historical reports have no workload duration.
+    created = timestamp(run["created_at"])
+    started = timestamp(job["started_at"])
+    completed = timestamp(job["completed_at"])
+    require(created <= started <= completed, "invalid provider timeline")
+    # Gitea can truncate the job boundary to seconds but retain fractional logs.
+    last = timing["last"]
+    if completed.is_integer():
+        last = int(last)
+    require(started <= timing["first"] and last <= completed, "logs outside job")
     require(
-        type(run_id) is int
-        and 0 < run_id < 10**16
-        and backend in ("native", "firecracker")
-        and control in ("clean", *NEGATIVE)
-        and (not push or (backend, control) == ("native", "clean")),
-        "invalid plan",
+        timing["elapsed_ms"] <= (completed - started + 2) * 1000, "implausible duration"
     )
+    return dict(
+        elapsed_ms=timing["elapsed_ms"],
+        created_at=run["created_at"],
+        started_at=job["started_at"],
+        completed_at=job["completed_at"],
+    )
+
+
+def observe(get, run_id, backend, control, *, pin="a"):
+    check_plan(run_id, backend, control, pin)
+    push = run_id in PUSHES
+    ref, revision = PINS[pin]
     path = f"actions/runs/{run_id}"
     run = get(path)
     workflow = "native-ci.yml" if push else "kg-full-suite.yml"
@@ -128,10 +182,10 @@ def observe(get, run_id, backend, control):
         run,
         id=run_id,
         run_attempt=1,
-        head_sha=SHA,
-        head_branch=REF.removeprefix("refs/heads/"),
+        head_sha=revision,
+        head_branch=ref.removeprefix("refs/heads/"),
         event="push" if push else "workflow_dispatch",
-        path=f"{workflow}@{REF}",
+        path=f"{workflow}@{ref}",
         status="completed",
         conclusion=outcome,
     )
@@ -140,22 +194,30 @@ def observe(get, run_id, backend, control):
     (job,) = jobs["jobs"]
     job_id = job["id"]
     require(type(job_id) is int and job_id > 0, "invalid job ID")
+    if push:
+        expect(job, id=PUSHES[run_id][1])
     expect(
         job,
         run_id=run_id,
         runner_id=50,
         name="build" if push else "validate",
-        head_sha=SHA,
+        head_sha=revision,
         labels=[NATIVE if push else LABEL],
         status="completed",
         conclusion=outcome,
     )
     check_steps(job["steps"], control)
+    timing = {}
     cases = check_log(
-        get(f"actions/jobs/{job_id}/logs", text=True), run_id, backend, control
+        get(f"actions/jobs/{job_id}/logs", text=True),
+        run_id,
+        backend,
+        control,
+        pin=pin,
+        timing=timing,
     )
     if push:
-        statuses = get(f"commits/{SHA}/statuses")
+        statuses = get(f"commits/{revision}/statuses")
         current = next((s for s in statuses if s["context"] == CONTEXT), {})
         expect(
             current,
@@ -166,13 +228,14 @@ def observe(get, run_id, backend, control):
         run=run_id,
         job=job_id,
         runner=50,
-        sha=SHA,
+        sha=revision,
         lock=LOCK,
         backend=backend,
         control=control,
         conclusion=outcome,
         tests=len(cases),
         cases=cases,
+        **verified_timing(run, job, timing),
     )
 
 
@@ -181,9 +244,10 @@ def main():
     parser.add_argument("run", type=int)
     parser.add_argument("backend", choices=("native", "firecracker"))
     parser.add_argument("control", choices=("clean", *NEGATIVE))
+    parser.add_argument("--pin", choices=PINS, default="a")
     args = parser.parse_args()
     try:
-        result = observe(reader(), args.run, args.backend, args.control)
+        result = observe(reader(), args.run, args.backend, args.control, pin=args.pin)
     except (
         OSError,
         HTTPException,

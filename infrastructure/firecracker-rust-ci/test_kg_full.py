@@ -1,6 +1,7 @@
 import base64
 import json
 import unittest
+from kg_full import PINS, admit_push, NATIVE
 from pathlib import Path
 import tempfile
 from kg_full import COMMANDS, SHA, LABEL, admit_dispatch, failure, guest_steps, prepare
@@ -32,6 +33,37 @@ class FullTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evidence(changed, False, full=True)
 
+    def test_only_second_push(self):
+        ref, sha = PINS["b"]
+        plan = {
+            "jobs": {
+                "build": {
+                    "runs-on": NATIVE,
+                    "steps": [{"run": cmd} for cmd in COMMANDS],
+                }
+            }
+        }
+        ctx = dict(
+            repository=REPO,
+            ref=ref,
+            sha=sha,
+            event_name="push",
+            workflow="native-ci.yml",
+            job="build",
+            run_id="57583",
+            run_attempt="1",
+        )
+        task = dict(
+            context=ctx,
+            workflowPayload=base64.b64encode(json.dumps(plan).encode()).decode(),
+        )
+        self.assertEqual(admit_push(task, "57583"), sha)
+        with self.assertRaises(ValueError):
+            admit_push(task, "57561")
+        ctx["sha"] = SHA
+        with self.assertRaises(ValueError):
+            admit_push(task, "57583")
+
     def test_only_pinned_plan(self):
         plan = {
             "jobs": {
@@ -53,7 +85,7 @@ class FullTests(unittest.TestCase):
             event={"inputs": {"backend": "native", "control": "clean"}},
         )
 
-        def check():
+        def check(pin="a"):
             return admit_dispatch(
                 dict(
                     context=ctx,
@@ -64,9 +96,17 @@ class FullTests(unittest.TestCase):
                 "123",
                 "native",
                 "clean",
+                pin=pin,
             )
 
         self.assertEqual(check(), SHA)
+        with self.assertRaises(ValueError):
+            check("b")
+        ctx["sha"] = PINS["b"][1]
+        self.assertEqual(check("b"), PINS["b"][1])
+        with self.assertRaises(ValueError):
+            check()
+        ctx["sha"] = SHA
         for key in ctx:
             v = ctx[key]
             ctx[key] = {} if key == "event" else "bad"

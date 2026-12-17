@@ -4,6 +4,7 @@ import json
 import os
 import re
 import sys
+import time
 import socket
 from functools import partial
 
@@ -25,6 +26,7 @@ from kg_workspace import GuestFailure, LOCK, MEMBERS, execute
 
 SHA = "704564dcc55a27fc0bd717aae8c4d35fcd69173e"
 REF = "refs/heads/task/kg-full-ci"
+PINS = {"a": (REF, SHA), "b": (REF, "0226cb7a94190c8071d2e4ad207545111f13d98b")}
 LABEL = "terraphim-kg-suite"
 COMMANDS = [
     "cargo fmt --all -- --check",
@@ -78,13 +80,14 @@ def failure(control, code, log):
     return "assertion: " + ASSERT
 
 
-def admit_dispatch(task, run, backend, control):
+def admit_dispatch(task, run, backend, control, *, pin="a"):
+    ref, revision = PINS[pin]
     ctx = task["context"]
     expect(
         ctx,
         repository=REPO,
-        ref=REF,
-        sha=SHA,
+        ref=ref,
+        sha=revision,
         event_name="workflow_dispatch",
         workflow="kg-full-suite.yml",
         job="validate",
@@ -93,16 +96,16 @@ def admit_dispatch(task, run, backend, control):
     )
     expect(ctx["event"], inputs=dict(backend=backend, control=control))
     validate_plan(task["workflowPayload"], "validate", LABEL, COMMANDS, timeout=15)
-    return SHA
+    return revision
 
 
 def admit_push(task, run):
-    require(run == "57561", "wrong push")
+    require(run == "57583", "wrong push")
     expect(
         task["context"],
         repository=REPO,
         ref=REF,
-        sha=SHA,
+        sha=PINS["b"][1],
         event_name="push",
         workflow="native-ci.yml",
         job="build",
@@ -110,7 +113,7 @@ def admit_push(task, run):
         run_attempt="1",
     )
     validate_plan(task["workflowPayload"], "build", NATIVE, COMMANDS)
-    return SHA
+    return PINS["b"][1]
 
 
 def guest_steps(rows, steps, completed):
@@ -125,8 +128,10 @@ def guest_steps(rows, steps, completed):
             break
 
 
-def workload(backend, control, run, rows, steps):
-    rows.append(f"KG full {run} {backend} {control} sha={SHA} lock={LOCK}")
+def workload(backend, control, run, rows, steps, *, pin="a"):
+    revision = PINS[pin][1]
+    started = time.monotonic_ns()
+    rows.append(f"KG full {run} {backend} {control} sha={revision} lock={LOCK}")
     change = partial(prepare, control)
     report = {}
     if backend == "native":
@@ -141,7 +146,9 @@ def workload(backend, control, run, rows, steps):
             elif cmd == COMMANDS[-1]:
                 report.update(suite(result.stdout))
 
-        ok = native(SHA, rows, steps, COMMANDS, prepare=change, inspect_result=inspect)
+        ok = native(
+            revision, rows, steps, COMMANDS, prepare=change, inspect_result=inspect
+        )
         if not ok:
             rows.append(
                 "Verified negative control: " + report["failure"] + "; exit=101"
@@ -150,7 +157,7 @@ def workload(backend, control, run, rows, steps):
     else:
         require(backend == "firecracker", "invalid backend")
         try:
-            execute(SHA, False, report, full=True, prepare=change)
+            execute(revision, False, report, full=True, prepare=change)
         except GuestFailure as err:
             if control == "clean":
                 raise
@@ -183,13 +190,23 @@ def workload(backend, control, run, rows, steps):
     require(control == "clean", "fault did not trigger")
     rows.append("Compiled: " + ", ".join(sorted(MEMBERS)))
     rows.extend("PASS " + name for name in report["cases"])
+    elapsed_ms = (time.monotonic_ns() - started) // 1_000_000
+    rows.append(f"Workload elapsed_ms={elapsed_ms}")
     rows.append(f"Full suite: {report['tests']} passed; cleanup=true")
     return True
 
 
 def main():
     os.umask(0o077)
-    mode, run, backend, control = sys.argv[1:]
+    mode, run, backend, control, *pins = sys.argv[1:]
+    (pin,) = pins or ["a"]
+    require(
+        pin in PINS
+        and (
+            pin == "a" or (mode in ("test", "dispatch", "push") and control == "clean")
+        ),
+        "invalid pin",
+    )
     require(
         re.fullmatch("[1-9][0-9]{0,15}", run)
         and backend in ("native", "firecracker")
@@ -201,7 +218,7 @@ def main():
         os.getuid(),
         command("findmnt", "-n", "-o", "TARGET,FSTYPE", "-T", HOME),
     )
-    perform = partial(workload, backend, control)
+    perform = partial(workload, backend, control, pin=pin)
     with status_lock(HOME / ".terraphim-checkpoint-probe.json"):
         admit(usage(), LIMIT)
         if mode == "test":
@@ -221,12 +238,15 @@ def main():
         require(not (receipts / run).exists(), "already claimed")
         if mode == "push":
             require(
-                (run, backend, control) == ("57561", "native", "clean"), "wrong push"
+                (pin, run, backend, control) == ("b", "57583", "native", "clean"),
+                "wrong push",
             )
             authorize = admit_push
             label = NATIVE
         else:
-            authorize = partial(admit_dispatch, backend=backend, control=control)
+            authorize = partial(
+                admit_dispatch, backend=backend, control=control, pin=pin
+            )
             label = LABEL
 
         def send(method, body):
@@ -234,10 +254,23 @@ def main():
 
         info = send("Declare", dict(version="kg-full-1", labels=[label]))["runner"]
         expect(info, id=runner["id"], uuid=runner["uuid"], name=NAME, labels=[label])
-        task = send("FetchTask", dict(tasksVersion=0)).get("task")
-        require(task, "no assignment")
-        if not deliver(task, {run}, send, receipts, authorize, perform):
-            sys.exit(1)
+        try:
+            task = send("FetchTask", dict(tasksVersion=0)).get("task")
+            require(task, "no assignment")
+            if not deliver(task, {run}, send, receipts, authorize, perform):
+                sys.exit(1)
+        finally:
+            if mode == "push":
+                restored = send("Declare", dict(version="kg-full-1", labels=[LABEL]))[
+                    "runner"
+                ]
+                expect(
+                    restored,
+                    id=runner["id"],
+                    uuid=runner["uuid"],
+                    name=NAME,
+                    labels=[LABEL],
+                )
 
 
 if __name__ == "__main__":
