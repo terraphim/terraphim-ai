@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 repl=${FCCTL_REPL_DIR:-../../../firecracker-rust-github/fcctl-repl}
 mode=kg_session.py
-files=(-C "$repl" examples/kg_session.rs src/serial_frame.rs src/headless.rs)
+files=(-C "$repl" examples/kg_session.rs src/serial_frame.rs src/headless.rs src/kg_api.rs)
 if [[ $# == 1 && $1 == --barrier ]]; then
   mode=kg_barrier.py
   core=${FCCTL_CORE_DIR:-../../../firecracker-rust-github/fcctl-core}
@@ -21,5 +21,5 @@ COPYFILE_DISABLE=1 tar --no-xattrs -cf - kg_barrier.py kg_base.py kg-init.sh che
     trap '\''rm -rf -- "$d"'\'' EXIT
     cd "$d"
     tar -xf -
-    mv examples/kg_session.rs src/serial_frame.rs src/headless.rs .
+    mv examples/kg_session.rs src/serial_frame.rs src/headless.rs src/kg_api.rs .
     python3 -B "$mode"'

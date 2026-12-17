@@ -56,7 +56,7 @@ def check_state(log, phase, previous_boot, previous=None):
 
 
 def build_driver(tmp):
-    # Compile only the two std modules used by the example; no Cargo resolution or installs.
+    # Compile only the std modules used by the example; no Cargo resolution or installs.
     rustc = subprocess.check_output(
         ["rustup", "which", "rustc"], text=True, timeout=10
     ).strip()
@@ -71,6 +71,7 @@ def build_driver(tmp):
         f'#[path="{HERE}/serial_frame.rs"] mod serial_frame;\n'
         "mod serial_executor { pub(crate) use crate::serial_frame; }\n"
         f'#[path="{HERE}/headless.rs"] pub mod headless;\n'
+        f'#[path="{HERE}/kg_api.rs"] pub mod kg_api;\n'
     )
     compile_rs("--crate-type=rlib", "-Adead_code", lib)
     compile_rs(
@@ -151,6 +152,7 @@ def benchmark(report, tmp, root, seed, source, guard):
             f: sha(HERE / f)
             for f in (
                 "headless.rs",
+                "kg_api.rs",
                 "serial_frame.rs",
                 "kg_session.rs",
                 "kg-session.sh",
