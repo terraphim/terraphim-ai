@@ -263,6 +263,7 @@ pub struct WorkflowExecutor {
     command_executor: Arc<dyn CommandExecutor>,
     /// Session manager for VM lifecycle
     session_manager: Arc<SessionManager>,
+    kg_checkpoints: bool,
     /// Execution configuration
     config: WorkflowExecutorConfig,
 }
@@ -273,6 +274,7 @@ impl WorkflowExecutor {
         Self {
             command_executor: Arc::new(MockCommandExecutor::new()),
             session_manager,
+            kg_checkpoints: false,
             config,
         }
     }
@@ -286,8 +288,19 @@ impl WorkflowExecutor {
         Self {
             command_executor,
             session_manager,
+            kg_checkpoints: false,
             config,
         }
+    }
+
+    /// Isolated KG fixture only. The ordinary rollback path must not replay a
+    /// failed restore or an ambiguous command.
+    pub fn with_kg_checkpoints(mut self) -> Self {
+        self.kg_checkpoints = true;
+        self.config.snapshot_on_success = true;
+        self.config.stop_on_failure = true;
+        self.config.auto_rollback = false;
+        self
     }
 
     /// Execute a complete workflow: creates a session from the GitHub `context`,
@@ -303,6 +316,9 @@ impl WorkflowExecutor {
         // Always release the VM after execution, regardless of success or failure.
         // Without this, every workflow leaks a Firecracker microVM.
         if let Err(e) = self.session_manager.release_session(&session.id).await {
+            if self.kg_checkpoints && result.as_ref().is_ok_and(|wf| wf.success) {
+                return Err(e);
+            }
             log::warn!("Failed to release session {}: {}", session.id, e);
         }
         result
@@ -319,6 +335,11 @@ impl WorkflowExecutor {
         workflow: &ParsedWorkflow,
         session: &Session,
     ) -> Result<WorkflowResult> {
+        let mut retry_policy = if self.kg_checkpoints {
+            Some(super::kg::retry_policy(workflow, session)?)
+        } else {
+            None
+        };
         let started_at = Utc::now();
         let mut executed_steps = Vec::new();
         let mut snapshots = Vec::new();
@@ -380,8 +401,14 @@ impl WorkflowExecutor {
                 step.name
             );
 
-            let step_result =
-                self.execute_step(session, step, index, &mut last_snapshot, &mut snapshots);
+            let step_result = self.execute_step(
+                session,
+                step,
+                index,
+                &mut last_snapshot,
+                &mut snapshots,
+                retry_policy.as_mut(),
+            );
             let step_result = step_result.await;
 
             match step_result {
@@ -494,47 +521,84 @@ impl WorkflowExecutor {
         index: usize,
         last_snapshot: &mut Option<SnapshotId>,
         snapshots: &mut Vec<SnapshotId>,
+        mut retry_policy: Option<&mut super::checkpoint::SingleRetry<'_>>,
     ) -> Result<ExecutionStep> {
         let timeout = Duration::from_secs(step.timeout_seconds);
         let start_time = std::time::Instant::now();
 
         // Execute the command
-        let result = self
+        let mut result = self
             .command_executor
             .execute(session, &step.command, timeout, &step.working_dir)
             .await?;
 
+        if let Some(id) = last_snapshot.as_ref()
+            && let Some(policy) = retry_policy.as_deref_mut()
+            && policy.claim(
+                (index, &step.command),
+                (result.exit_code, &result.stderr),
+                &id.0,
+            )
+        {
+            // A failed restore or transport error never replenishes the budget.
+            let retry = async {
+                self.command_executor.rollback(session, id).await?;
+                self.command_executor
+                    .execute(session, &step.command, timeout, &step.working_dir)
+                    .await
+            }
+            .await;
+            match retry {
+                Ok(mut retried) => {
+                    retried.stdout = format!("{}\nretry: {}", result.stderr, retried.stdout);
+                    result = retried;
+                }
+                Err(error) => result
+                    .stderr
+                    .push_str(&format!("\nrecovery failed: {error}")),
+            }
+        }
         let duration = start_time.elapsed();
         let success = result.success();
 
         // Create snapshot on success if configured
-        let snapshot_id = if success && self.config.snapshot_on_success {
-            let snapshot_name = format!("step-{}-{}", index, sanitize_name(&step.name));
-            match self
-                .command_executor
-                .create_snapshot(session, &snapshot_name)
-                .await
-            {
-                Ok(id) => {
-                    log::debug!("Created snapshot {} after step '{}'", id, step.name);
-                    // Record snapshot in session manager
-                    self.session_manager.add_snapshot(&session.id, id.clone())?;
-                    snapshots.push(id.clone());
-                    *last_snapshot = Some(id.clone());
-                    Some(id)
+        let snapshot_id =
+            if success && self.config.snapshot_on_success && (!self.kg_checkpoints || index == 0) {
+                let snapshot_name = format!("step-{}-{}", index, sanitize_name(&step.name));
+                match self
+                    .command_executor
+                    .create_snapshot(session, &snapshot_name)
+                    .await
+                {
+                    Ok(id) => {
+                        if retry_policy
+                            .as_ref()
+                            .is_some_and(|policy| !policy.binds(&id.0))
+                        {
+                            return Err(crate::GitHubRunnerError::SnapshotFailed(
+                                "wrong build checkpoint".into(),
+                            ));
+                        }
+                        log::debug!("Created snapshot {} after step '{}'", id, step.name);
+                        // Record snapshot in session manager
+                        self.session_manager.add_snapshot(&session.id, id.clone())?;
+                        snapshots.push(id.clone());
+                        *last_snapshot = Some(id.clone());
+                        Some(id)
+                    }
+                    Err(e) if self.kg_checkpoints => return Err(e),
+                    Err(e) => {
+                        log::warn!(
+                            "Failed to create snapshot after step '{}': {}",
+                            step.name,
+                            e
+                        );
+                        None
+                    }
                 }
-                Err(e) => {
-                    log::warn!(
-                        "Failed to create snapshot after step '{}': {}",
-                        step.name,
-                        e
-                    );
-                    None
-                }
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
 
         let completed_at = Utc::now();
         Ok(ExecutionStep {

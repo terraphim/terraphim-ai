@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import secrets
+import signal
 import subprocess
 import tempfile
 import threading
@@ -47,8 +48,18 @@ class _Task:
         return self.result and self.deleted and self.sealed
 
 
+@dataclass(frozen=True, repr=False)
+class NativeRunner:
+    binary: Path
+    endpoint: str
+    lease: str
+    token: str
+    server: subprocess.Popen
+
+
 class _Fixture:
-    def __init__(self, tasks, execute):
+    def __init__(self, tasks, execute, native=None):
+        self.native = native
         self.jobs = [_Task(tuple(commands)) for commands in tasks]
         self.execute = execute
         self.i = -1
@@ -61,6 +72,10 @@ class _Fixture:
     def redact(self, text):
         for value in (self.gitea, self.fcctl, self.token, self.auth):
             text = text.replace(value, "[redacted]")
+        if self.native:
+            text = text.replace(self.native.token, "[redacted]").replace(
+                self.native.lease, "[redacted]"
+            )
         return text
 
     def rpc(self, method, body, headers):
@@ -126,13 +141,17 @@ class _Fixture:
         result = state["result"]
         if result:
             _require(not job.result and not job.busy, "unexpected terminal update")
-            _require(
-                result == (2 if job.failed else 1)
-                and (job.failed or job.calls == len(job.commands)),
-                f"terminal result {result!r} disagrees with {job.calls} observed calls"
-                if type(result) is int
-                else "invalid result type",
-            )
+            if self.native:
+                # The real server, not this fixture, observes execution and release.
+                _require(type(result) is int and result == 1, "native task failed")
+            else:
+                _require(
+                    result == (2 if job.failed else 1)
+                    and (job.failed or job.calls == len(job.commands)),
+                    f"terminal result {result!r} disagrees with {job.calls} observed calls"
+                    if type(result) is int
+                    else "invalid result type",
+                )
             job.result = result
             job.seconds = time.monotonic() - job.start
         return {"tasksVersion": self.i + 2, "sentOutputs": {}}
@@ -143,6 +162,7 @@ class _Fixture:
             prefix = "/" + self.gitea + _SERVICE
             if path.startswith(prefix) and verb == "POST":
                 return self.rpc(path[len(prefix) :], body, headers)
+            _require(not self.native, "native mode accepts only RunnerService RPCs")
             _require(path.startswith("/" + self.fcctl + "/"), "unexpected service path")
             _require(
                 headers.get("Authorization") == "Bearer " + self.auth,
@@ -238,9 +258,36 @@ def _handler(fixture):
     return Handler
 
 
-def run_tasks(tmp: Path, tasks: list[list[str]], execute) -> list[dict]:
-    """Run sequential fixtures; execute runs on a request thread and must bound its own VM work."""
-    fixture = _Fixture(tasks, execute)
+def stop_group(proc):
+    """Only for private start_new_session children; include any surviving VMM."""
+    try:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait(timeout=5)
+
+
+def run_tasks(
+    tmp: Path,
+    tasks: list[list[str]],
+    execute=None,
+    *,
+    native: NativeRunner | None = None,
+) -> list[dict]:
+    """Serve Gitea locally. Use either the bounded callback or one native lease."""
+    if native:
+        _require(
+            execute is None and tasks == [list(_COMMANDS)], "invalid native workflow"
+        )
+    elif not callable(execute):
+        raise ValueError("missing guest callback")
+    fixture = _Fixture(tasks, execute, native)
     if any(
         not j.commands or any(c not in _COMMANDS for c in j.commands)
         for j in fixture.jobs
@@ -250,7 +297,9 @@ def run_tasks(tmp: Path, tasks: list[list[str]], execute) -> list[dict]:
         )
     if not fixture.jobs:
         return []
-    binary = Path.home() / ".local/bin/terraphim-gitea-runner"
+    binary = (
+        native.binary if native else Path.home() / ".local/bin/terraphim-gitea-runner"
+    )
     if not binary.is_file() or not os.access(binary, os.X_OK):
         raise FileNotFoundError(f"installed runner missing or not executable: {binary}")
     with (
@@ -278,6 +327,13 @@ def run_tasks(tmp: Path, tasks: list[list[str]], execute) -> list[dict]:
             "RUNNER_TOOL_CACHE": str(root / "tools"),
             "RUNNER_CHECKOUT_DIR": str(root / "checkouts"),
         }
+        if native:
+            env.update(
+                FCCTL_URL=native.endpoint,
+                FCCTL_KG_LEASE=native.lease,
+                FIRECRACKER_AUTH_TOKEN=native.token,
+                RUNNER_KG_CHECKPOINTS="1",
+            )
         proc = subprocess.Popen(
             [binary],
             cwd=root,
@@ -296,6 +352,14 @@ def run_tasks(tmp: Path, tasks: list[list[str]], execute) -> list[dict]:
                 with fixture.lock:
                     if fixture.error:
                         raise RuntimeError(fixture.error)
+                    if native:
+                        # A terminal UpdateTask may precede release. Keep the runner
+                        # alive until fcctl-kg acknowledges it and exits successfully.
+                        status = native.server.poll()
+                        _require(status in (None, 0), "native server failed")
+                        fixture.jobs[0].deleted = status == 0
+                        if time.monotonic() - started >= 420:
+                            raise TimeoutError("native trial exceeded server TTL")
                     if fixture.jobs[-1].complete():
                         return [
                             dict(
@@ -323,12 +387,8 @@ def run_tasks(tmp: Path, tasks: list[list[str]], execute) -> list[dict]:
                     )
                 time.sleep(0.05)
         finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
-            server.shutdown()
-            thread.join()
+            try:
+                stop_group(proc)
+            finally:
+                server.shutdown()
+                thread.join()

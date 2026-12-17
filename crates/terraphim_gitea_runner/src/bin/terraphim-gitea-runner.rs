@@ -98,6 +98,12 @@ async fn main() -> anyhow::Result<()> {
     let fcctl_url = env_or("FCCTL_URL", "http://127.0.0.1:8080");
     let fcctl_vm_type = env_or("FCCTL_VM_TYPE", "rust-ci");
 
+    let kg_checkpoints = match std::env::var_os("RUNNER_KG_CHECKPOINTS").as_deref() {
+        None => false,
+        Some(s) if s == "0" => false,
+        Some(s) if s == "1" => true,
+        _ => anyhow::bail!("RUNNER_KG_CHECKPOINTS must be 0 or 1"),
+    };
     let config = RunnerConfig {
         instance_url: env_or("GITEA_URL", "https://git.terraphim.cloud"),
         org: env_or("GITEA_ORG", "terraphim"),
@@ -112,9 +118,23 @@ async fn main() -> anyhow::Result<()> {
         poll_timeout,
         taxonomy_dir,
         vm_mode,
+        kg_checkpoints,
         fcctl_url,
         fcctl_vm_type,
     };
+    if kg_checkpoints
+        && !(std::env::var("RUNNER_VM_MODE").as_deref() == Ok("firecracker")
+            && config.fcctl_vm_type == "kg-canary"
+            && terraphim_gitea_runner::config::kg_labels(&config.labels)
+            && terraphim_gitea_runner::config::kg_loopback_endpoint(&config.instance_url)
+            && std::env::var("FCCTL_URL").is_ok()
+            && terraphim_gitea_runner::config::kg_fcctl_endpoint(&config.fcctl_url)
+            && config.fcctl_url != config.instance_url)
+    {
+        anyhow::bail!(
+            "KG requires isolated loopback services and dedicated Firecracker canary configuration"
+        );
+    }
     let checkout_dir = env_or("RUNNER_CHECKOUT_DIR", ".");
     let version = env!("CARGO_PKG_VERSION").to_string();
 
@@ -159,6 +179,9 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    if kg_checkpoints && !terraphim_gitea_runner::config::kg_labels(&state.labels) {
+        anyhow::bail!("KG requires the dedicated persisted canary label");
+    }
     // Declare on startup.
     client
         .declare(

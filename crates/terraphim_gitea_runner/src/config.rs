@@ -63,6 +63,8 @@ pub struct RunnerConfig {
     pub taxonomy_dir: Option<PathBuf>,
     /// VM execution mode: `Host` (default, fail-open) or `Firecracker`.
     pub vm_mode: VmMode,
+    /// Isolated KG checkpoint fixture; never enabled by workflow input.
+    pub kg_checkpoints: bool,
     /// fcctl-web base URL when `vm_mode == Firecracker`.
     pub fcctl_url: String,
     /// VM type to allocate from fcctl-web (must exist in images.yaml).
@@ -94,6 +96,7 @@ impl Default for RunnerConfig {
             poll_timeout: Duration::from_secs(60),
             taxonomy_dir: None,
             vm_mode: VmMode::Host,
+            kg_checkpoints: false,
             fcctl_url: "http://127.0.0.1:8080".to_string(),
             fcctl_vm_type: "rust-ci".to_string(),
         }
@@ -104,5 +107,75 @@ impl RunnerConfig {
     /// Whether this runner should execute work for `repo` (coexistence guard).
     pub fn accepts_repo(&self, repo: &str) -> bool {
         self.active_repos.is_empty() || self.active_repos.iter().any(|r| r == repo)
+    }
+}
+
+/// Gitea requires a literal loopback HTTP endpoint with a private URL prefix.
+/// Reject DNS names, credentials, queries and non-canonical paths rather than resolving them.
+pub fn kg_loopback_endpoint(url: &str) -> bool {
+    let Some((authority, prefix)) = url.strip_prefix("http://").and_then(|s| s.split_once('/'))
+    else {
+        return false;
+    };
+    authority
+        .parse::<std::net::SocketAddr>()
+        .is_ok_and(|a| a.ip().is_loopback() && a.port() != 0)
+        && !prefix.is_empty()
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// fcctl may instead use a dedicated loopback port without a path prefix.
+pub fn kg_fcctl_endpoint(url: &str) -> bool {
+    kg_loopback_endpoint(url)
+        || url
+            .strip_prefix("http://")
+            .and_then(|s| s.parse::<std::net::SocketAddr>().ok())
+            .is_some_and(|a| a.ip().is_loopback() && a.port() != 0)
+}
+
+/// Both registration and persisted identity must describe the dedicated canary alone.
+pub fn kg_labels(labels: &[String]) -> bool {
+    matches!(labels, [label] if label == "terraphim-fc-canary")
+}
+
+#[cfg(test)]
+mod kg_gate_tests {
+    use super::*;
+    #[test]
+    fn only_literal_loopback_fixture_endpoints() {
+        for good in [
+            "http://127.0.0.1:1234/fixture_x",
+            "http://[::1]:1234/fixture-x",
+        ] {
+            assert!(kg_loopback_endpoint(good));
+        }
+        for bad in [
+            "http://127.0.0.1:42",
+            "http://localhost:42/key",
+            "http://127.0.0.1:42@elsewhere/key",
+            "http://192.0.2.1:42/key",
+            "http://127.0.0.1:42/../x",
+            "http://127.0.0.1:42/key?token=x",
+        ] {
+            assert!(!kg_loopback_endpoint(bad));
+        }
+    }
+    #[test]
+    fn bare_loopback_is_fcctl_only() {
+        let bare = "http://127.0.0.1:41001";
+        assert!(kg_fcctl_endpoint(bare));
+        assert!(!kg_loopback_endpoint(bare));
+        assert!(!kg_fcctl_endpoint("http://192.0.2.1:41001"));
+        assert!(!kg_fcctl_endpoint("http://localhost:41001"));
+    }
+    #[test]
+    fn only_solo_canary_label() {
+        let label = "terraphim-fc-canary".to_owned();
+        assert!(kg_labels(std::slice::from_ref(&label)));
+        assert!(!kg_labels(&[]));
+        assert!(!kg_labels(&[label, "terraphim-native".into()]));
+        assert!(!RunnerConfig::default().kg_checkpoints);
     }
 }

@@ -38,6 +38,7 @@ pub struct TaskWorker<C: GiteaRunnerClient, P: PolicyPlanner> {
     fcctl_url: String,
     /// VM type to allocate from fcctl-web (e.g. "rust-ci").
     fcctl_vm_type: String,
+    kg_checkpoints: bool,
 }
 
 impl<C: GiteaRunnerClient, P: PolicyPlanner> TaskWorker<C, P> {
@@ -62,6 +63,7 @@ impl<C: GiteaRunnerClient, P: PolicyPlanner> TaskWorker<C, P> {
             vm_mode: crate::config::VmMode::Host,
             fcctl_url: "http://127.0.0.1:8080".to_string(),
             fcctl_vm_type: "rust-ci".to_string(),
+            kg_checkpoints: false,
         }
     }
 
@@ -89,6 +91,11 @@ impl<C: GiteaRunnerClient, P: PolicyPlanner> TaskWorker<C, P> {
         self.vm_mode = vm_mode;
         self.fcctl_url = fcctl_url.into();
         self.fcctl_vm_type = fcctl_vm_type.into();
+        self
+    }
+
+    pub(crate) fn with_kg_mode(mut self, enabled: bool) -> Self {
+        self.kg_checkpoints = enabled;
         self
     }
 
@@ -293,7 +300,9 @@ impl<C: GiteaRunnerClient, P: PolicyPlanner> TaskWorker<C, P> {
         }
 
         // Only tasks whose payload compiles have a derivable status context.
-        if let Ok(workflow) = workflow_payload::compile_task(task) {
+        if !self.kg_checkpoints
+            && let Ok(workflow) = workflow_payload::compile_task(task)
+        {
             self.mirror(task, StatusState::Failure, TERMINAL_FAILURE_DESC)
                 .await;
             self.post_native_commit_status(
@@ -366,6 +375,16 @@ impl<C: GiteaRunnerClient, P: PolicyPlanner> TaskWorker<C, P> {
         logs: &mut LogStreamer,
         terminalized: &mut bool,
     ) -> Result<bool> {
+        if self.kg_checkpoints {
+            crate::kg_fixture::admit(
+                task,
+                &state.labels,
+                self.vm_mode,
+                &self.fcctl_vm_type,
+                &self.instance_url,
+                &self.fcctl_url,
+            )?;
+        }
         let task = task.clone();
         // Compile the workflow payload, then apply policy (allowlist + cargo->rch).
         let workflow = workflow_payload::compile_task(&task)?;
@@ -376,7 +395,12 @@ impl<C: GiteaRunnerClient, P: PolicyPlanner> TaskWorker<C, P> {
         // real repo content. Tasks that carry no repository/sha (e.g. existing
         // protocol-proof / one-step tasks) skip checkout and run in the bare
         // `checkout_dir`; a checkout that is attempted and fails is fatal.
-        let work_dir = self.resolve_work_dir(state, &task).await?;
+        // KG admits only a baked-in fixture; it must never reach either checkout path.
+        let work_dir = if self.kg_checkpoints {
+            self.checkout_dir.clone()
+        } else {
+            self.resolve_work_dir(state, &task).await?
+        };
 
         // Build the execution stack. In Host mode (default, fail-open), commands
         // run directly on the host. In Firecracker mode, commands run inside
@@ -385,23 +409,47 @@ impl<C: GiteaRunnerClient, P: PolicyPlanner> TaskWorker<C, P> {
         let (provider, executor): (
             Arc<dyn terraphim_github_runner::VmProvider>,
             Arc<dyn terraphim_github_runner::CommandExecutor>,
-        ) = match self.vm_mode {
-            crate::config::VmMode::Firecracker => {
-                log::info!(
-                    "vm_mode=Firecracker: using fcctl-web at {} (vm_type={})",
-                    self.fcctl_url,
-                    self.fcctl_vm_type
-                );
-                let auth_token = std::env::var("FIRECRACKER_AUTH_TOKEN").ok();
-                (
-                    Arc::new(FcctlWebProvider::new(self.fcctl_url.clone(), auth_token)),
-                    Arc::new(VmCommandExecutor::new(self.fcctl_url.clone(), http_client)),
+        ) = if self.kg_checkpoints {
+            let credential = |name| {
+                std::env::var(name)
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+                    .ok_or_else(|| {
+                        RunnerError::PolicyRejected(
+                            "missing KG transport credential or lease".into(),
+                        )
+                    })
+            };
+            let kg = Arc::new(
+                terraphim_github_runner::workflow::kg::KgClient::new(
+                    &self.fcctl_url,
+                    credential("FIRECRACKER_AUTH_TOKEN")?,
+                    credential("FCCTL_KG_LEASE")?,
                 )
+                .map_err(|_| {
+                    RunnerError::PolicyRejected("invalid KG transport configuration".into())
+                })?,
+            );
+            (kg.clone(), kg)
+        } else {
+            match self.vm_mode {
+                crate::config::VmMode::Firecracker => {
+                    log::info!(
+                        "vm_mode=Firecracker: using fcctl-web at {} (vm_type={})",
+                        self.fcctl_url,
+                        self.fcctl_vm_type
+                    );
+                    let auth_token = std::env::var("FIRECRACKER_AUTH_TOKEN").ok();
+                    (
+                        Arc::new(FcctlWebProvider::new(self.fcctl_url.clone(), auth_token)),
+                        Arc::new(VmCommandExecutor::new(self.fcctl_url.clone(), http_client)),
+                    )
+                }
+                crate::config::VmMode::Host => (
+                    Arc::new(HostVmProvider),
+                    Arc::new(HostCommandExecutor::new(work_dir)),
+                ),
             }
-            crate::config::VmMode::Host => (
-                Arc::new(HostVmProvider),
-                Arc::new(HostCommandExecutor::new(work_dir)),
-            ),
         };
         let session_manager = Arc::new(SessionManager::with_provider(
             provider,
@@ -421,6 +469,11 @@ impl<C: GiteaRunnerClient, P: PolicyPlanner> TaskWorker<C, P> {
                 max_execution_time: Duration::from_secs(7200),
             },
         );
+        let exec = if self.kg_checkpoints {
+            exec.with_kg_checkpoints()
+        } else {
+            exec
+        };
         let session = session_manager
             .create_session_from_spec(&SessionStartSpec {
                 session_id: SessionId::new(),
@@ -432,10 +485,11 @@ impl<C: GiteaRunnerClient, P: PolicyPlanner> TaskWorker<C, P> {
         // Everything after session creation runs inside this block so the session
         // is released on *every* exit path -- an error that escaped here used to
         // leak the allocated session (a live VM in Firecracker mode).
+        let mut released = false;
         let run_result: Result<bool> = async {
             // In Firecracker mode, clone the repo inside the VM before running
             // the workflow.  The host checkout is skipped (sources live in the VM).
-            if self.vm_mode == crate::config::VmMode::Firecracker {
+            if !self.kg_checkpoints && self.vm_mode == crate::config::VmMode::Firecracker {
                 if let (Some(full), Some(sha)) = (
                     workflow_payload::repository(&task),
                     workflow_payload::head_sha(&task),
@@ -542,6 +596,13 @@ impl<C: GiteaRunnerClient, P: PolicyPlanner> TaskWorker<C, P> {
                 }
             };
 
+            if self.kg_checkpoints {
+                released = true;
+                session_manager
+                    .release_session(&session.id)
+                    .await
+                    .map_err(|_| RunnerError::PolicyRejected("KG release not confirmed".into()))?;
+            }
             // Close the log stream, then post terminal commit status *before* marking the
             // task complete. Gitea revokes the per-job `github.token` once UpdateTask
             // reports SUCCESS/FAILURE; posting status afterward yields HTTP 401 (Refs #2464).
@@ -577,7 +638,9 @@ impl<C: GiteaRunnerClient, P: PolicyPlanner> TaskWorker<C, P> {
         }
         .await;
 
-        let _ = session_manager.release_session(&session.id).await;
+        if !released {
+            let _ = session_manager.release_session(&session.id).await;
+        }
         run_result
     }
 }

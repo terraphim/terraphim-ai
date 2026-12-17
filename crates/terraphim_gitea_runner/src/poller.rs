@@ -96,11 +96,13 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner + 'static> Poller<C, P> {
         if let Some(writer) = &self.status_fallback {
             worker = worker.with_status_fallback(writer.clone());
         }
-        worker.with_vm_config(
-            self.config.vm_mode,
-            self.config.fcctl_url.clone(),
-            self.config.fcctl_vm_type.clone(),
-        )
+        worker
+            .with_vm_config(
+                self.config.vm_mode,
+                self.config.fcctl_url.clone(),
+                self.config.fcctl_vm_type.clone(),
+            )
+            .with_kg_mode(self.config.kg_checkpoints)
     }
 
     /// Run one fetch/dispatch iteration. Returns the updated `tasks_version`.

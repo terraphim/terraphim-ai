@@ -30,6 +30,7 @@ pub mod build_md;
 pub mod checkout;
 pub mod client;
 pub mod config;
+mod kg_fixture;
 pub mod logs;
 pub mod policy;
 pub mod poller;

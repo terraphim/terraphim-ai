@@ -5,7 +5,11 @@
 //! - Step-by-step execution with snapshots (executor.rs)
 //! - Firecracker VM-based execution (vm_executor.rs)
 
+mod checkpoint;
 pub mod executor;
+pub mod kg;
+#[cfg(test)]
+mod kg_tests;
 pub mod parser;
 pub mod vm_executor;
 
