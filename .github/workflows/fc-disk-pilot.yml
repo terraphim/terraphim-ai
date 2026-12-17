@@ -1,0 +1,49 @@
+name: Firecracker disk module pilot
+
+on:
+  push:
+    branches: [task/fc-runner-checkpoints]
+    paths: [.github/workflows/fc-disk-pilot.yml]
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full firecracker-rust commit already approved on linux-laptop-gpu
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: kg-firecracker-linux-laptop-gpu
+  cancel-in-progress: false
+
+jobs:
+  disk:
+    if: github.repository == 'terraphim/terraphim-ai' && github.ref == 'refs/heads/task/fc-runner-checkpoints'
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
+    timeout-minutes: 15
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        revision: ${{ github.event_name == 'push' && fromJSON('["b6962d54b9a8512f75f97a9e668fa99ba3aad098","b09793e6e01d24ccf07c2f19ce4e0e829511554a"]') || fromJSON(format('[{0}]', toJSON(inputs.revision))) }}
+    steps:
+      - name: Verify operator-approved disk module in networkless Firecracker
+        shell: bash
+        env:
+          REVISION: ${{ matrix.revision }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = terraphim-ai-laptop-1
+          test "$(/usr/bin/uname -n)" = linux-laptop-gpu
+          test "$HOME" = /home/alex
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          cd "$HOME/.local/share/terraphim-fc-disk"
+          XDG_RUNTIME_DIR="/run/user/$(/usr/bin/id -u)"
+          export XDG_RUNTIME_DIR
+          unit="fc-disk-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${REVISION}.service"
+          trap '/usr/bin/systemctl --user stop "$unit" || true; exit 130' INT TERM
+          /usr/bin/systemd-run --user --quiet --collect --wait --pipe --unit="$unit" \
+            -p NoNewPrivileges=yes -p UMask=0077 -p KillMode=control-group \
+            -p RuntimeMaxSec=820 -p MemoryMax=7G -p TasksMax=192 -p LimitCORE=0 \
+            /usr/bin/env -i HOME="$HOME" PATH=/usr/bin \
+            /usr/bin/python3 -B -s "$PWD/fc_disk.py" "$REVISION"

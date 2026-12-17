@@ -134,8 +134,13 @@ def seed(project, tree):
 
 
 def drive(cwd, root, source, warm, guard):
+    return evidence(serial_run(cwd, root, source, warm, guard, CACHE), warm)
+
+
+def serial_run(cwd, root, source, warm, guard, diagnostics):
     cfg = guest_config(cwd, root, cwd / "live.ext4", source, "/kg-init")
     data = json.loads(cfg.read_text())
+    require(not data.get("network-interfaces"), "guest must be offline")
     data["machine-config"].update(vcpu_count=4, mem_size_mib=4096)
     data["drives"][1].update(cache_type="Writeback", io_engine="Sync")
     cfg.write_text(json.dumps(data))
@@ -160,12 +165,13 @@ def drive(cwd, root, source, warm, guard):
                     continue
         finally:
             stop_group(proc)
+    require((cwd / "serial.log").stat().st_size <= 16 << 20, "excessive serial output")
     log = (cwd / "serial.log").read_text(errors="replace")
     if proc.returncode:
         # Bounded operator-only diagnostics. Never include the raw log in Gitea or the status JSON.
-        (CACHE / "last-failure.log").write_text(log[-65536:])
+        (diagnostics / "last-failure.log").write_text(log[-65536:])
         raise RuntimeError(f"guest failed: {proc.returncode}")
-    return evidence(log, warm)
+    return log
 
 
 def evidence(log, warm):
