@@ -45,6 +45,13 @@ Both steps are MANDATORY for every `/init` command execution.
    ```
 4. **Terraphim-ai target dir** — safe to `cargo clean` on bigbox. The binary is built from the agents repo, not terraphim-ai. Reclaims ~1TB.
 
+## Performance rule for runners and build caches
+
+**Verify once, reuse many times. Revalidate expensive artifacts only when their identity changes. Keep lightweight checks on the execution path.**
+
+- Verify immutable images and dependency layers at provisioning. On a warm job check the trusted receipt, input keys, permissions and file identity, not the entire image or host toolchain. Missing or changed identity must stop reuse until verified again; never silently bless a replacement.
+- Keep per-job admission, source checks, storage headroom, exclusive locking, mutable checkpoint checks and cleanup. Measure provisioning, warm validation and execution separately. Apply this rule before adding RAM snapshots.
+
 ## Build/Lint/Test Commands
 
 ### Rust Backend

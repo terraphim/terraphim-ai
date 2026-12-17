@@ -10,6 +10,22 @@ This is a second repository runner, not a replacement for the [failure-injection
 - Only a lost test transport permits one stopped-disk restore and a new guest starting directly at test. A completed failure, timeout, partial result marker or invalid response is terminal. A torn progress line requires a confirmed killed child. The driver does not replay the build. A real negative fixture and a killed test VM are separate operator tests, not part of normal jobs.
 - A successful task requires the ordered phases, all three member builds, no dependency compilation, three passing library summaries, clean stop, filesystem checks, verified immutable bases, cleanup and acknowledged Gitea logging. The status file is `~/.terraphim-checkpoint-probe.json`; keep it local and never replace the inode. Lock contention fails closed. Schedule warm-up and heavy operator checks outside the CI window.
 
+## Image boundaries and warm-path rule
+
+**Verify once, reuse many times. Revalidate expensive artifacts only when their identity changes. Keep lightweight checks on the execution path.**
+
+| Guest mount | Contents | Ownership and invalidation |
+|---|---|---|
+| `/` (`vda`, 1.5 GiB) | Linux userspace, Rust and C toolchains, headers, guest scripts | Immutable root, served read-only. The host supplies the pinned kernel separately. Operator provisioning selects the toolchain, not whichever compiler happens to be installed on the host during a later job. |
+| `/work` (`vdb`, 4 GiB) | Vendored crates, Cargo configuration, dependency artifacts and project skeleton | Each job gets a writable Btrfs reflink of an immutable seed. Build outputs and marker live here. Quiesce, capture and restore this disk only. |
+| `/source` (`vdc`, 32 MiB) | Approved Git tree and operator-pinned lock | New read-only input per job. Copy into `/work/project` for the build. Never publish the job's modified workspace as a dependency seed. |
+
+Sizes are logical. Source-only changes can reuse the pair after revision admission. Manifest/lock or vendor changes require operator provisioning of compatible dependencies; the root can remain. A changed root digest invalidates the dependency key too. The separate Firecracker disk pilot reuses the root toolchain via a derived read-only clone without mounting KG dependencies.
+
+`warm` checks the host toolchain inventory, kernel and full images under the shared lock. It atomically publishes one private `verified-<inputs>.json` in the cache for the matched pair. `run` never calls provisioning or hashes the images. It checks the pinned source and lock, manifests, member binary layout, vendor helper, guest scripts and driver, then checks the receipt, small manifest hashes, owner/modes, link counts and device/inode/size/ctime identities. Kernel and layer identities are rechecked before boot and after cleanup. `validation_ms` measures initial input and receipt validation, not checkout or later guards; `vm_seconds` measures the driver lifecycle. Storage admission and mutable checkpoint checks remain mandatory.
+
+Missing, changed or unsafe state stops execution. Inspect drift before running `warm` again. Host compiler upgrades take effect only through operator provisioning. Do not edit a receipt or auto-adopt replacement disks. This relies on trusted local storage and the operator account, not adversarial same-UID isolation or protection from silent media corruption. The cached receipt is separate from the persistent JSON lock. Keep both local.
+
 ## Operator setup
 
 1. Build `cargo build --locked -p terraphim_gitea_runner --bin kg-canary-runner` and test the same target. Build `cargo build -p fcctl-repl --example kg_workspace` in `firecracker-rust` at `b6962d54b9a8512f75f97a9e668fa99ba3aad098`. The laptop trial used reduced offline Cargo manifests containing the same `headless`, `serial_frame`, `kg_api`, disk and example sources.
@@ -26,3 +42,7 @@ Operator: compare each job ID, runner, SHA and timestamps against its own local 
 ## Live results (2026-12-17)
 
 [Push 57516](https://git.terraphim.cloud/terraphim/terraphim-kg-agents/actions/runs/57516) and nine independent dispatches through [57525](https://git.terraphim.cloud/terraphim/terraphim-kg-agents/actions/runs/57525) succeeded on runner 49 at the pin above. Jobs 103995–104004 each passed 14 library tests with one shared dependency key, no restore and verified cleanup. Median Gitea duration was 45 s (24–85 s); median helper duration was 42.319 s. The initial cold build took 259.831 s. The isolated VM-loss trial restored once and passed in 54.609 s. Invalid fixture TOML produced exit 101 without retry. These are single-host measurements, not a speedup claim.
+
+## Warm identity verification (2026-12-17)
+
+At the same KG pin, baseline run 57541 took 55.290 s inside the helper. Operator verification reused the existing disks in 23.187 s. Gitea runs 57542–57544 took 42.763, 16.285 and 23.250 s respectively, including 11.786, 12.668 and 4.001 ms of initial cache validation. All three passed 14 tests with both hits, no dependency compilations and clean release. Host load varied: one baseline and three trials do not establish a fixed speedup. Both provider installations retain the previous helper as `kg_workspace.py.pre-identity` for rollback under the shared lock.

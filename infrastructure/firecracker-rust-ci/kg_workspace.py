@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -199,6 +200,103 @@ def evidence(log, warm):
     )
 
 
+def private_json(path):
+    info = path.lstat()
+    require(
+        stat.S_ISREG(info.st_mode)
+        and stat.S_IMODE(info.st_mode) == 0o600
+        and info.st_nlink == 1
+        and info.st_uid == os.getuid()
+        and 0 < info.st_size <= 8192,
+        "unsafe cache record",
+    )
+    raw = path.read_bytes()
+    doc = json.loads(raw)
+    require(isinstance(doc, dict), "invalid cache record")
+    return doc, hashlib.sha256(raw).hexdigest()
+
+
+def layer_proof(cache, name, key, mb):
+    require(
+        name in ("root", "deps")
+        and isinstance(key, str)
+        and re.fullmatch("[0-9a-f]{64}", key),
+        "invalid layer key",
+    )
+    folder = cache / f"{name}-{key}"
+    info = folder.lstat()
+    require(
+        stat.S_ISDIR(info.st_mode)
+        and stat.S_IMODE(info.st_mode) == 0o700
+        and info.st_uid == os.getuid(),
+        "unsafe layer directory",
+    )
+    meta, digest = private_json(folder / "manifest.json")
+    identity = disk_identity(folder / "disk.ext4")
+    require(
+        meta.get("key") == key
+        and meta.get("size_mib") == mb
+        and identity[2] == mb << 20
+        and isinstance(meta.get("sha256"), str)
+        and re.fullmatch("[0-9a-f]{64}", meta["sha256"]),
+        "invalid cache manifest",
+    )
+    return dict(
+        key=key, sha256=meta["sha256"], manifest=digest, identity=list(identity)
+    )
+
+
+def load_receipt(path, inputs):
+    receipt, _ = private_json(path)
+    require(
+        receipt.get("schema") == "kg-cache-v1"
+        and receipt.get("inputs") == inputs
+        and isinstance(receipt.get("kernel"), list)
+        and len(receipt["kernel"]) == 4,
+        "invalid workspace receipt",
+    )
+    for name, mb in (("root", ROOT_MB), ("deps", WORK_MB)):
+        layer = receipt.get(name)
+        require(
+            isinstance(layer, dict)
+            and layer == layer_proof(path.parent, name, layer.get("key"), mb),
+            "cache changed; operator verification required",
+        )
+    return receipt
+
+
+def kernel_identity():
+    info = KERNEL.lstat()
+    require(
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid == os.getuid()
+        and not info.st_mode & 0o022,
+        "unsafe kernel",
+    )
+    return [info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns]
+
+
+def dependency_key(root_sha, manifests):
+    return fingerprint(
+        [KERNEL_SHA, root_sha, LOCK, manifests, sha(HERE / "kg_vendor.py"), 1]
+    )
+
+
+def provision_layer(name, key, mb, build):
+    # Check the original manifest and disk identity across the expensive digest.
+    directory = f"{name}-{key}"
+    previous = (
+        layer_proof(CACHE, name, key, mb) if (CACHE / directory).exists() else None
+    )
+    disk, meta, hit = cached_disk(directory, key, mb, build, cache=CACHE)
+    proof = layer_proof(CACHE, name, key, mb)
+    require(
+        (not hit or previous == proof) and proof["sha256"] == meta["sha256"],
+        "layer changed during verification",
+    )
+    return disk, proof, hit
+
+
 def execute(revision, warm, report):
     def usage():
         return parse_usage(command("btrfs", "filesystem", "usage", "-b", "/home"))
@@ -209,7 +307,6 @@ def execute(revision, warm, report):
         admit(usage(), LIMIT, baseline)
 
     guard()
-    require(sha(KERNEL) == KERNEL_SHA, "kernel mismatch")
     CACHE.mkdir(mode=0o700, exist_ok=True)
     require(
         CACHE.resolve() == CACHE
@@ -217,26 +314,7 @@ def execute(revision, warm, report):
         and CACHE.stat().st_mode & 0o077 == 0,
         "unsafe cache",
     )
-
-    def layer(name, key, mb, build):
-        directory = f"{name}-{key}"
-        if not warm:
-            require(
-                (CACHE / directory / "manifest.json").is_file(),
-                "operator must warm this layer",
-            )
-        return cached_disk(directory, key, mb, build, cache=CACHE)
-
-    files = root_files()
-    root_key = fingerprint({k: sha(v) for k, v in files.items()})
-    root, meta, report["root_hit"] = layer(
-        "root",
-        root_key,
-        ROOT_MB,
-        lambda tmp, disk: build_root(files, tmp / "root", disk, ROOT_MB),
-    )
-    guard()
-    root_id = disk_identity(root)
+    kernel = kernel_identity()
     with tempfile.TemporaryDirectory(dir=CACHE) as folder:
         cwd = Path(folder)
         project = cwd / "src"
@@ -244,10 +322,53 @@ def execute(revision, warm, report):
         manifests = {
             str(p.relative_to(project)): sha(p) for p in project.rglob("Cargo.toml")
         }
-        key = fingerprint(
-            [KERNEL_SHA, meta["sha256"], LOCK, manifests, sha(HERE / "kg_vendor.py"), 1]
+        started = time.monotonic()
+        inputs = fingerprint(
+            [
+                dependency_key("", manifests),
+                [
+                    (project / "crates" / member / "src/main.rs").is_file()
+                    for member in MEMBERS
+                ],
+                sha(HERE / "kg-session.sh"),
+                sha(HERE / "kg-workspace.sh"),
+                sha(HERE / "kg_workspace"),
+            ]
         )
-        report.update(dependency_key=key, root_key=root_key)
+        path = CACHE / f"verified-{inputs}.json"
+        if warm:
+            # Host compiler/headers are provisioning inputs, not runtime dependencies.
+            require(
+                sha(KERNEL) == KERNEL_SHA and kernel_identity() == kernel,
+                "kernel mismatch",
+            )
+            files = root_files()
+            root_key = fingerprint({k: sha(v) for k, v in files.items()})
+            root, root_proof, report["root_hit"] = provision_layer(
+                "root",
+                root_key,
+                ROOT_MB,
+                lambda tmp, disk: build_root(files, tmp / "root", disk, ROOT_MB),
+            )
+        else:
+            receipt = load_receipt(path, inputs)
+            require(
+                receipt["kernel"] == kernel,
+                "kernel changed; operator verification required",
+            )
+            root_proof = receipt["root"]
+            root_key = root_proof["key"]
+            root = CACHE / f"root-{root_key}/disk.ext4"
+            report.update(root_hit=True, deps_hit=True)
+        key = dependency_key(root_proof["sha256"], manifests)
+        if not warm:
+            require(receipt["deps"]["key"] == key, "dependency key changed")
+        report.update(
+            dependency_key=key,
+            root_key=root_key,
+            validation_ms=round((time.monotonic() - started) * 1000, 3),
+        )
+        guard()
         source = cwd / "source.ext4"
         image(project, source, 32)
 
@@ -261,19 +382,42 @@ def execute(revision, warm, report):
             (tmp / "live.ext4").rename(disk)
             return stats
 
-        deps, _, report["deps_hit"] = layer("deps", key, WORK_MB, populate)
-        deps_id = disk_identity(deps)
-        guard()
-        if not warm:
+        if warm:
+            deps, deps_proof, report["deps_hit"] = provision_layer(
+                "deps", key, WORK_MB, populate
+            )
+            receipt = dict(
+                schema="kg-cache-v1",
+                inputs=inputs,
+                root=root_proof,
+                deps=deps_proof,
+                kernel=kernel,
+            )
+        else:
+            deps = CACHE / f"deps-{key}/disk.ext4"
+            guard()
             clone(deps, cwd / "live.ext4")
+            require(
+                load_receipt(path, inputs) == receipt and kernel_identity() == kernel,
+                "cache changed before boot",
+            )
+            before_vm = time.monotonic()
             report.update(drive(cwd, root, source, False, guard))
+            report["vm_seconds"] = round(time.monotonic() - before_vm, 3)
     require(
         not cwd.exists()
-        and disk_identity(root) == root_id
-        and disk_identity(deps) == deps_id,
+        and kernel_identity() == kernel
+        and layer_proof(CACHE, "root", root_key, ROOT_MB) == receipt["root"]
+        and layer_proof(CACHE, "deps", key, WORK_MB) == receipt["deps"],
         "base changed",
     )
     guard()
+    if warm:
+        # Only the operator path may publish. A job must never adopt changed bytes.
+        with tempfile.TemporaryDirectory(dir=CACHE) as temp:
+            pending = Path(temp) / "verified.json"
+            pending.write_text(json.dumps(receipt))
+            pending.replace(path)
     report.update(cleanup=True, status="passed")
 
 
