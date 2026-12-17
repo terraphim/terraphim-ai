@@ -19,7 +19,6 @@ pub(super) async fn declare(
 
 #[derive(Default)]
 pub(super) struct Cursor {
-    version: i64,
     dispatched: std::collections::HashSet<i64>,
 }
 
@@ -29,15 +28,15 @@ impl Cursor {
         client: &ReqwestRunnerClient,
         state: &RunnerState,
     ) -> Result<Option<Task>> {
-        let version = self.version;
-        let response = retry(Rpc::FetchTask, || client.fetch_task_once(state, version)).await?;
+        // #2185: the server bumps tasks_version before a job becomes Waiting.
+        // Force PickTask even when the last empty poll saw that same version.
+        let response = retry(Rpc::FetchTask, || client.fetch_task_once(state, 0)).await?;
         Ok(self.accept(response))
     }
 
-    // Advance only on success. Task IDs need not arrive in order; suppress
+    // Task IDs need not arrive in order; suppress
     // redeliveries for the lifetime of this runner, even across empty polls.
     fn accept(&mut self, response: FetchTaskResponse) -> Option<Task> {
-        self.version = response.tasks_version;
         let task = response.task?;
         if !self.dispatched.insert(task.id) {
             eprintln!("FetchTask: duplicate assignment ignored");
@@ -88,7 +87,7 @@ mod tests {
     use tokio::time::Instant;
 
     #[test]
-    fn redelivery_advances_version_without_replaying_a_task() {
+    fn redelivery_after_empty_polls_does_not_replay_a_task() {
         let mut cursor = Cursor::default();
         let assignment = |id, tasks_version| FetchTaskResponse {
             task: Some(Task {
@@ -108,7 +107,50 @@ mod tests {
         );
         assert!(cursor.accept(assignment(7, 3)).is_some());
         assert!(cursor.accept(assignment(9, 4)).is_none());
-        assert_eq!(cursor.version, 4);
+        assert_eq!(cursor.dispatched.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn waiting_job_is_picked_without_another_version_bump() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::{Value, json};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let polls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/api/actions/runner.v1.RunnerService/FetchTask",
+            post(
+                move |headers: axum::http::HeaderMap, Json(request): Json<Value>| {
+                    assert_eq!(headers["x-runner-uuid"], "local");
+                    assert_eq!(headers["x-runner-token"], "local");
+                    assert_eq!(request["tasksVersion"], 0);
+                    let ready = polls.fetch_add(1, Ordering::SeqCst) > 0;
+                    async move {
+                        let mut response = json!({"tasksVersion": 42});
+                        if ready && request["tasksVersion"] != 42 {
+                            response["task"] = json!({"id": 73});
+                        }
+                        Json(response)
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = ReqwestRunnerClient::new(format!("http://{}", listener.local_addr().unwrap()));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let state = RunnerState {
+            uuid: "local".into(),
+            token: "local".into(),
+            name: String::new(),
+            version: String::new(),
+            labels: vec![],
+            ephemeral: false,
+        };
+        let mut cursor = Cursor::default();
+        assert!(cursor.fetch(&client, &state).await.unwrap().is_none());
+        assert_eq!(cursor.fetch(&client, &state).await.unwrap().unwrap().id, 73);
+        assert!(cursor.fetch(&client, &state).await.unwrap().is_none());
+        server.abort();
     }
 
     #[tokio::test(start_paused = true)]

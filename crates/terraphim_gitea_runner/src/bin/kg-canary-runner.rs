@@ -59,7 +59,7 @@ impl Mode {
 }
 
 fn pinned_sha() -> Result<String> {
-    let sha = env::var("KG_PINNED_SHA")?;
+    let sha = env::var("KG_PINNED_SHA")?.to_ascii_lowercase();
     ensure!(
         sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid pin"
@@ -176,15 +176,17 @@ async fn report(
 
 async fn handle(
     client: &ReqwestRunnerClient,
+    final_log: &ReqwestRunnerClient,
     state: &RunnerState,
     mode: Mode,
     sha: &str,
+    shadow: Option<&str>,
     task: Task,
 ) -> Result<()> {
     let id = task.id;
     let accepted = match mode {
-        Mode::Smoke => admission::admit(&task, sha),
-        Mode::Workspace => admission::admit_workspace(&task, sha),
+        Mode::Smoke => admission::admit(&task, sha).map(|()| sha),
+        Mode::Workspace => admission::workspace_pin(&task, sha, shadow),
     };
     drop(task);
     let mut logs = LogStreamer::new(id);
@@ -192,7 +194,9 @@ async fn handle(
     if let Err(reason) = accepted {
         eprintln!("task {id}: rejected: {reason}");
         logs.add_line("Rejected: job does not match this runner's pinned KG policy");
-    } else if report(client, state, id, result::UNSPECIFIED).await.is_ok() {
+    } else if let Ok(sha) = accepted
+        && report(client, state, id, result::UNSPECIFIED).await.is_ok()
+    {
         logs.add_line(match mode {
             Mode::Smoke => "Running pinned terraphim_codebase_eval recovery smoke in a networkless Firecracker guest",
             Mode::Workspace => "Running pinned KG workspace checks in a networkless Firecracker guest",
@@ -222,7 +226,16 @@ async fn handle(
             logs.add_line("Initial log delivery failed; job not started");
         }
     }
-    let sealed = logs.flush(client, state, true).await.is_ok();
+    // Closing the log can block on Gitea storage. Allow one longer request,
+    // never replay a possibly accepted batch or expose the RPC response body.
+    let started = std::time::Instant::now();
+    let sealed = logs.flush(final_log, state, true).await.is_ok();
+    if !sealed {
+        eprintln!(
+            "task {id}: final log not acknowledged after {} ms; execution_verified={success}",
+            started.elapsed().as_millis()
+        );
+    }
     let code = if success && sealed {
         result::SUCCESS
     } else {
@@ -231,6 +244,17 @@ async fn handle(
     report(client, state, id, code).await?;
     eprintln!("task {id}: terminal result {code} acknowledged");
     Ok(())
+}
+
+fn rpc_client(deadline: Duration) -> Result<ReqwestRunnerClient> {
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        // Keep the polling budget explicit; no implicit replay of other POSTs.
+        .retry(reqwest::retry::never())
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(deadline)
+        .build()?;
+    Ok(ReqwestRunnerClient::with_http(SERVER, http))
 }
 
 async fn run() -> Result<()> {
@@ -250,14 +274,7 @@ async fn run() -> Result<()> {
         }
         return Ok(());
     }
-    let http = reqwest::Client::builder()
-        .no_proxy()
-        // Keep the polling budget explicit; no implicit replay of other POSTs.
-        .retry(reqwest::retry::never())
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(25))
-        .build()?;
-    let client = ReqwestRunnerClient::with_http(SERVER, http);
+    let client = rpc_client(Duration::from_secs(25))?;
     // Each service registers in its own working directory. Never accept the other
     // service's .runner file, even if the operator points both at the same cwd.
     let file = Path::new(".runner");
@@ -296,6 +313,22 @@ async fn run() -> Result<()> {
     }
     ensure!(env::args().len() == 1, "invalid invocation");
     let sha = pinned_sha()?;
+    let shadow = env::var_os("KG_SHADOW_SHA")
+        .map(|v| {
+            v.into_string()
+                .map(|pin| pin.to_ascii_lowercase())
+                .map_err(|_| anyhow::anyhow!("invalid shadow pin"))
+        })
+        .transpose()?;
+    if let Some(pin) = &shadow {
+        ensure!(
+            matches!(mode, Mode::Workspace)
+                && pin.len() == 40
+                && pin.bytes().all(|b| b.is_ascii_hexdigit())
+                && !pin.eq_ignore_ascii_case(&sha),
+            "invalid shadow configuration"
+        );
+    }
     let state = RunnerState::load(file)?.context("not registered")?;
     ensure!(
         state.labels == labels && state.name == name && !state.ephemeral,
@@ -315,10 +348,20 @@ async fn run() -> Result<()> {
         "wrong labels"
     );
     eprintln!("declared {name} label={label}");
+    let final_log = rpc_client(Duration::from_secs(60))?;
     let mut cursor = poll::Cursor::default();
     loop {
         if let Some(task) = cursor.fetch(&client, &state).await? {
-            handle(&client, &state, mode, &sha, task).await?;
+            handle(
+                &client,
+                &final_log,
+                &state,
+                mode,
+                &sha,
+                shadow.as_deref(),
+                task,
+            )
+            .await?;
         }
         sleep(Duration::from_secs(5)).await;
     }

@@ -1,16 +1,21 @@
 //! Single-writer commit-status helper (Gitea REST `statuses` API).
 //!
-//! Posts at most one status per `(sha, context)` transition, so the native lane
+//! Deduplicates acknowledged transitions per repository, SHA and context. The native lane
 //! (`terraphim-native/<job>`) and the interim ADF lane (`adf/build`) never write
 //! the same context. Used for both the native status and the optional legacy
 //! `adf/build` mirror during migration.
 
 use crate::{Result, RunnerError};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::Mutex as AsyncMutex;
+
+type Destination = (String, String, String, String);
+type Delivery = Arc<AsyncMutex<Option<StatusState>>>;
 
 /// Commit-status state strings accepted by Gitea.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusState {
     Pending,
     Success,
@@ -34,7 +39,7 @@ pub struct SingleStatusWriter {
     base_url: String,
     token: String,
     http: reqwest::Client,
-    seen: Mutex<HashMap<(String, String), String>>,
+    seen: Mutex<HashMap<Destination, Delivery>>,
 }
 
 impl SingleStatusWriter {
@@ -43,23 +48,24 @@ impl SingleStatusWriter {
         Self {
             base_url: instance_url.into().trim_end_matches('/').to_string(),
             token: token.into(),
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .build()
+                .expect("failed to build status client"),
             seen: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Idempotency gate: record `(sha, context) -> state` and report whether a
-    /// network post is warranted. Returns `false` (skip the post) when the same
-    /// `(sha, context)` was already set to the same `state` -- the single-writer
-    /// guarantee that keeps the native lane from re-posting an identical status.
-    fn should_send(&self, sha: &str, context: &str, state: StatusState) -> bool {
-        let mut seen = self.seen.lock().unwrap();
-        let key = (sha.to_string(), context.to_string());
-        if seen.get(&key).map(|s| s.as_str()) == Some(state.as_str()) {
-            return false;
+    /// Reuse transport, but never a prior assignment's view of remote state.
+    pub(crate) fn for_assignment(&self) -> Self {
+        Self {
+            base_url: self.base_url.clone(),
+            token: self.token.clone(),
+            http: self.http.clone(),
+            seen: Mutex::default(),
         }
-        seen.insert(key, state.as_str().to_string());
-        true
     }
 
     /// Post a commit status. No-ops if the same `(sha, context)` was already set
@@ -73,9 +79,20 @@ impl SingleStatusWriter {
         context: &str,
         description: &str,
     ) -> Result<()> {
-        if !self.should_send(sha, context, state) {
+        // Never hold the map lock over I/O. Serialize only competing transitions
+        // for this destination; each writer already has its own token scope.
+        let destination = (owner.into(), repo.into(), sha.into(), context.into());
+        let delivery = {
+            let mut seen = self.seen.lock().unwrap();
+            seen.entry(destination).or_default().clone()
+        };
+        let mut confirmed = delivery.lock().await;
+        if *confirmed == Some(state) {
             return Ok(());
         }
+        // A timeout, cancellation or fallback writer can leave the remote in a
+        // different state. Do not infer success from the previous transition.
+        *confirmed = None;
         let url = format!(
             "{}/api/v1/repos/{}/{}/statuses/{}",
             self.base_url, owner, repo, sha
@@ -100,6 +117,7 @@ impl SingleStatusWriter {
                 resp.status()
             )));
         }
+        *confirmed = Some(state);
         Ok(())
     }
 }
@@ -107,27 +125,82 @@ impl SingleStatusWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::{Router, http::StatusCode, routing::post};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[test]
-    fn idempotent_on_sha_context_state() {
-        let w = SingleStatusWriter::new("https://git.example", "tok");
-        // First transition to pending warrants a post.
-        assert!(w.should_send("deadbeef", "terraphim-native/build", StatusState::Pending));
-        // Same (sha, context, state) is deduplicated -- single writer, no re-post.
-        assert!(!w.should_send("deadbeef", "terraphim-native/build", StatusState::Pending));
-        // A genuine state transition for the same (sha, context) is allowed.
-        assert!(w.should_send("deadbeef", "terraphim-native/build", StatusState::Success));
-        assert!(!w.should_send("deadbeef", "terraphim-native/build", StatusState::Success));
-    }
-
-    #[test]
-    fn distinct_contexts_do_not_collide() {
-        let w = SingleStatusWriter::new("https://git.example", "tok");
-        // The native lane and the interim ADF lane write distinct contexts for the
-        // same sha and must each be allowed (coexistence guard, AC-8).
-        assert!(w.should_send("deadbeef", "terraphim-native/build", StatusState::Success));
-        assert!(w.should_send("deadbeef", "adf/build", StatusState::Success));
-        // Different sha, same context, also distinct.
-        assert!(w.should_send("cafef00d", "terraphim-native/build", StatusState::Success));
+    #[tokio::test]
+    async fn only_acknowledged_transitions_are_suppressed() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let calls = count.clone();
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let records = observed.clone();
+        let app = Router::new().route(
+            "/api/v1/repos/{owner}/{repo}/statuses/{sha}",
+            post(
+                move |uri: axum::http::Uri,
+                      headers: axum::http::HeaderMap,
+                      axum::Json(body): axum::Json<serde_json::Value>| {
+                    assert_eq!(headers["authorization"], "token local");
+                    records.lock().unwrap().push((
+                        uri.path().to_owned(),
+                        body["state"].as_str().unwrap().to_owned(),
+                        body["context"].as_str().unwrap().to_owned(),
+                    ));
+                    let n = calls.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        match n {
+                            0 | 2 => StatusCode::FORBIDDEN,
+                            _ => StatusCode::CREATED,
+                        }
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let writer = SingleStatusWriter::new(
+            format!("http://{}", listener.local_addr().unwrap()),
+            "local",
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let pending = || writer.post("org", "repo", "sha", StatusState::Pending, "build", "");
+        let success = || writer.post("org", "repo", "sha", StatusState::Success, "build", "");
+        assert!(pending().await.is_err());
+        let (a, b) = tokio::join!(pending(), pending());
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        assert!(success().await.is_err());
+        pending().await.unwrap();
+        success().await.unwrap();
+        success().await.unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 5);
+        for (owner, repo, sha, context) in [
+            ("org", "other", "sha", "build"),
+            ("fork", "repo", "sha", "build"),
+            ("org", "repo", "new", "build"),
+            ("org", "repo", "sha", "adf/build"),
+        ] {
+            writer
+                .post(owner, repo, sha, StatusState::Success, context, "")
+                .await
+                .unwrap();
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 9);
+        for state in [StatusState::Failure, StatusState::Success] {
+            writer
+                .for_assignment()
+                .post("org", "repo", "sha", state, "build", "")
+                .await
+                .unwrap();
+        }
+        let log = observed.lock().unwrap();
+        assert_eq!(log.len(), 11);
+        assert_eq!(log[5].0, "/api/v1/repos/org/other/statuses/sha");
+        assert_eq!(log[6].0, "/api/v1/repos/fork/repo/statuses/sha");
+        assert_eq!(log[7].0, "/api/v1/repos/org/repo/statuses/new");
+        assert_eq!(log[8].2, "adf/build");
+        assert_eq!(log[9].1, "failure");
+        assert_eq!(log[10].1, "success");
+        server.abort();
     }
 }

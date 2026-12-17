@@ -91,10 +91,10 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner + 'static> Poller<C, P> {
             self.checkout_dir.clone(),
         );
         if let Some((writer, context)) = &self.legacy {
-            worker = worker.with_legacy_mirror(writer.clone(), context.clone());
+            worker = worker.with_legacy_mirror(Arc::new(writer.for_assignment()), context.clone());
         }
         if let Some(writer) = &self.status_fallback {
-            worker = worker.with_status_fallback(writer.clone());
+            worker = worker.with_status_fallback(Arc::new(writer.for_assignment()));
         }
         worker
             .with_vm_config(

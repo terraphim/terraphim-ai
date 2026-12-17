@@ -9,6 +9,7 @@ use terraphim_gitea_runner::types::Task;
 const REPO: &str = "terraphim/terraphim-kg-agents";
 const REF: &str = "refs/heads/task/kg-firecracker-smoke";
 const WORKSPACE_REF: &str = "refs/heads/task/kg-workspace-ci";
+const SHADOW_REF: &str = "refs/heads/task/kg-workspace-shadow";
 const WORKSPACE_LABEL: &str = "terraphim-fc-workspace";
 const WORKSPACE_COMMANDS: [&str; 4] = [
     "cargo fmt --all -- --check",
@@ -46,7 +47,27 @@ pub fn admit_workspace(task: &Task, sha: &str) -> Result<(), &'static str> {
     ) {
         return Err("unexpected workspace context");
     }
-    check_workspace(&unpack_workflow(&task.workflow_payload)?)
+    check_workspace(&unpack_workflow(&task.workflow_payload)?, "build")
+}
+
+/// Return only an operator-provided pin, never a revision taken from the task.
+/// The shadow branch cannot fall back to the pilot's job or push policy.
+pub fn workspace_pin<'a>(
+    task: &Task,
+    pilot: &'a str,
+    shadow: Option<&'a str>,
+) -> Result<&'a str, &'static str> {
+    if let Some(pin) = shadow
+        && matches_context(&task.context, pin, SHADOW_REF, &["workflow_dispatch"])
+    {
+        if task.id <= 0 || pin.len() != 40 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid task id or shadow pin");
+        }
+        check_workspace(&unpack_workflow(&task.workflow_payload)?, "shadow")?;
+        return Ok(pin);
+    }
+    admit_workspace(task, pilot)?;
+    Ok(pilot)
 }
 
 fn matches_context(context: &Value, sha: &str, wanted_ref: &str, events: &[&str]) -> bool {
@@ -146,7 +167,7 @@ fn check_workflow(yaml: &[u8]) -> Result<(), &'static str> {
 
 // A normalized SingleWorkflow can omit trigger metadata and the timeout, and
 // serialize runs-on as a singleton list. Never silently discard execution directives.
-fn check_workspace(yaml: &[u8]) -> Result<(), &'static str> {
+fn check_workspace(yaml: &[u8], job_id: &str) -> Result<(), &'static str> {
     use serde_yaml::Value as Yaml;
     fn only(value: &Yaml, keys: &[&str]) -> bool {
         value.as_mapping().is_some_and(|map| {
@@ -154,11 +175,31 @@ fn check_workspace(yaml: &[u8]) -> Result<(), &'static str> {
                 .all(|k| k.as_str().is_some_and(|s| keys.contains(&s)))
         })
     }
+    fn dispatch_only(trigger: &Yaml) -> bool {
+        match trigger {
+            Yaml::String(event) => event == "workflow_dispatch",
+            Yaml::Sequence(events) => {
+                matches!(events.as_slice(), [one] if one.as_str() == Some("workflow_dispatch"))
+            }
+            Yaml::Mapping(events) if events.len() == 1 => events
+                .get("workflow_dispatch")
+                .is_some_and(|v| v.is_null() || only(v, &[])),
+            _ => false,
+        }
+    }
     let workflow: Yaml = serde_yaml::from_slice(yaml).map_err(|_| "invalid workflow YAML")?;
-    if !only(&workflow, &["name", "on", "jobs"]) || !only(&workflow["jobs"], &["build"]) {
+    if !only(&workflow, &["name", "on", "jobs"]) || !only(&workflow["jobs"], &[job_id]) {
         return Err("unexpected workspace workflow");
     }
-    let job = &workflow["jobs"]["build"];
+    if job_id == "shadow"
+        && (workflow
+            .get("name")
+            .is_some_and(|v| v.as_str() != Some("kg-fc-shadow"))
+            || workflow.get("on").is_some_and(|v| !dispatch_only(v)))
+    {
+        return Err("unexpected shadow workflow metadata");
+    }
+    let job = &workflow["jobs"][job_id];
     if !only(job, &["name", "runs-on", "timeout-minutes", "steps"])
         || job
             .get("timeout-minutes")
@@ -306,12 +347,85 @@ jobs:
       - run: cargo test --workspace --lib --no-fail-fast
 ";
 
+    const SHADOW_SHA: &str = "abcdef0123456789abcdef0123456789abcdef01";
+
+    fn shadow_source() -> String {
+        let (_, steps) = WORKSPACE.split_once("  build:\n").unwrap();
+        format!("name: kg-fc-shadow\non:\n  workflow_dispatch:\njobs:\n  shadow:\n{steps}")
+    }
+
+    fn shadow_task() -> Task {
+        Task {
+            context: json!({"repository": REPO, "ref": SHADOW_REF, "sha": SHADOW_SHA,
+                "event_name": "workflow_dispatch"}),
+            workflow_payload: STANDARD.encode(shadow_source()),
+            ..task()
+        }
+    }
+
+    #[test]
+    fn shadow_returns_only_the_selected_operator_pin() {
+        let mut t = shadow_task();
+        assert_eq!(workspace_pin(&t, SHA, Some(SHADOW_SHA)), Ok(SHADOW_SHA));
+        assert!(admit_workspace(&t, SHADOW_SHA).is_err());
+        assert!(workspace_pin(&t, SHA, None).is_err());
+        assert!(workspace_pin(&t, SHA, Some(SHA)).is_err());
+        t.context = json!({"github": {"repository": {"full_name": REPO}, "ref": SHADOW_REF,
+            "headSha": SHADOW_SHA.to_uppercase(), "eventName": "workflow_dispatch"}});
+        let normalized = shadow_source()
+            .replace("name: kg-fc-shadow\non:\n  workflow_dispatch:\n", "")
+            .replace(WORKSPACE_LABEL, &format!("[{WORKSPACE_LABEL}]"))
+            .replace("timeout-minutes: 15", "timeout-minutes: '15'");
+        t.workflow_payload = STANDARD.encode(gzip(normalized.as_bytes()));
+        assert_eq!(workspace_pin(&t, SHA, Some(SHADOW_SHA)), Ok(SHADOW_SHA));
+        t.context["event_name"] = json!("push");
+        assert!(workspace_pin(&t, SHA, Some(SHADOW_SHA)).is_err());
+    }
+
+    #[test]
+    fn shadow_rejects_crossed_or_modified_policies() {
+        for (field, value) in [
+            ("event_name", "push"),
+            ("ref", WORKSPACE_REF),
+            ("sha", SHA),
+            ("repository", "fork/terraphim-kg-agents"),
+        ] {
+            let mut t = shadow_task();
+            t.context[field] = json!(value);
+            assert!(workspace_pin(&t, SHA, Some(SHADOW_SHA)).is_err());
+        }
+        let mut t = shadow_task();
+        let source = shadow_source();
+        for yaml in [
+            WORKSPACE.to_owned(),
+            source.replace("kg-fc-shadow", "native-ci"),
+            source.replace("workflow_dispatch:", "workflow_dispatch:\n  push:"),
+            source.replace("  shadow:", "  build:"),
+            source.replace("  shadow:", "  build: {}\n  shadow:"),
+            source.replace(WORKSPACE_LABEL, "terraphim-native"),
+            source.replace("timeout-minutes: 15", "timeout-minutes: 16"),
+            source.replace("cargo build --workspace", "cargo build"),
+            source.replace("- run:", "- uses: other\n        run:"),
+        ] {
+            t.workflow_payload = STANDARD.encode(yaml);
+            assert!(workspace_pin(&t, SHA, Some(SHADOW_SHA)).is_err());
+        }
+        let mut t = shadow_task();
+        t.context["sha"] = json!("invalid");
+        assert!(workspace_pin(&t, SHA, Some("invalid")).is_err());
+        t.context["sha"] = json!(SHADOW_SHA);
+        t.id = 0;
+        assert!(workspace_pin(&t, SHA, Some(SHADOW_SHA)).is_err());
+    }
+
     #[test]
     fn workspace_accepts_source_and_normalized_dispatch() {
         let mut t = task();
         t.context["ref"] = json!(WORKSPACE_REF);
         t.workflow_payload = STANDARD.encode(WORKSPACE);
         assert_eq!(admit_workspace(&t, SHA), Ok(()));
+        assert_eq!(workspace_pin(&t, SHA, None), Ok(SHA));
+        assert_eq!(workspace_pin(&t, SHA, Some(SHADOW_SHA)), Ok(SHA));
         assert!(admit(&t, SHA).is_err());
         t.context = json!({"github": {"repository": {"full_name": REPO}, "ref": WORKSPACE_REF,
             "headSha": SHA.to_uppercase(), "eventName": "workflow_dispatch"}});
@@ -324,6 +438,10 @@ jobs:
             );
         t.workflow_payload = STANDARD.encode(gzip(normalized.as_bytes()));
         assert_eq!(admit_workspace(&t, SHA), Ok(()));
+        assert_eq!(workspace_pin(&t, SHA, Some(SHADOW_SHA)), Ok(SHA));
+        t.workflow_payload = STANDARD.encode(shadow_source());
+        assert!(workspace_pin(&t, SHA, Some(SHADOW_SHA)).is_err());
+        t.workflow_payload = STANDARD.encode(gzip(normalized.as_bytes()));
         t.context["event_name"] = json!("push");
         assert!(admit_workspace(&t, SHA).is_err());
     }
