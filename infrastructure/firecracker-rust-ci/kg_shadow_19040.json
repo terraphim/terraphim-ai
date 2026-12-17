@@ -1,0 +1,80 @@
+{
+  "run": {
+    "id": 19040,
+    "run_number": 13,
+    "run_attempt": 0,
+    "event": "push",
+    "head_sha": "b8adbe08842e0e936c23618b239326d1a8408ac7",
+    "head_branch": "main",
+    "path": "native-ci.yml@refs/heads/main",
+    "status": "completed",
+    "conclusion": "success",
+    "repository": {
+      "full_name": "terraphim/terraphim-kg-agents"
+    }
+  },
+  "jobs": {
+    "jobs": [
+      {
+        "id": 44823,
+        "run_id": 19040,
+        "runner_id": 4,
+        "name": "build",
+        "head_sha": "b8adbe08842e0e936c23618b239326d1a8408ac7",
+        "labels": [
+          "terraphim-native"
+        ],
+        "status": "completed",
+        "conclusion": "success",
+        "steps": [
+          {
+            "name": "Run cargo fmt --all -- --check"
+          },
+          {
+            "name": "Run cargo clippy --workspace --all-targets -- -D warnings"
+          },
+          {
+            "name": "Run cargo build --workspace"
+          },
+          {
+            "name": "Run cargo test --workspace --lib --no-fail-fast"
+          }
+        ]
+      }
+    ]
+  },
+  "statuses": [
+    {
+      "context": "native-ci / build (push)",
+      "status": "success",
+      "target_url": "/terraphim/terraphim-kg-agents/actions/runs/13/jobs/0"
+    }
+  ],
+  "log": "2026-06-09T10:34:47.7138609Z [Success] cargo fmt --all -- --check (exit Some(0))\n2026-06-09T10:34:47.7287183Z [Success] cargo clippy --workspace --all-targets -- -D warnings (exit Some(0))\n2026-06-09T10:34:47.7380184Z [Success] cargo build --workspace (exit Some(0))\n2026-06-09T10:34:47.7471914Z [Success] cargo test --workspace --lib --no-fail-fast (exit Some(0))\n2026-06-09T10:34:47.7472005Z test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n2026-06-09T10:34:47.7472028Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n2026-06-09T10:34:47.7472043Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+  "guest": {
+    "schema": "terraphim-checkpoint-probe-v1",
+    "project": "terraphim-kg-agents",
+    "sha": "b8adbe08842e0e936c23618b239326d1a8408ac7",
+    "mode": "run",
+    "status": "passed",
+    "root_hit": true,
+    "deps_hit": true,
+    "compiled": [
+      "terraphim_codebase_eval",
+      "terraphim_kg_agents",
+      "terraphim_kg_linter"
+    ],
+    "phases": [
+      "build",
+      "quiesce",
+      "resume",
+      "test",
+      "stop"
+    ],
+    "cleanup": true,
+    "tests": 14,
+    "restores": 0,
+    "root_key": "d656c4fdfb773f02c537b5484ee8f77cd97edae1599a80ebf3a97444fb56ce33",
+    "dependency_key": "2dc6343a5cdf69d7329b1de755b560f24400030365388295c50347a3af9bca3b"
+  }
+}
