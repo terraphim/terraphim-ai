@@ -14,6 +14,12 @@
 - Test CLI driver compiled directly from same module via rustc inside lock, only fixed filenames under pilot temp. Add opt-in launcher mode; keep Python baseline. Harness verifies checkpoint identity before restore; eligible only observed injected test failure exit 101 + changed fixture + expected retry order. No other code, unknown outcome or second failure qualifies. Driver supplies disk mechanics, Python still schedules retry. No claim of runner-owned recovery.
 - Tests before integration: synthetic Btrfs isolation, stale target, immutable source, invalid restore leaves failed disk intact. Then `bash run-kg-recovery.sh --native` three alternating pairs, same label and networkless warmed layers. Require cache hits, clean guest, 101 then 11 passes, no recompile on restore, base identities unchanged, lock evidence matches and scratch removed. Compare median retry, active, polling, capture and reset with current replay and prior Python, flag >10% regression vs historical retry; three pairs indicative only. Preserve 8 GiB peak, 128 GiB post-peak free, 8 GiB unallocated, 3 GiB metadata free, reserve unused, metadata growth <256 MiB. Rollback: omit flag. No production edits.
 
+## Runner and storage decisions
+
+Use the existing native Gitea and GitHub Actions runners for job delivery. No webhook integration or new event listener is required. The [N4 synthetic GitHub proof](native-fc-session-n4.md) verifies the shared executor, not delivery through the installed runner. Next, exercise the same checkpoint lifecycle from a job on each native runner using the N5 CLI.
+
+The 8 GiB peak scratch budget is a pilot default, not a Btrfs or Firecracker limit. Keep it while workloads fit. If a workload needs more, estimate peak allocation, check the host under the local JSON lock, then amend the budget in `kg_base.py`, `checkpoint_preflight.py` and the admission tests together. Raising that budget does not lower the separate 8 GiB unallocated-space floor, the post-peak free-space floor or metadata and reserve safeguards.
+
 ## Follow-on gates (not activated by N1/N2)
 
 1. N3 headless session: separate structured exit/unknown from transport errors for SSH and bounded serial, no implicit replay; opt-in persistent networkless /kg-step guest with watchdog and command allowlist. Compare two commands on same VM; on stop, flush and unmount before disk capture. A running ext4 clone alone is not a checkpoint.
