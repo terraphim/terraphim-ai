@@ -1,0 +1,15 @@
+artifact: research-native-fc-session.md
+date: '2026-12-17'
+transition: research-to-design
+panel: {quick: 'Claude GO 4/5', deep: 'Devin GO 4/5 conditional on shell proof, std-only scope and explicit timeout limitation'}
+approval: isolated_design_only
+quality: PASS
+scores:
+  physical: [4, 'Local Markdown and prior JSON']
+  empirical: [4, 'Laptop shell results and benchmark medians']
+  syntactic: [4, 'Call map and ordered risks']
+  semantic: [4, 'Distinguishes shell proof, guest and runner']
+  pragmatic: [4, 'No service or dependency changes required']
+  social: [4, 'User-directed scope, both reviews, conditions addressed']
+average: 4.0
+minimum: 4

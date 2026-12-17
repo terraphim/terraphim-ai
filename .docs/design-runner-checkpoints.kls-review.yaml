@@ -1,0 +1,20 @@
+artifact: design-runner-checkpoints.md
+transition: design-to-D1
+date: '2026-12-17'
+evaluator: fx
+approval: D1_ONLY
+quality: PASS
+panel:
+  quick: {model: gpt-6.2-astra, verdict: accept, semantic: 4, pragmatic: 4, syntactic: 4}
+  deep: {model: gpt-6.3-astra, verdict: accept, semantic: 4, pragmatic: 4, syntactic: 4}
+scores:
+  physical: [4, 'Sequenced sections and acceptance table']
+  empirical: [4, 'Explicit byte thresholds and observable outcomes']
+  syntactic: [4, 'Contracts, files and decisions mapped to D1-D5']
+  semantic: [4, 'Separates disk proof from VMM recovery']
+  pragmatic: [4, 'D1 executable without production configuration changes']
+  social: [4, 'Local-only authorized, reviewers concur for D1 only']
+average: 4.0
+minimum: 4
+essentialism: {five_items: pass, trace_markers: pass, simplicity: pass, priority: pass}
+notes: 'Include real accounting fixture, logical DUP counter, growth boundary, failure tests. Post-review user waiver of encryption does not authorize real VM data.'

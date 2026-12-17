@@ -1,0 +1,19 @@
+artifact: design-native-fc-session.md
+date: '2026-12-17'
+transition: design-to-N1-N2
+approval: isolated_N1_N2_only
+panel:
+  quick: {verdict: GO, semantic: 4, pragmatic: 4, syntactic: 5}
+  deep: {verdict: GO, semantic: 4, pragmatic: 4, syntactic: 5}
+quality: PASS
+scores:
+  physical: [4, 'Reviewable local plan and test contract']
+  empirical: [4, 'Three pairs, separate overhead and correctness criteria']
+  syntactic: [5, 'Ordered increments, traceability and reversal']
+  semantic: [4, 'Explicit transport and storage boundaries']
+  pragmatic: [4, 'Independent isolated tests and baseline preserved']
+  social: [4, 'Both reviewers concur within scope']
+average: 4.17
+minimum: 4
+essentialism: {trace_markers: pass, simplicity: pass, priority: pass}
+conditions: 'External test watchdog, nonretryable unknown completion, failed clone preserves live bytes, persistent JSON lock, one verified injected failure only.'

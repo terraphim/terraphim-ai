@@ -1,0 +1,19 @@
+# Native Firecracker session research · 2026-12-17 · fx
+
+Question: can the interactive command boundary and disk recovery decision be reused without changing production runners? Yes for isolated increments, not yet an end-to-end native runner. Builds on research-runner-checkpoints.md and runner-checkpoints-kg-recovery.json. Users: runner maintainers need trustworthy results; operators need bounded local recovery. Essential questions: consequential? yes, otherwise failed builds become checkpoints. Existing leverage? yes. Measurable now? yes, shell exit 101 and real offline tests. Priority >90%.
+
+## Evidence and map
+
+- `firecracker-rust-github` main 8cda251 vs laptop source b3f65fd: serial executor identical; session differs. `fcctl-repl/src/repl.rs` calls Session::execute_command → execute_in_vm → SSH or SerialExecutor::execute. At serial_executor.rs:102–168 marker includes PID, containment matches tty echo, separate `echo $?` reads marker status. Output beginning with command word can be discarded. Session snapshots true, logs 0/1, may retry transport errors. `fcctl-core/src/firecracker/client.rs:681` blocking line read means deadline not guaranteed. No evidence of a running REPL here.
+- `fcctl-core` client PUT create/load covers state and memory, not block devices. REPL direct path does not orchestrate pause/new VMM. Manual helpers include simulation. VM manager per-VM reflink=auto permits full copies. CLI JSON branch task/10 is separate; management status is not guest status. No general exec verified. Multi-agent direct adapter not a confirmed runner caller.
+- `infrastructure/firecracker-rust-ci/kg_recovery.py`, kg-step.sh and kg_runner.py: real installed runner, loopback services, fixed commands, fresh networkless --no-api boots and unmounted work disk. Three paired medians 4.5367 vs 1.2099 s retry; 6.1 ms clone. Python currently decides replay and recovery. Guest lacks shell prompt; do not infer live interactive support. Laptop met the admission thresholds; local build space is limited. Existing 989 MiB cached layers. No additional dependencies needed for shell or disk primitives.
+
+## Vital few / risk register
+
+1. Critical false success: require exact per-command framed status, preserve shell state and fail closed on missing completion. A nonce prevents incidental collisions, not malicious guest forgery. No untrusted workloads.
+2. High destructive or inconsistent restore: only disposable, stopped guest work disks, immutable seed and checkpoint, forced reflink, one eligible retry. Keep owner-only persistent JSON inode locked across operations and D1 budget checks. No production or remote state.
+3. High attribution risk: separate real runner observations from protocol harness policy. Compare identical workload and confirm 101, 11 passes and no recompilation. Never infer RAM recovery or general speedup.
+
+## Scope and unknowns
+
+First prove serial framing against real POSIX shells and reusable Rust disk recovery primitive in the isolated pilot. Exclude live service edits, RAM snapshots, arbitrary commands, external storage, new installs and large builds. Defer blocking transport deadline, SSH code propagation, runner API negotiation, label dispatch and persistent guest to their own gates; no auto-retry on uncertain outcomes in new policy. Full Cargo offline availability unknown: test isolated std modules first and report build limits. Optional augmentation skipped: unavailable JSM. Gate: Claude quick and Devin deep GO 4/5 each for isolated design only. Conditions addressed: bounded 3 s subprocess probes on laptop /bin/sh and /bin/bash returned framed 101 after non-newline output, 1 after false, 0 after export and no frame after shell exit. This proves shell syntax, NOT guest interactivity. No serial runtime deadline claim; use external watchdog for tests, no live serial activation. std-only modules first.

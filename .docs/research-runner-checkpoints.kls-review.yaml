@@ -1,0 +1,21 @@
+artifact: research-runner-checkpoints.md
+date: '2026-12-17'
+transition: research-to-design
+evaluator: fx
+quality: CONDITIONAL PASS
+approval: HUMAN_APPROVED_LOCAL_ONLY_DESIGN
+panel_initial:
+  quick: {agent: devin, verdict: accept, semantic: 4, pragmatic: 4, syntactic: 4}
+  deep: {agent: grok, verdict: improve, semantic: 4, pragmatic: 4, syntactic: 4}
+revision: 'Added observed probe results, named preflight owners, bounds, denial on unknown quota, disk proof and cold baseline criteria. Panel did not review revision.'
+scores:
+  physical: [4, 'Named headings and compact ordered gates']
+  empirical: [4, 'Distinguishes step vs line and measured vs proposed bounds']
+  syntactic: [4, 'Paths, versions, prerequisites and deferred checks identified']
+  semantic: [4, 'Source and laptop evidence; running binary not attested']
+  pragmatic: [4, 'Explicit refusal conditions; actual VM size and remote quota remain unknown']
+  social: [3, 'Panel disagreement requires human decision']
+average: 3.83
+minimum: 3
+essentialism: {vital_three: pass, exclusions: pass, simplicity: pass, priority: pass}
+next: 'Human approval for design only. No real VM capture or runtime changes authorized by this review.'
