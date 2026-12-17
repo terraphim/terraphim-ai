@@ -51,13 +51,16 @@ def assignment(run, jobs, *, shadow):
         if job.get("conclusion") or run.get("conclusion"):
             raise ValueError("queued assignment has conclusion")
         return job
-    expect(job, runner_id=49 if shadow else 31)
+    expect(job, runner_id=49 if shadow else 50)
     if not shadow and run["status"] == "in_progress" and job["status"] == "in_progress":
         return job
     for record in (run, job):
         expect(record, status="completed", conclusion="success")
     if [step["name"] for step in job["steps"]] != ["Run " + cmd for cmd in COMMANDS]:
         raise ValueError("unexpected job steps")
+    if not shadow:
+        for index, step in enumerate(job["steps"]):
+            expect(step, number=index, status="completed", conclusion="success")
     return job
 
 

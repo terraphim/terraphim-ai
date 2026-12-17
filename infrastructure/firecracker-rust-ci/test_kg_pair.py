@@ -2,7 +2,7 @@
 
 import unittest
 
-from kg_pair import assignment, check_status, timing, timestamp
+from kg_pair import COMMANDS, assignment, check_status, timing, timestamp
 
 
 def queued():
@@ -39,6 +39,39 @@ class PairTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             assignment(run, jobs, shadow=True)
+
+    def test_only_dedicated_native_identity(self):
+        run, jobs = queued()
+        job = jobs["jobs"][0]
+        run["status"] = job["status"] = "in_progress"
+        job["runner_id"] = 50
+        self.assertIs(assignment(run, jobs, shadow=False), job)
+        for other in (0, 31, 38, 49, 51):
+            job["runner_id"] = other
+            with self.assertRaises(ValueError):
+                assignment(run, jobs, shadow=False)
+
+    def test_native_step_failure_invalidates_green_job(self):
+        run, jobs = queued()
+        job = jobs["jobs"][0]
+        for record in (run, job):
+            record.update(status="completed", conclusion="success")
+        job.update(
+            runner_id=50,
+            steps=[
+                dict(
+                    name="Run " + cmd,
+                    number=i,
+                    status="completed",
+                    conclusion="success",
+                )
+                for i, cmd in enumerate(COMMANDS)
+            ],
+        )
+        assignment(run, jobs, shadow=False)
+        job["steps"][2]["conclusion"] = "failure"
+        with self.assertRaises(ValueError):
+            assignment(run, jobs, shadow=False)
 
     def test_wrong_attempt_job_or_status(self):
         for field, value in [
