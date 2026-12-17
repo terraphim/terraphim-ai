@@ -100,12 +100,18 @@ def sandbox(work):
 
 
 def execute(run, rows, steps):
+    return native(PINS[run][1], rows, steps, COMMANDS)
+
+
+def native(revision, rows, steps, commands, *, prepare=None, inspect_result=None):
     started = time.monotonic()
     baseline = usage()
     admit(baseline, LIMIT)
     with tempfile.TemporaryDirectory(dir=HERE) as tmp:
         work = Path(tmp)
-        checkout(PINS[run][1], work / "project")
+        checkout(revision, work / "project")
+        if prepare:
+            prepare(work / "project")
         (work / "project/target").mkdir()
         subprocess.run(
             [
@@ -120,7 +126,7 @@ def execute(run, rows, steps):
             timeout=30,
         )
         compiled = set()
-        for cmd in COMMANDS:
+        for cmd in commands:
             admit(usage(), LIMIT, baseline)
             step = dict(id=len(steps), startedAt=now(), logIndex=len(rows))
             result = subprocess.run(
@@ -136,6 +142,8 @@ def execute(run, rows, steps):
                 stoppedAt=now(), result=2 if result.returncode else 1, logLength=1
             )
             steps.append(step)
+            if inspect_result:
+                inspect_result(cmd, result)
             if result.returncode:
                 (HERE / "failure.log").write_text(result.stdout[-8192:])
                 rows.append(f"[Failure] {cmd} (exit {result.returncode})")
@@ -148,7 +156,8 @@ def execute(run, rows, steps):
                 if line.startswith("test result: ") and len(line) < 180
             )
             step["logLength"] = len(rows) - step["logIndex"]
-        native_counts("\n".join("local " + line for line in rows))
+        if not inspect_result:
+            native_counts("\n".join("local " + line for line in rows))
         require(
             compiled == set(MEMBERS), f"unexpected compilation count {len(compiled)}"
         )
@@ -182,7 +191,10 @@ def validate(task, run):
         run_id=run,
         run_attempt="1",
     )
-    payload = task["workflowPayload"]
+    validate_plan(task["workflowPayload"], "build", LABEL, COMMANDS)
+
+
+def validate_plan(payload, job_id, label, commands, *, timeout=None):
     require(len(payload) < 90000, "oversize")
     raw = base64.b64decode(payload, validate=True)
     if raw.startswith(b"\x1f\x8b"):
@@ -196,14 +208,16 @@ def validate(task, run):
         require("on" not in wf, "ambiguous trigger")
         wf["on"] = wf.pop(True)
     require(
-        set(wf) <= {"name", "on", "jobs"} and set(wf["jobs"]) == {"build"}, "workflow"
+        set(wf) <= {"name", "on", "jobs"} and set(wf["jobs"]) == {job_id}, "workflow"
     )
-    job = wf["jobs"]["build"]
+    job = wf["jobs"][job_id]
+    if timeout and "timeout-minutes" in job:
+        require(str(job.pop("timeout-minutes")) == str(timeout), "timeout")
     require(
-        set(job) <= {"name", "runs-on", "steps"} and job["runs-on"] in (LABEL, [LABEL]),
+        set(job) <= {"name", "runs-on", "steps"} and job["runs-on"] in (label, [label]),
         "job",
     )
-    for step, cmd in zip(job["steps"], COMMANDS, strict=True):
+    for step, cmd in zip(job["steps"], commands, strict=True):
         require(set(step) <= {"name", "run"} and step["run"] == cmd, "step")
 
 
@@ -242,6 +256,16 @@ def register():
 
 
 def handle(task, pending, send, receipts):
+    def authorize(task, run):
+        validate(task, run)
+        return PINS[run][1]
+
+    require(
+        deliver(task, pending, send, receipts, authorize, execute), "unverified result"
+    )
+
+
+def deliver(task, pending, send, receipts, authorize, perform):
     tid = int(task["id"])
     require(tid > 0, "task id")
     rows = []
@@ -250,9 +274,9 @@ def handle(task, pending, send, receipts):
     try:
         run = task["context"]["run_id"]
         require(run in pending, "unexpected assignment")
-        validate(task, run)
+        revision = authorize(task, run)
         with (receipts / run).open("x") as f:
-            json.dump(dict(task=tid, run=run, sha=PINS[run][1]), f)
+            json.dump(dict(task=tid, run=run, sha=revision), f)
         print("accepted", run, flush=True)
         state = send("UpdateTask", dict(state=dict(id=tid, result=0, startedAt=now())))[
             "state"
@@ -262,10 +286,10 @@ def handle(task, pending, send, receipts):
             and state.get("result", 0) in (0, "RESULT_UNSPECIFIED"),
             "not running",
         )
-        success = execute(run, rows, steps)
+        success = perform(run, rows, steps)
     except Exception as error:
         rows.append(
-            "Native policy, execution or cleanup failed: " + type(error).__name__
+            "Runner policy, execution or cleanup failed: " + type(error).__name__
         )
     try:
         ack = send(
@@ -288,10 +312,11 @@ def handle(task, pending, send, receipts):
     print("task", tid, rows, flush=True)
     require(
         int(state["id"]) == tid
-        and success
-        and state.get("result") in (1, "RESULT_SUCCESS"),
+        and state.get("result")
+        in (code, "RESULT_SUCCESS" if success else "RESULT_FAILURE"),
         "unverified result",
     )
+    return success
 
 
 def main():

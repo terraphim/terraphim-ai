@@ -93,17 +93,23 @@ def checkout(revision, dest):
     require(sha(dest / "Cargo.lock") == LOCK, "lock changed")
 
 
-def root_files():
+def root_files(full=False):
     tool = Path(
         subprocess.check_output(["rustup", "which", "rustc"], text=True).strip()
     ).parent.parent
     files = base_files(tool)
     files["/kg-init"] = HERE / "kg-session.sh"
     files["/kg-workspace"] = HERE / "kg-workspace.sh"
+    if full:
+        files["/kg-workspace"] = HERE / "kg-full.sh"
+        files["/rust/bin/rustdoc"] = tool / "bin/rustdoc"
     gcc = Path(command("gcc", "-print-file-name=cc1"))
     for name in ("cargo-fmt", "cargo-clippy", "clippy-driver"):
         files["/rust/bin/" + name] = tool / "bin" / name
-    for path in [gcc, *(Path("/usr/bin") / x for x in ("as", "ar", "ranlib", "rm"))]:
+    tools = ["as", "ar", "ranlib", "rm"]
+    if full:
+        tools.append("rg")  # terraphim_automata::LogseqService spawns ripgrep
+    for path in [gcc, *(Path("/usr/bin") / x for x in tools)]:
         files[str(path)] = path
         for lib in re.findall(r"(/usr/lib/[^\s]+)\s+\(", command("ldd", path)):
             files[lib] = Path(lib)
@@ -138,14 +144,20 @@ def drive(cwd, root, source, warm, guard):
     return evidence(serial_run(cwd, root, source, warm, guard, CACHE), warm)
 
 
-def serial_run(cwd, root, source, warm, guard, diagnostics):
+class GuestFailure(RuntimeError):
+    def __init__(self, code, log):
+        super().__init__(f"guest failed: {code}")
+        self.code, self.log = code, log
+
+
+def serial_run(cwd, root, source, warm, guard, diagnostics, *, timeout=760):
     cfg = guest_config(cwd, root, cwd / "live.ext4", source, "/kg-init")
     data = json.loads(cfg.read_text())
     require(not data.get("network-interfaces"), "guest must be offline")
     data["machine-config"].update(vcpu_count=4, mem_size_mib=4096)
     data["drives"][1].update(cache_type="Writeback", io_engine="Sync")
     cfg.write_text(json.dumps(data))
-    deadline = time.monotonic() + (1050 if warm else 760)
+    deadline = time.monotonic() + (1050 if warm else timeout)
     with (cwd / "serial.log").open("xb") as log:
         proc = subprocess.Popen(
             [HERE / "kg_workspace", *(["warm"] if warm else [])],
@@ -171,11 +183,11 @@ def serial_run(cwd, root, source, warm, guard, diagnostics):
     if proc.returncode:
         # Bounded operator-only diagnostics. Never include the raw log in Gitea or the status JSON.
         (diagnostics / "last-failure.log").write_text(log[-65536:])
-        raise RuntimeError(f"guest failed: {proc.returncode}")
+        raise GuestFailure(proc.returncode, log)
     return log
 
 
-def evidence(log, warm):
+def evidence(log, warm, *, full=False):
     # The driver prefixes guest output with KG_SERIAL. Only unprefixed driver
     # records can attest a successful transition or a stopped-disk restore.
     phases = re.findall(r"^KG_DONE (\w+) (\d+)$", log, re.M)
@@ -190,6 +202,22 @@ def evidence(log, warm):
     require(compiled == set(MEMBERS), "missing member or dependency recompiled")
     restores = re.findall(r"^KG_RESTORE .*", log, re.M)
     require(restores in ([], ["KG_RESTORE test transport_loss"]), "invalid restore")
+    if full:
+        from kg_suite import suite
+
+        require(re.search(r"^KG_SERIAL rustdoc \d+\.", log, re.M), "missing rustdoc")
+        require(re.search(r"^KG_SERIAL ripgrep \d+\.", log, re.M), "missing ripgrep")
+        require(
+            re.findall(r"^KG_SERIAL KG_CHECK_OK (\d+)$", log, re.M)
+            == ["0", "1", "2", "3"],
+            "missing command confirmations",
+        )
+        return dict(
+            **suite(log),
+            restores=len(restores),
+            phases=expected,
+            compiled=sorted(compiled),
+        )
     counts = re.findall(r"test result: ok\. (\d+) passed; 0 failed;", log)
     require(len(counts) == 3 and sum(map(int, counts)) > 0, "missing workspace results")
     return dict(
@@ -297,7 +325,7 @@ def provision_layer(name, key, mb, build):
     return disk, proof, hit
 
 
-def execute(revision, warm, report):
+def execute(revision, warm, report, *, full=False, prepare=None):
     def usage():
         return parse_usage(command("btrfs", "filesystem", "usage", "-b", "/home"))
 
@@ -315,10 +343,13 @@ def execute(revision, warm, report):
         "unsafe cache",
     )
     kernel = kernel_identity()
+    failed = None
     with tempfile.TemporaryDirectory(dir=CACHE) as folder:
         cwd = Path(folder)
         project = cwd / "src"
         checkout(revision, project)
+        if prepare is not None:
+            prepare(project)
         manifests = {
             str(p.relative_to(project)): sha(p) for p in project.rglob("Cargo.toml")
         }
@@ -331,7 +362,7 @@ def execute(revision, warm, report):
                     for member in MEMBERS
                 ],
                 sha(HERE / "kg-session.sh"),
-                sha(HERE / "kg-workspace.sh"),
+                sha(HERE / ("kg-full.sh" if full else "kg-workspace.sh")),
                 sha(HERE / "kg_workspace"),
             ]
         )
@@ -342,7 +373,7 @@ def execute(revision, warm, report):
                 sha(KERNEL) == KERNEL_SHA and kernel_identity() == kernel,
                 "kernel mismatch",
             )
-            files = root_files()
+            files = root_files(full)
             root_key = fingerprint({k: sha(v) for k, v in files.items()})
             root, root_proof, report["root_hit"] = provision_layer(
                 "root",
@@ -402,7 +433,16 @@ def execute(revision, warm, report):
                 "cache changed before boot",
             )
             before_vm = time.monotonic()
-            report.update(drive(cwd, root, source, False, guard))
+            if full:
+                try:
+                    log = serial_run(
+                        cwd, root, source, False, guard, CACHE, timeout=240
+                    )
+                    report.update(evidence(log, False, full=True))
+                except GuestFailure as exc:
+                    failed = exc
+            else:
+                report.update(drive(cwd, root, source, False, guard))
             report["vm_seconds"] = round(time.monotonic() - before_vm, 3)
     require(
         not cwd.exists()
@@ -412,6 +452,9 @@ def execute(revision, warm, report):
         "base changed",
     )
     guard()
+    if failed is not None:
+        report.update(cleanup=True, status="failed")
+        raise failed
     if warm:
         # Only the operator path may publish. A job must never adopt changed bytes.
         with tempfile.TemporaryDirectory(dir=CACHE) as temp:
@@ -436,8 +479,9 @@ def main():
     )
     _, mode, revision = sys.argv
     require(
-        mode in ("warm", "run") and re.fullmatch("[a-f0-9]{40}", revision),
-        "usage: warm|run SHA",
+        mode in ("warm", "run", "warm-full", "run-full")
+        and re.fullmatch("[a-f0-9]{40}", revision),
+        "usage: warm|run|warm-full|run-full SHA",
     )
     with status_lock(HOME / ".terraphim-checkpoint-probe.json") as lock:
         t = time.monotonic()
@@ -450,7 +494,9 @@ def main():
         )
         write_status(lock, result)
         try:
-            execute(revision, mode == "warm", result)
+            execute(
+                revision, mode.startswith("warm"), result, full=mode.endswith("-full")
+            )
         except BaseException as e:
             result.update(status="failed", error=type(e).__name__)
             raise
