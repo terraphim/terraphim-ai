@@ -1,4 +1,8 @@
+import tempfile
 import unittest
+from pathlib import Path
+
+from kg_barrier import capture_paused
 
 from kg_session import check_state, plan, summary
 
@@ -22,6 +26,34 @@ class SessionTests(unittest.TestCase):
                 check_state(bad, "test", boot)
         with self.assertRaises(ValueError):
             check_state(second, "test", None)
+
+    def test_mount_barrier_state_is_ordered(self):
+        boot = "f9c299bb-a36a-4198-915b-0698d93e9396"
+        for phase, previous in [
+            ("quiesce", "build"),
+            ("resume", "quiesce"),
+            ("inject", "resume"),
+        ]:
+            line = f"KG_STATE phase={phase} boot={boot} previous={previous}"
+            self.assertEqual(check_state(line, phase, boot, previous), boot)
+            with self.assertRaises(ValueError):
+                check_state(line, phase, boot, "none")
+
+    def test_reject_unsafe_or_stale_checkpoint_before_cloning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            live = Path(tmp) / "live"
+            saved = Path(tmp) / "checkpoint"
+            live.write_bytes(b"original")
+            live.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "unsafe live disk"):
+                capture_paused(live, saved, "unused")
+            self.assertFalse(saved.exists())
+            live.chmod(0o600)
+            saved.write_bytes(b"existing")
+            with self.assertRaisesRegex(ValueError, "stale destination"):
+                capture_paused(live, saved, "unused")
+            self.assertEqual(saved.read_bytes(), b"existing")
+            self.assertEqual(live.read_bytes(), b"original")
 
     def test_failure_is_not_a_timing_sample(self):
         trials = plan()

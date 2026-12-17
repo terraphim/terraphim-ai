@@ -40,10 +40,10 @@ def summary(trials):
     return stats
 
 
-def check_state(log, phase, previous_boot):
+def check_state(log, phase, previous_boot, previous=None):
     lines = [line for line in log.splitlines() if "KG_STATE" in line]
     require(len(lines) == 1, "missing or duplicate shell state")
-    expected = "build" if previous_boot else "none"
+    expected = previous or ("build" if previous_boot else "none")
     uuid = r"([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})"
     match = re.fullmatch(
         f"KG_STATE phase={phase} boot={uuid} previous={expected}", lines[0]
@@ -84,9 +84,9 @@ def build_driver(tmp):
 
 
 class Console:
-    def __init__(self, driver, tmp):
+    def __init__(self, driver, tmp, *, quiesce=False):
         self.proc = subprocess.Popen(
-            [driver],
+            [driver, "--quiesce"] if quiesce else [driver],
             cwd=tmp,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

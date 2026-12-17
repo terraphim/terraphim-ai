@@ -50,6 +50,29 @@ run_phase() {
     esac
 }
 
+# Run mount transitions in PID 1: its cwd and mount bookkeeping must survive
+# until the next request. Fail closed if the mount table cannot be confirmed.
+quiesce_work() {
+    local table id parent device root target rest saw_root=0
+    cd / || return 1
+    sync || return 1
+    umount /work || return 1
+    work_mounted=0
+    table=$(</proc/self/mountinfo) || return 1
+    while IFS=' ' read -r id parent device root target rest; do
+        [[ -n $target && -n $rest && $target != /work ]] || return 1
+        if [[ $target == / ]]; then saw_root=1; fi
+    done <<< "$table"
+    (( saw_root ))
+}
+
+resume_work() {
+    mount -t ext4 /dev/vdb /work || return 1
+    work_mounted=1
+    cd /work/project || return 1
+    [[ $(</work/marker) == compiled ]]
+}
+
 previous=none
 rc=0
 echo KG_READY
@@ -59,8 +82,10 @@ while IFS= read -r line; do
         [[ $previous != none ]] || exit 64
         cd /
         sync
-        umount /work
-        work_mounted=0
+        if (( work_mounted )); then
+            umount /work
+            work_mounted=0
+        fi
         umount /source
         source_mounted=0
         echo KG_STOPPED
@@ -72,16 +97,24 @@ while IFS= read -r line; do
     (( rc == 0 )) || exit 64
     case "$previous:$phase" in
         none:build|none:test|build:test|build:inject) ;;
+        build:quiesce|quiesce:resume|resume:test|resume:inject) ;;
         *) exit 64 ;;
     esac
     printf 'KG_STATE phase=%s boot=%s previous=%s\n' "$phase" "$boot" "$previous"
-    # Do not use `if run_phase`: Bash disables errexit inside the tested function.
-    # The child stops at the first failure; PID 1 retains its exact exit code.
-    set +e
-    (set -e; run_phase "$phase") </dev/null
-    rc=$?
-    set -e
+    case $phase in
+        quiesce) quiesce_work || rc=$? ;;
+        resume) resume_work || rc=$? ;;
+        *)
+            # Do not use `if run_phase`: Bash disables errexit in the tested function.
+            set +e
+            (set -e; run_phase "$phase") </dev/null
+            rc=$?
+            set -e
+            ;;
+    esac
     previous=$phase
     printf '\n__FCCTL_DONE_%s:%s\n' "$nonce" "$rc"
+    # An uncertain mount state cannot attest a clean stop; abort and reboot.
+    if [[ $phase == quiesce || $phase == resume ]] && (( rc != 0 )); then exit "$rc"; fi
 done
 exit 64  # EOF is not a clean stop.

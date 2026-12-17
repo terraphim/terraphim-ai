@@ -26,3 +26,23 @@ Execution evidence (local `runner-checkpoints-kg-session.json`) · 3 pairs, seve
 | Runner task | 4.03234 | 3.44035 | 14.7% |
 
 Every successful test phase reused the build, with 11 passes and no compilation. Separately the same-boot corruption case failed once with 101 and was not retried. Each pair favoured persistence, but only three pairs: indicative, not an SLA. The saved JSON matched the persistent inode (0600); cached layers, sources, fixture, kernel and runner matched the previous pilot. Base cache 989 MiB, no session scratch left. Existing N2 remains the rollback option when work disk checkpoints are needed. Before combining the modes, require an explicit guest quiescence protocol and verify drive identity on restore; never rename an active backing disk.
+
+
+## Combined persistent build and stopped recovery drill
+
+Use the matching `task/fc-runner-checkpoints` branches, Firecracker example revision `55a8e9d` or compatible. In `infrastructure/firecracker-rust-ci` run `bash run-kg-session.sh --barrier` (set `FCCTL_CORE_DIR` and `FCCTL_REPL_DIR` if not sibling checkouts). Compare `bash run-kg-recovery.sh --native`. Keep raw JSON local. These are trusted, host-specific, networkless experiments, not a production executor.
+
+1. Use warmed disks under the JSON lock, writeback cache with synchronous I/O on the private work drive, and a private Firecracker API socket. Build once. PID 1 leaves `/work`, syncs, unmounts it, verifies mountinfo and waits. A nonce-qualified result is mandatory.
+2. The Rust example pauses via `PATCH /vm`, verifies `Paused` via `GET /` and starts no further work while the host clones. The ten-second deadline includes confirmation, waiting for resume and the resume transition. An error ends the session. Host fsyncs, reflinks without fallback, checks unchanged backing inode, freezes the clone and verifies filesystem, compiled marker and fixture. This isolated capture is separate from the stopped-only Rust disk primitive.
+3. Resume must confirm `Running`, remount the same disk, and verify both boot ID and shell state before injecting the expected failure. Never replace an attached disk. Require Cargo 101, changed fixture, clean stop, VMM exit and filesystem check. Only then use the Rust atomic restore and start a test-only task with a distinct boot ID. The harness still schedules the retry.
+
+Each of two runs passed all three injected failures and six total test-only retries passed 11 tests each without compilation. Median seconds by run, excluding inter-task polling:
+
+| Mode | Initial | Retry | Active | Barrier including verification |
+|---|---:|---:|---:|---:|
+| Persistent A | 4.4443 | 1.2278 | 5.6529 | 0.2379 |
+| Stopped restore | 4.7437 | 1.0939 | 5.8703 | n/a |
+| Persistent B | 4.0892 | 1.2460 | 5.3352 | 0.2441 |
+| Full replay control | 4.5645 | 4.7717 | 9.1264 | n/a |
+
+Persistence traded a shorter initial phase for a slower retry in both samples. These were separate runs with different guest protocols, not a controlled estimate of the cost of pausing. Retain the stopped baseline. No live Gitea, RAM snapshot, cross-job reuse or runner-owned retry is demonstrated.
