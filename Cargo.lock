@@ -8913,6 +8913,7 @@ dependencies = [
  "sd-notify",
  "serde",
  "serde_json",
+ "serde_yaml",
  "tempfile",
  "terraphim_github_runner",
  "thiserror 1.0.69",

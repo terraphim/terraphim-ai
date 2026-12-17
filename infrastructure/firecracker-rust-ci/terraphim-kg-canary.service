@@ -1,0 +1,22 @@
+[Unit]
+Description=Terraphim native Gitea KG Firecracker recovery canary
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/state/terraphim-kg-canary
+EnvironmentFile=%h/.local/share/terraphim-kg-canary/pin.env
+ExecStart=%h/.local/share/terraphim-kg-canary/kg-canary-runner
+UMask=0077
+NoNewPrivileges=yes
+KillMode=control-group
+TimeoutStopSec=35
+Restart=on-failure
+RestartSec=35
+MemoryMax=6G
+TasksMax=192
+LimitCORE=0
+
+[Install]
+WantedBy=default.target
