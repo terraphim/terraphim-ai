@@ -1,0 +1,41 @@
+name: KG Firecracker pilot
+
+on:
+  push:
+    branches: [task/fc-runner-checkpoints]
+    paths: [.github/workflows/kg-firecracker-pilot.yml]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: kg-firecracker-linux-laptop-gpu
+  cancel-in-progress: false
+
+jobs:
+  workspace:
+    if: github.repository == 'terraphim/terraphim-ai' && github.ref == 'refs/heads/task/fc-runner-checkpoints'
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
+    timeout-minutes: 15
+    steps:
+      # No checkout, third-party actions, workflow inputs, or guest credentials.
+      # The job SHA is the controller revision. The workload is KG's GitHub main pin.
+      - name: Verify pinned KG workspace in the networkless guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = terraphim-ai-laptop-1
+          test "$(/usr/bin/uname -n)" = linux-laptop-gpu
+          test "$HOME" = /home/alex
+          cd "$HOME/.local/share/terraphim-kg-github"
+          pin=654e707b33d57c0af76002f28cb21ea3e44a02ef
+          test "$(<pin.env)" = "KG_PINNED_SHA=$pin"
+          echo "terraphim/terraphim-kg-agents@$pin"
+          XDG_RUNTIME_DIR="/run/user/$(/usr/bin/id -u)"
+          export XDG_RUNTIME_DIR
+          unit="kg-github-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.service"
+          trap '/usr/bin/systemctl --user stop "$unit" || true; exit 130' INT TERM
+          /usr/bin/systemd-run --user --quiet --collect --wait --pipe --unit="$unit" \
+            -p NoNewPrivileges=yes -p UMask=0077 -p KillMode=control-group \
+            -p RuntimeMaxSec=820 -p MemoryMax=7G -p TasksMax=192 -p LimitCORE=0 \
+            /usr/bin/env -i HOME="$HOME" PATH=/usr/bin KG_WORKSPACE=1 KG_PINNED_SHA="$pin" \
+            "$PWD/kg-canary-runner" self-test
