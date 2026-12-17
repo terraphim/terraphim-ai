@@ -36,6 +36,49 @@ def expect(record, **fields):
             raise ValueError(f"unexpected {key}")
 
 
+def native_counts(log):
+    commands = re.findall(r"^\S+ (\[\w+\] cargo .+)$", log, re.M)
+    if (
+        commands != ["[Success] " + cmd + " (exit Some(0))" for cmd in COMMANDS]
+        or "[Failure]" in log
+    ):
+        raise ValueError("missing native command exits")
+    results = re.findall(r"^\S+ test result: (.*)$", log, re.M)
+    if len(results) != 3 or any(
+        not re.fullmatch(
+            r"ok\. \d+ passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in [\d.]+s",
+            line,
+        )
+        for line in results
+    ):
+        raise ValueError("invalid native summaries")
+    counts = [int(line.split()[1]) for line in results]
+    if sorted(counts) != [0, 3, 11]:
+        raise ValueError("changed native test counts")
+    return counts
+
+
+def verify_guest(guest, sha, tests):
+    expect(
+        guest,
+        schema="terraphim-checkpoint-probe-v1",
+        project="terraphim-kg-agents",
+        sha=sha,
+        mode="run",
+        status="passed",
+        root_hit=True,
+        deps_hit=True,
+        compiled=sorted(MEMBERS),
+        phases=["build", "quiesce", "resume", "test", "stop"],
+        cleanup=True,
+        tests=tests,
+        restores=0,
+    )
+    for key in ("root_key", "dependency_key"):
+        if not re.fullmatch("[a-f0-9]{64}", guest[key]):
+            raise ValueError("invalid cache key")
+
+
 def compare(run_id, run, jobs, statuses, log, guest):
     branch, sha, job_id, runner, number = HISTORY[run_id]
     expect(run["repository"], full_name=REPO)
@@ -71,42 +114,8 @@ def compare(run_id, run, jobs, statuses, log, guest):
     expect(
         current, status="success", target_url=f"/{REPO}/actions/runs/{number}/jobs/0"
     )
-    commands = re.findall(r"^\S+ (\[\w+\] cargo .+)$", log, re.M)
-    if (
-        commands != ["[Success] " + cmd + " (exit Some(0))" for cmd in COMMANDS]
-        or "[Failure]" in log
-    ):
-        raise ValueError("missing native command exits")
-    results = re.findall(r"^\S+ test result: (.*)$", log, re.M)
-    if len(results) != 3 or any(
-        not re.fullmatch(
-            r"ok\. \d+ passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in [\d.]+s",
-            line,
-        )
-        for line in results
-    ):
-        raise ValueError("invalid native summaries")
-    counts = [int(line.split()[1]) for line in results]
-    if sorted(counts) != [0, 3, 11]:
-        raise ValueError("changed native test counts")
-    expect(
-        guest,
-        schema="terraphim-checkpoint-probe-v1",
-        project="terraphim-kg-agents",
-        sha=sha,
-        mode="run",
-        status="passed",
-        root_hit=True,
-        deps_hit=True,
-        compiled=sorted(MEMBERS),
-        phases=["build", "quiesce", "resume", "test", "stop"],
-        cleanup=True,
-        tests=sum(counts),
-        restores=0,
-    )
-    for key in ("root_key", "dependency_key"):
-        if not re.fullmatch("[a-f0-9]{64}", guest[key]):
-            raise ValueError("invalid cache key")
+    counts = native_counts(log)
+    verify_guest(guest, sha, sum(counts))
     return dict(
         kind="historical-replay",
         cutover_credit=False,
@@ -127,14 +136,7 @@ class NoRedirect(http.HTTPRedirectHandler):
         return None
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run", type=int, choices=HISTORY)
-    parser.add_argument("report", type=Path)
-    args = parser.parse_args()
-    guest = json.loads(args.report.read_bytes())
-    _, sha, job, _, _ = HISTORY[args.run]
-    expect(guest, sha=sha)
+def reader():
     client = http.build_opener(NoRedirect, http.ProxyHandler({}))
 
     def get(path, *, text=False):
@@ -147,6 +149,18 @@ def main():
                 raise ValueError("oversized evidence")
             return body.decode() if text else json.loads(body)
 
+    return get
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run", type=int, choices=HISTORY)
+    parser.add_argument("report", type=Path)
+    args = parser.parse_args()
+    guest = json.loads(args.report.read_bytes())
+    _, sha, job, _, _ = HISTORY[args.run]
+    expect(guest, sha=sha)
+    get = reader()
     path = f"actions/runs/{args.run}"
     print(
         json.dumps(
