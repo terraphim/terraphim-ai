@@ -73,6 +73,12 @@ resume_work() {
     [[ $(</work/marker) == compiled ]]
 }
 
+# Only the separately provisioned workspace image contains this trusted script.
+workspace=0
+if [[ -f /kg-workspace ]]; then
+    workspace=1
+    source /kg-workspace
+fi
 previous=none
 rc=0
 echo KG_READY
@@ -96,6 +102,7 @@ while IFS= read -r line; do
     [[ $line == "$phase $nonce" && $nonce =~ ^[0-9a-f]{32}$ ]] || exit 64
     (( rc == 0 )) || exit 64
     case "$previous:$phase" in
+        none:warm) (( workspace )) || exit 64 ;;
         none:build|none:test|build:test|build:inject) ;;
         build:quiesce|quiesce:resume|resume:test|resume:inject) ;;
         *) exit 64 ;;

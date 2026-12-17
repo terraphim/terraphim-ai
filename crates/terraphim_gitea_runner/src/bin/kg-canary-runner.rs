@@ -1,7 +1,11 @@
-//! Dedicated repository runner for a single operator-pinned recovery smoke test.
+//! Dedicated repository runner for an operator-pinned recovery smoke or workspace job.
 //! Never execute workflow input or provide job credentials to the guest.
 #[path = "kg_canary/admission.rs"]
 mod admission;
+#[path = "kg_canary/poll.rs"]
+mod poll;
+#[path = "kg_canary/workspace.rs"]
+mod workspace;
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -27,6 +31,41 @@ const NAME: &str = "linux-laptop-gpu-kg-firecracker";
 const LABEL: &str = "terraphim-fc-canary";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PLAN: &str = "name: kg-firecracker-smoke\njobs:\n  canary:\n    runs-on: terraphim-fc-canary\n    steps:\n      - run: bash kg-step build\n      - run: bash kg-step test\n";
+
+const WORKSPACE_LABEL: &str = "terraphim-fc-workspace";
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Smoke,
+    Workspace,
+}
+
+impl Mode {
+    fn selected(value: Option<&std::ffi::OsStr>) -> Result<Self> {
+        match value {
+            None => Ok(Self::Smoke),
+            Some(v) if v == "0" => Ok(Self::Smoke),
+            Some(v) if v == "1" => Ok(Self::Workspace),
+            _ => anyhow::bail!("invalid KG_WORKSPACE setting"),
+        }
+    }
+
+    fn identity(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Smoke => (NAME, LABEL),
+            Self::Workspace => ("linux-laptop-gpu-kg-workspace", WORKSPACE_LABEL),
+        }
+    }
+}
+
+fn pinned_sha() -> Result<String> {
+    let sha = env::var("KG_PINNED_SHA")?;
+    ensure!(
+        sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid pin"
+    );
+    Ok(sha)
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -138,27 +177,49 @@ async fn report(
 async fn handle(
     client: &ReqwestRunnerClient,
     state: &RunnerState,
+    mode: Mode,
     sha: &str,
     task: Task,
 ) -> Result<()> {
     let id = task.id;
-    let accepted = admission::admit(&task, sha);
+    let accepted = match mode {
+        Mode::Smoke => admission::admit(&task, sha),
+        Mode::Workspace => admission::admit_workspace(&task, sha),
+    };
     drop(task);
     let mut logs = LogStreamer::new(id);
     let mut success = false;
     if let Err(reason) = accepted {
         eprintln!("task {id}: rejected: {reason}");
-        logs.add_line("Rejected: expected pinned KG recovery smoke job only");
+        logs.add_line("Rejected: job does not match this runner's pinned KG policy");
     } else if report(client, state, id, result::UNSPECIFIED).await.is_ok() {
-        logs.add_line("Running pinned terraphim_codebase_eval recovery smoke in a networkless Firecracker guest");
+        logs.add_line(match mode {
+            Mode::Smoke => "Running pinned terraphim_codebase_eval recovery smoke in a networkless Firecracker guest",
+            Mode::Workspace => "Running pinned KG workspace checks in a networkless Firecracker guest",
+        });
         if logs.flush(client, state, false).await.is_ok() {
-            success = smoke().await.is_ok();
-        }
-        if success {
-            logs.add_line("Warm build and quiesced Btrfs checkpoint verified");
-            logs.add_line("Injected load_fixture_toml failure (101); restored once; 11 passed, 0 failed; release verified");
+            match mode {
+                Mode::Workspace => match workspace::run(sha).await {
+                    Ok(summary) => {
+                        logs.add_line(summary);
+                        success = true;
+                    }
+                    Err(_) => logs.add_line(
+                        "Workspace checks or cleanup not verified; no fallback execution",
+                    ),
+                },
+                Mode::Smoke => {
+                    success = smoke().await.is_ok();
+                    if success {
+                        logs.add_line("Warm build and quiesced Btrfs checkpoint verified");
+                        logs.add_line("Injected load_fixture_toml failure (101); restored once; 11 passed, 0 failed; release verified");
+                    } else {
+                        logs.add_line("Checkpoint smoke failed; no fallback execution");
+                    }
+                }
+            }
         } else {
-            logs.add_line("Checkpoint smoke failed; no fallback execution");
+            logs.add_line("Initial log delivery failed; job not started");
         }
     }
     let sealed = logs.flush(client, state, true).await.is_ok();
@@ -173,19 +234,34 @@ async fn handle(
 }
 
 async fn run() -> Result<()> {
+    let mode = Mode::selected(env::var_os("KG_WORKSPACE").as_deref())?;
+    let (name, label) = mode.identity();
     if env::args().nth(1).as_deref() == Some("self-test") {
-        smoke().await?;
-        eprintln!("checkpoint recovery self-test passed");
+        ensure!(env::args().len() == 2, "invalid invocation");
+        match mode {
+            Mode::Smoke => {
+                smoke().await?;
+                eprintln!("checkpoint recovery self-test passed");
+            }
+            Mode::Workspace => {
+                let summary = workspace::run(&pinned_sha()?).await?;
+                eprintln!("workspace self-test passed: {summary}");
+            }
+        }
         return Ok(());
     }
     let http = reqwest::Client::builder()
         .no_proxy()
+        // Keep the polling budget explicit; no implicit replay of other POSTs.
+        .retry(reqwest::retry::never())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(25))
         .build()?;
     let client = ReqwestRunnerClient::with_http(SERVER, http);
+    // Each service registers in its own working directory. Never accept the other
+    // service's .runner file, even if the operator points both at the same cwd.
     let file = Path::new(".runner");
-    let labels = vec![LABEL.to_owned()];
+    let labels = vec![label.to_owned()];
     if env::args().nth(1).as_deref() == Some("register") {
         ensure!(!file.try_exists()?, "already registered");
         let mut input = String::new();
@@ -194,7 +270,7 @@ async fn run() -> Result<()> {
         let info = client
             .register(RegisterRequest {
                 token: input.trim().into(),
-                name: NAME.into(),
+                name: name.into(),
                 version: VERSION.into(),
                 labels: labels.clone(),
             })
@@ -209,46 +285,40 @@ async fn run() -> Result<()> {
         let state = RunnerState {
             uuid: info.uuid,
             token: info.token,
-            name: NAME.into(),
+            name: name.into(),
             version: VERSION.into(),
             labels,
             ephemeral: false,
         };
         state.save(file)?;
-        eprintln!("registered {NAME} id={}", info.id);
+        eprintln!("registered {name} id={}", info.id);
         return Ok(());
     }
     ensure!(env::args().len() == 1, "invalid invocation");
-    let sha = env::var("KG_PINNED_SHA")?;
-    ensure!(
-        sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
-        "invalid pin"
-    );
+    let sha = pinned_sha()?;
     let state = RunnerState::load(file)?.context("not registered")?;
     ensure!(
-        state.labels == labels && state.name == NAME && !state.ephemeral,
+        state.labels == labels && state.name == name && !state.ephemeral,
         "wrong identity"
     );
-    let declared = client
-        .declare(
-            &state,
-            DeclareRequest {
-                version: VERSION.into(),
-                labels: labels.clone(),
-            },
-        )
-        .await?;
+    let declared = poll::declare(
+        &client,
+        &state,
+        DeclareRequest {
+            version: VERSION.into(),
+            labels: labels.clone(),
+        },
+    )
+    .await?;
     ensure!(
         declared.labels.is_empty() || declared.labels == labels,
         "wrong labels"
     );
-    eprintln!("declared {NAME} label={LABEL}");
-    let mut version = 0;
+    eprintln!("declared {name} label={label}");
+    let mut cursor = poll::Cursor::default();
     loop {
-        let response = client.fetch_task(&state, version).await?;
-        version = response.tasks_version;
-        if let Some(task) = response.task {
-            handle(&client, &state, &sha, task).await?;
+        if let Some(task) = cursor.fetch(&client, &state).await? {
+            handle(&client, &state, mode, &sha, task).await?;
         }
         sleep(Duration::from_secs(5)).await;
     }
@@ -262,4 +332,24 @@ async fn main() -> std::process::ExitCode {
         return std::process::ExitCode::FAILURE;
     }
     std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn workspace_identity_requires_explicit_opt_in() {
+        assert_eq!(Mode::selected(None).unwrap().identity(), (NAME, LABEL));
+        assert_eq!(
+            Mode::selected(Some(OsStr::new("0"))).unwrap().identity(),
+            (NAME, LABEL)
+        );
+        assert_eq!(
+            Mode::selected(Some(OsStr::new("1"))).unwrap().identity(),
+            ("linux-laptop-gpu-kg-workspace", "terraphim-fc-workspace")
+        );
+        assert!(Mode::selected(Some(OsStr::new("true"))).is_err());
+    }
 }

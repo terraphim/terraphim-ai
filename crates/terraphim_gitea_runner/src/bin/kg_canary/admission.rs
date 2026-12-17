@@ -8,6 +8,14 @@ use terraphim_gitea_runner::types::Task;
 
 const REPO: &str = "terraphim/terraphim-kg-agents";
 const REF: &str = "refs/heads/task/kg-firecracker-smoke";
+const WORKSPACE_REF: &str = "refs/heads/task/kg-workspace-ci";
+const WORKSPACE_LABEL: &str = "terraphim-fc-workspace";
+const WORKSPACE_COMMANDS: [&str; 4] = [
+    "cargo fmt --all -- --check",
+    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo build --workspace",
+    "cargo test --workspace --lib --no-fail-fast",
+];
 const LIMIT: usize = 64 * 1024;
 const COMMANDS: [&str; 2] = ["bash kg-step build", "bash kg-step test"];
 
@@ -17,17 +25,35 @@ pub fn admit(task: &Task, sha: &str) -> Result<(), &'static str> {
     if task.id <= 0 || sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("invalid task id or operator pin");
     }
-    if !matches_context(&task.context, sha) {
+    if !matches_context(&task.context, sha, REF, &["push"]) {
         return Err("unexpected canary push context");
     }
     let yaml = unpack_workflow(&task.workflow_payload)?;
     check_workflow(&yaml)
 }
 
-fn matches_context(context: &Value, sha: &str) -> bool {
+/// Admit only the pinned, four-step native workspace CI assignment. No task-supplied
+/// command, environment, or credential is returned to the caller.
+pub fn admit_workspace(task: &Task, sha: &str) -> Result<(), &'static str> {
+    if task.id <= 0 || sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid task id or operator pin");
+    }
+    if !matches_context(
+        &task.context,
+        sha,
+        WORKSPACE_REF,
+        &["push", "workflow_dispatch"],
+    ) {
+        return Err("unexpected workspace context");
+    }
+    check_workspace(&unpack_workflow(&task.workflow_payload)?)
+}
+
+fn matches_context(context: &Value, sha: &str, wanted_ref: &str, events: &[&str]) -> bool {
     // Require every supplied alias to agree. In particular, never default a missing
     // event name to push; Gitea's `event` object is just the webhook payload.
-    let (mut repo, mut branch, mut commit, mut push) = (false, false, false, false);
+    let (mut repo, mut branch, mut commit) = (false, false, false);
+    let mut event = None;
     for ctx in std::iter::once(context).chain(context.get("github")) {
         let Some(fields) = ctx.as_object() else {
             return false;
@@ -38,13 +64,22 @@ fn matches_context(context: &Value, sha: &str) -> bool {
                     let name = value.as_str().or_else(|| value.get("full_name")?.as_str());
                     (&mut repo, name == Some(REPO))
                 }
-                "ref" => (&mut branch, value == REF),
+                "ref" => (&mut branch, value == wanted_ref),
                 "sha" | "head_sha" | "headSha" => (
                     &mut commit,
                     value.as_str().is_some_and(|s| s.eq_ignore_ascii_case(sha)),
                 ),
                 "event" if value.is_object() => continue,
-                "event_name" | "eventName" | "event" => (&mut push, value == "push"),
+                "event_name" | "eventName" | "event" => {
+                    let Some(name) = value.as_str() else {
+                        return false;
+                    };
+                    if !events.contains(&name) || event.is_some_and(|other| other != name) {
+                        return false;
+                    }
+                    event = Some(name);
+                    continue;
+                }
                 _ => continue,
             };
             if !matches {
@@ -53,7 +88,7 @@ fn matches_context(context: &Value, sha: &str) -> bool {
             *seen = true;
         }
     }
-    repo && branch && commit && push
+    repo && branch && commit && event.is_some()
 }
 
 fn unpack_workflow(payload: &str) -> Result<Vec<u8>, &'static str> {
@@ -105,6 +140,47 @@ fn check_workflow(yaml: &[u8]) -> Result<(), &'static str> {
         })
     {
         return Err("unexpected canary steps");
+    }
+    Ok(())
+}
+
+// A normalized SingleWorkflow can omit trigger metadata and the timeout, and
+// serialize runs-on as a singleton list. Never silently discard execution directives.
+fn check_workspace(yaml: &[u8]) -> Result<(), &'static str> {
+    use serde_yaml::Value as Yaml;
+    fn only(value: &Yaml, keys: &[&str]) -> bool {
+        value.as_mapping().is_some_and(|map| {
+            map.keys()
+                .all(|k| k.as_str().is_some_and(|s| keys.contains(&s)))
+        })
+    }
+    let workflow: Yaml = serde_yaml::from_slice(yaml).map_err(|_| "invalid workflow YAML")?;
+    if !only(&workflow, &["name", "on", "jobs"]) || !only(&workflow["jobs"], &["build"]) {
+        return Err("unexpected workspace workflow");
+    }
+    let job = &workflow["jobs"]["build"];
+    if !only(job, &["name", "runs-on", "timeout-minutes", "steps"])
+        || job
+            .get("timeout-minutes")
+            .is_some_and(|v| v.as_u64() != Some(15) && v.as_str() != Some("15"))
+    {
+        return Err("unexpected workspace job directives");
+    }
+    let label = &job["runs-on"];
+    if label.as_str() != Some(WORKSPACE_LABEL)
+        && !matches!(label.as_sequence().map(Vec::as_slice), Some([one]) if one.as_str() == Some(WORKSPACE_LABEL))
+    {
+        return Err("unexpected workspace label");
+    }
+    let steps = job["steps"]
+        .as_sequence()
+        .ok_or("missing workspace steps")?;
+    if steps.len() != WORKSPACE_COMMANDS.len()
+        || steps.iter().zip(WORKSPACE_COMMANDS).any(|(step, command)| {
+            !only(step, &["name", "run"]) || step["run"].as_str() != Some(command)
+        })
+    {
+        return Err("unexpected workspace steps");
     }
     Ok(())
 }
@@ -211,6 +287,67 @@ jobs:
             let mut task = task();
             task.workflow_payload = STANDARD.encode(yaml);
             assert!(admit(&task, SHA).is_err());
+        }
+    }
+
+    const WORKSPACE: &str = "name: native-ci
+on:
+  push:
+    branches: [task/kg-workspace-ci]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: terraphim-fc-workspace
+    timeout-minutes: 15
+    steps:
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo build --workspace
+      - run: cargo test --workspace --lib --no-fail-fast
+";
+
+    #[test]
+    fn workspace_accepts_source_and_normalized_dispatch() {
+        let mut t = task();
+        t.context["ref"] = json!(WORKSPACE_REF);
+        t.workflow_payload = STANDARD.encode(WORKSPACE);
+        assert_eq!(admit_workspace(&t, SHA), Ok(()));
+        assert!(admit(&t, SHA).is_err());
+        t.context = json!({"github": {"repository": {"full_name": REPO}, "ref": WORKSPACE_REF,
+            "headSha": SHA.to_uppercase(), "eventName": "workflow_dispatch"}});
+        let normalized = format!("jobs:{}", WORKSPACE.split_once("jobs:").unwrap().1)
+            .replace(WORKSPACE_LABEL, &format!("[{WORKSPACE_LABEL}]"))
+            .replace("    timeout-minutes: 15\n", "")
+            .replace(
+                "run: cargo build --workspace",
+                "name: Build\n        run: |-\n          cargo build --workspace",
+            );
+        t.workflow_payload = STANDARD.encode(gzip(normalized.as_bytes()));
+        assert_eq!(admit_workspace(&t, SHA), Ok(()));
+        t.context["event_name"] = json!("push");
+        assert!(admit_workspace(&t, SHA).is_err());
+    }
+
+    #[test]
+    fn workspace_rejects_unpinned_or_modified_execution() {
+        let mut t = task();
+        t.workflow_payload = STANDARD.encode(WORKSPACE);
+        assert!(admit_workspace(&t, SHA).is_err());
+        t.context["ref"] = json!(WORKSPACE_REF);
+        assert!(admit_workspace(&t, &"f".repeat(40)).is_err());
+        for yaml in [
+            WORKSPACE.replace(WORKSPACE_LABEL, "[terraphim-fc-workspace, other]"),
+            WORKSPACE.replace("  build:", "  other: {}\n  build:"),
+            WORKSPACE.replace("jobs:", "env: {RUSTFLAGS: other}\njobs:"),
+            WORKSPACE.replace("    steps:", "    if: false\n    steps:"),
+            WORKSPACE.replace("timeout-minutes: 15", "timeout-minutes: 1"),
+            WORKSPACE.replace("- run:", "- shell: other\n        run:"),
+            WORKSPACE.replace("- run:", "- uses: extra\n        run:"),
+            WORKSPACE.replace("cargo build --workspace", "cargo test --workspace"),
+            format!("{WORKSPACE}      - run: extra"),
+        ] {
+            t.workflow_payload = STANDARD.encode(yaml);
+            assert!(admit_workspace(&t, SHA).is_err());
         }
     }
 

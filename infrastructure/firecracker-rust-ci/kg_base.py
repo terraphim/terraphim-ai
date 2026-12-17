@@ -149,7 +149,7 @@ def base_files(toolchain):
     return files
 
 
-def build_root(files, tree, disk):
+def build_root(files, tree, disk, mb=ROOT_MB):
     for name in ("dev", "proc", "work", "tmp", "source", "etc", "usr/bin", "usr/lib"):
         (tree / name).mkdir(parents=True, exist_ok=True)
     for dest, src in files.items():
@@ -166,7 +166,7 @@ def build_root(files, tree, disk):
         "usr/bin/cc": "gcc",
     }.items():
         (tree / dest).symlink_to(src)
-    image(tree, disk, ROOT_MB)
+    image(tree, disk, mb)
 
 
 def seed_tree(tree, toolchain, lock, manifest):

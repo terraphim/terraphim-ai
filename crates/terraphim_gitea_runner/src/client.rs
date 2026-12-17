@@ -40,6 +40,19 @@ pub trait GiteaRunnerClient: Send + Sync {
     ) -> Result<UpdateLogResponse>;
 }
 
+/// Body-free failure information for callers with an explicit polling retry policy.
+#[derive(Debug, Clone, Copy)]
+pub enum PollError {
+    /// A request could not be constructed locally.
+    InvalidRequest,
+    /// Connection, timeout or response body transfer failure.
+    Transport,
+    /// Non-success HTTP response (never includes its body).
+    Status(u16),
+    /// Successful HTTP response with an invalid protocol payload.
+    Decode,
+}
+
 /// reqwest-backed [`GiteaRunnerClient`].
 pub struct ReqwestRunnerClient {
     base_url: String,
@@ -81,12 +94,7 @@ impl ReqwestRunnerClient {
         format!("{}/{}/{}", self.base_url, SERVICE, method)
     }
 
-    async fn post<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
-        &self,
-        method: &str,
-        auth: Option<&RunnerState>,
-        body: &Req,
-    ) -> Result<Resp> {
+    fn request(&self, method: &str, auth: Option<&RunnerState>) -> reqwest::RequestBuilder {
         let mut rb = self
             .http
             .post(self.url(method))
@@ -96,7 +104,61 @@ impl ReqwestRunnerClient {
                 .header("x-runner-uuid", &state.uuid)
                 .header("x-runner-token", &state.token);
         }
-        let resp = rb
+        rb
+    }
+
+    /// Declare once, preserving the error category without retaining response bodies.
+    pub async fn declare_once(
+        &self,
+        state: &RunnerState,
+        req: &DeclareRequest,
+    ) -> std::result::Result<DeclareResponse, PollError> {
+        self.poll_once("Declare", state, req).await
+    }
+
+    /// Fetch once, preserving the error category without retaining response bodies.
+    pub async fn fetch_task_once(
+        &self,
+        state: &RunnerState,
+        tasks_version: i64,
+    ) -> std::result::Result<FetchTaskResponse, PollError> {
+        self.poll_once("FetchTask", state, &FetchTaskRequest { tasks_version })
+            .await
+    }
+
+    async fn poll_once<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        state: &RunnerState,
+        body: &Req,
+    ) -> std::result::Result<Resp, PollError> {
+        let response = self
+            .request(method, Some(state))
+            .json(body)
+            .send()
+            .await
+            .map_err(|err| {
+                if err.is_builder() || err.is_redirect() {
+                    PollError::InvalidRequest
+                } else {
+                    PollError::Transport
+                }
+            })?;
+        if !response.status().is_success() {
+            return Err(PollError::Status(response.status().as_u16()));
+        }
+        let bytes = response.bytes().await.map_err(|_| PollError::Transport)?;
+        serde_json::from_slice(&bytes).map_err(|_| PollError::Decode)
+    }
+
+    async fn post<Req: serde::Serialize, Resp: serde::de::DeserializeOwned>(
+        &self,
+        method: &str,
+        auth: Option<&RunnerState>,
+        body: &Req,
+    ) -> Result<Resp> {
+        let resp = self
+            .request(method, auth)
             .json(body)
             .send()
             .await
