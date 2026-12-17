@@ -207,3 +207,31 @@ Replayed each original commit's four Cargo commands, including the historical `-
 1. **Gitea:** use the next genuine KG product change, not another benchmark-only edit. Record existing native push and eligible PR results, exact workflow, compiler, resolved dependency identity, test names, queue, CPU throttling, disk stalls and provider status. With approval, run the same source and checks on the isolated route. First compare guest compilation and IO changes against today's warm native control. Require lower queue-to-finish p95 without skipping any commands. Recheck the recovery and status gates above on the current full suite; the historical fault controls alone are not production evidence.
 2. **GitHub:** [AI pilot 50092708032](https://github.com/terraphim/terraphim-ai/actions/runs/50092708032) ran on `terraphim-ai-laptop-1`, but executes a pinned KG checkout, not the AI repository's own build. The KG hosted workflow is not that self-hosted listener. Match a real build-only workflow on its actual runner, including checkout, toolchain, cache, logs and conclusion. Keep the native listener for provider communication. No release credentials or publishing inside the guest. Do not count hosted minutes, skipped jobs or invalid workflow YAML as self-hosted speed gains.
 3. **No cutover:** require measured provider-specific benefit, equivalent failure and cancellation behavior, verified cleanup, rollback capacity and operator approval. Until then keep the existing Gitea and GitHub routes. No listener retirement or RAM snapshot work.
+
+### R5: scheduling under contention (offline, no migration credit)
+
+**Question.** Does halving guest vCPUs reduce scheduling delays enough to beat the existing four-vCPU guest or native control? No newer KG product revision was available. Use Gitea push 57561 (`704564d`), whose `crates` tree and manifests match main `b8adbe0`. The existing Gitea push and GitHub KG pilot are not interchangeable. The trial deliberately does not introduce another test, workflow dispatch, job label or permanent listener.
+
+**Reproduction.** Use an isolated 0700 installation of the full workspace helpers on `linux-laptop-gpu` alongside `kg_cpu_trial.py` and `kg_pressure.py`, with the same reviewed `revision`, `Cargo.lock`, native dependency cache and verified `kg_workspace` executable. Do not copy provider credentials. The existing Btrfs and JSON guards still apply. Each run clones disposable work, checks all three members compile without dependency compilation, and runs the unchanged full suite including integration and doctests. Dev and test profiles use debug=0, incremental off, four Cargo jobs. Guests retain 4096 MiB and Sync/Writeback. Only the offline caller selects two vCPUs; provider code still defaults to four.
+
+From that directory run a fresh transient unit for each ARM (`native fc2 fc4`, `fc2 fc4 native`, `fc4 native fc2` in that order). Set `umask 077` and save stdout to a new local file per invocation. Abort on failure. Do not flush host caches, discard slow samples or run legs concurrently.
+
+```sh
+systemd-run --user --same-dir --wait --pipe --collect -p CPUQuota=400% \
+  -p MemoryMax=7G -p TasksMax=256 -p RuntimeMaxSec=300 -p UMask=0077 \
+  /usr/bin/python3 -B -s kg_cpu_trial.py "$ARM"
+```
+
+Compare `sha`, `lock` and `result.cases` with `python3 -B kg_full_verify.py 57561 native clean` on the operator side. Check both guest layer keys against R4. `elapsed_us` bounds the replay, excluding lock wait and systemd startup. `usage_usec` is aggregate CPU, not wall time. PSI `some` tracks intervals with at least one stalled task; CPU and I/O stalls can overlap useful work and are not additive. The host sees VMM threads, not the guest's internal scheduler. Missing `io.stat` means unknown bytes, not zero. Peak memory is for the entire transient unit. No performance data is sent to the provider.
+
+**Result (2026-12-17, 8 physical cores / 16 logical CPUs).** All nine completed in separate transient units with identical named cases to push 57561, unchanged lock and guest R4 keys, no guest restores and no extra dependency builds. No provider assignments, no code mutations and no cache provisioning. All samples retained.
+
+| Replay | Block 1 s | Block 2 s | Block 3 s | Median s | Median CPU s | Peak GiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Native | 16.230 | 7.733 | 6.261 | 7.733 | 14.848 | 1.27 |
+| Guest 2 vCPUs | 28.062 | 21.288 | 12.341 | 21.288 | 25.051 | 2.18 |
+| Guest 4 vCPUs | 22.983 | 18.509 | 47.780 | 22.983 | 25.310 | 2.23 |
+
+Native won each block. Four vCPUs beat two in the first two blocks. The median reversal is not sufficient reason to change defaults: two vCPUs still had four Cargo workers and load changed sharply. No guest unit reported CPU throttling; the final native unit had six throttled periods. Host contention is distinct from quota enforcement. In block 3 the four-vCPU replay spent 47.150 s in the VM driver interval, with 13.501 s host I/O PSI some and 2.883 s unit I/O PSI some, versus 0.506/0.213 s and 0.513/0.178 s for the first two four-vCPU runs. The live transcript had already reached `KG_DONE test 0` before completion. This is correlation, not proof that the stop phase caused the delay. Block-device bytes were unavailable.
+
+**Decision:** retain four vCPUs and native provider routing. Neither increasing the CPU quota nor switching to two vCPUs is supported by these data. Next capture monotonic boundaries for build, guest sync/unmount, paused disk clone and fsync, resume, test and clean stop together with per-phase pressure on the next actual KG change. Preserve sync, unmount, disk integrity and recovery checks. Do not infer a provider latency improvement from this offline study.

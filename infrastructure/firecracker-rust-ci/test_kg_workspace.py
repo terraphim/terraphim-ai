@@ -38,6 +38,18 @@ class WorkspaceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evidence(bad, False)
 
+    def test_offline_vcpu_profile(self):
+        from kg_workspace import execute, machine_config
+
+        self.assertEqual(machine_config(), {"vcpu_count": 4, "mem_size_mib": 4096})
+        self.assertEqual(machine_config(2), {"vcpu_count": 2, "mem_size_mib": 4096})
+        for value in (False, 2.0, 0, 8):
+            with self.assertRaises(ValueError):
+                machine_config(value)
+        for warm, full in ((True, True), (True, False), (False, False)):
+            with self.assertRaisesRegex(ValueError, "offline full"):
+                execute(None, warm, {}, full=full, vcpus=2)
+
     def test_revision_is_not_an_expression_or_option(self):
         for ref in ("HEAD", "--help", "0" * 39, "x" * 40):
             with self.assertRaises(ValueError):
