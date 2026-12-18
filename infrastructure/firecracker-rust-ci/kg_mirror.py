@@ -179,7 +179,7 @@ def _server(data, fd, item):
             if server.poll() is None:
                 server.terminate()
                 try:
-                    server.wait(timeout=35)
+                    server.wait(timeout=90)  # Filer can still be draining large reads.
                 except subprocess.TimeoutExpired:
                     server.kill()
                     raise

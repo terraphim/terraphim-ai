@@ -1,4 +1,4 @@
-"""GET-only comparison of same-revision ACP native push and shadow dispatch or push."""
+"""GET-only comparison of same-revision ACP native and shadow runs."""
 
 import argparse
 from http.client import HTTPException
@@ -85,15 +85,25 @@ def shadow_log(log, run, sha, *, source=None):
         tests=137 if source is None else source["tests"],
         ignored=0,
         digest=DIGEST if source is None else source["digest"],
-        mode="same" if source is None else "source",
-        workspace_builds=0 if source is None else 8,
         dependency_builds=0,
     )
     require(
-        type(report) is dict and report.keys() == expected.keys() | {"boot", "total_s"},
+        type(report) is dict
+        and report.keys()
+        == expected.keys() | {"boot", "total_s", "mode", "workspace_builds"},
         "invalid result schema",
     )
     expect(report, **expected)
+    if source is None:
+        expect(report, mode="same", workspace_builds=0)
+    elif report["mode"] == "selective":
+        builds = report["workspace_builds"]
+        require(
+            type(builds) is int and 0 <= builds <= 8, "invalid selective build count"
+        )
+    else:
+        require(report["mode"] in ("generation", "source"), "invalid push mode")
+        expect(report, workspace_builds=8)
     require(
         re.fullmatch(
             r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
@@ -111,8 +121,13 @@ def shadow_log(log, run, sha, *, source=None):
     return report
 
 
-def assignment(get, run_id, sha, runner, *, native, push=False):
-    branch = PUSH_BRANCH if push else BRANCH
+def assignment(get, run_id, sha, runner, *, native, push=False, main=False):
+    if main:
+        branch = "main"
+        event = "workflow_dispatch" if native else "push"
+    else:
+        branch = PUSH_BRANCH if push else BRANCH
+        event = "push" if native or push else "workflow_dispatch"
     path = f"actions/runs/{run_id}"
     run = get(path)
     expect(run["repository"], full_name=REPO)
@@ -124,7 +139,7 @@ def assignment(get, run_id, sha, runner, *, native, push=False):
         run_attempt=1,
         head_sha=sha,
         head_branch=branch,
-        event="push" if native or push else "workflow_dispatch",
+        event=event,
         path=f"{workflow}.yml@refs/heads/{branch}",
         **passed,
     )
@@ -154,23 +169,29 @@ def assignment(get, run_id, sha, runner, *, native, push=False):
     return job["id"]
 
 
-def observe(get, native_run, shadow_run, sha, runner_id, *, push=False):
-    require(type(push) is bool, "invalid push selection")
+def observe(get, native_run, shadow_run, sha, runner_id, *, push=False, main=False):
+    require(
+        type(push) is bool and type(main) is bool and not (push and main),
+        "invalid verification mode",
+    )
+    source_mode = push or main
     for value in (native_run, shadow_run, runner_id):
         require(type(value) is int and 0 < value < 10**16, "invalid ID")
     require(native_run != shadow_run and runner_id != 31, "duplicate identity")
     require(re.fullmatch("[0-9a-f]{40}", sha), "expected full SHA")
-    native = assignment(get, native_run, sha, 31, native=True, push=push)
-    shadow = assignment(get, shadow_run, sha, runner_id, native=False, push=push)
+    native = assignment(get, native_run, sha, 31, native=True, push=push, main=main)
+    shadow = assignment(
+        get, shadow_run, sha, runner_id, native=False, push=push, main=main
+    )
     require(native != shadow, "duplicate job")
-    cases = native_log(get(f"actions/jobs/{native}/logs", text=True), push=push)
-    if not push:
+    cases = native_log(get(f"actions/jobs/{native}/logs", text=True), push=source_mode)
+    if not source_mode:
         expect(cases, tests=137, ignored=0, digest=DIGEST)
     result = shadow_log(
         get(f"actions/jobs/{shadow}/logs", text=True),
         shadow_run,
         sha,
-        source=cases if push else None,
+        source=cases if source_mode else None,
     )
     expect(result, **cases)
     return dict(
@@ -190,10 +211,16 @@ def main():
     parser.add_argument("shadow_run", type=int)
     parser.add_argument("sha")
     parser.add_argument("runner_id", type=int)
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--push",
         action="store_true",
         help="compare two source pushes on task/acp-fc-auto",
+    )
+    modes.add_argument(
+        "--main",
+        action="store_true",
+        help="compare native manual dispatch with shadow push on main",
     )
     args = parser.parse_args()
     kg_shadow.BASE = f"https://git.terraphim.cloud/api/v1/repos/{REPO}/"

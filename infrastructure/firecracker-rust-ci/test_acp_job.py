@@ -42,6 +42,45 @@ class JobTests(unittest.TestCase):
             set(json.loads(rows[-1].removeprefix("ACP_RESULT "))), set(job.PUBLIC)
         )
 
+    def test_generation_binding_is_verified_but_not_published(self):
+        import acp_generation as gen
+
+        key, other_key = "1" * 64, "2" * 64
+        proofs = {key: "3" * 64, other_key: "4" * 64}
+        report = dict(
+            self.report,
+            sha="a" * 40,
+            mode="generation",
+            workspace_builds=8,
+            generation=key,
+            generation_proof=proofs[key],
+            binding=job.fingerprint(dict(base="local", generation=proofs[key])),
+        )
+        with (
+            patch.object(job, "source_route", return_value=False),
+            patch.object(job, "binding", return_value="local"),
+            patch.object(gen, "proof", side_effect=proofs.__getitem__) as lookup,
+        ):
+            rows, steps = [], []
+            self.assertTrue(job.append(report, rows, steps))
+            lookup.assert_called_once_with(key)
+            public = json.loads(rows[-1].removeprefix("ACP_RESULT "))
+            self.assertEqual(public, {k: report[k] for k in job.PUBLIC})
+            self.assertTrue(
+                {"generation", "generation_proof", "binding"}.isdisjoint(public)
+            )
+            self.assertEqual(len(steps), 4)
+
+            for change in (
+                dict(generation=other_key),
+                dict(generation_proof=proofs[other_key]),
+                dict(binding="local"),
+            ):
+                rows, steps = [], []
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    job.append(report | change, rows, steps)
+                self.assertEqual((rows, steps), ([], []))
+
     def test_reject_drift_before_reporting_any_step(self):
         with patch.object(job, "binding", return_value="local"):
             for key, value in dict(

@@ -6,6 +6,7 @@ import re
 
 import acp_pretest as p
 import acp_source
+import acp_select
 from acp_listener import REVISION
 from acp_native import STEPS
 from kg_base import require, sha
@@ -47,9 +48,13 @@ def binding(revision=REVISION, *, main=False):
     key = dict(schema="acp-pretest-v1", parent=parent, script=sha(p.SCRIPT))
     if revision != REVISION:
         require(acp_source.valid(revision), "bad source revision")
+        p.select("same", key)
+        _, proof = a.w.private_json(p.PROOF)
         return fingerprint(
             dict(
                 recipe=key,
+                checkpoint=proof,
+                selector=sha(acp_select.SCRIPT),
                 revision=revision,
                 base=acp_source.RELEASE if main else acp_source.BASE,
                 main=main,
@@ -67,9 +72,13 @@ def validate(report, run, revision):
         and re.fullmatch(r"[1-9][0-9]{0,15}", run),
         "invalid assignment",
     )
+    generated = report.get("mode") == "generation"
+    extra = {"generation", "generation_proof"} if generated else set()
     require(
         set(report)
-        == set(PUBLIC) | {"binding", "cleanup", "phases", "seconds", "validation_ms"},
+        == set(PUBLIC)
+        | extra
+        | {"binding", "cleanup", "phases", "seconds", "validation_ms"},
         "unexpected fields",
     )
     source = revision != REVISION
@@ -80,15 +89,23 @@ def validate(report, run, revision):
             and re.fullmatch("[0-9a-f]{64}", report["digest"]),
             "invalid source inventory",
         )
+        require(report["mode"] in ("generation", "selective"), "invalid ACP mode")
+        count = report["workspace_builds"]
+        require(
+            type(count) is int
+            and 0 <= count <= 8
+            and (report["mode"] == "selective" or count == 8),
+            "invalid ACP compilation count",
+        )
     expect(
         report,
         run=run,
         sha=revision,
-        mode="source" if source else "same",
+        mode=report["mode"] if source else "same",
         tests=report["tests"] if source else 137,
         ignored=0,
         digest=report["digest"] if source else p.SUITES["same"],
-        workspace_builds=8 if source else 0,
+        workspace_builds=report["workspace_builds"] if source else 0,
         dependency_builds=0,
         cleanup=True,
     )
@@ -104,7 +121,7 @@ def validate(report, run, revision):
             type(report[k]) in (int, float) and math.isfinite(report[k])
             for k in ("seconds", "total_s", "validation_ms")
         )
-        and 0 < report["seconds"] <= report["total_s"] <= 180
+        and 0 < report["seconds"] <= report["total_s"] <= (540 if source else 180)
         and 0 <= report["validation_ms"] <= report["total_s"] * 1000,
         "invalid time",
     )
@@ -120,7 +137,14 @@ def validate(report, run, revision):
         "invalid guest timings",
     )
     main = source and source_route(run, revision)
-    require(report["binding"] == binding(revision, main=main), "stale evidence")
+    expected = binding(revision, main=main)
+    if generated:
+        import acp_generation as gen
+
+        proof = gen.proof(report["generation"])
+        require(report["generation_proof"] == proof, "generation changed")
+        expected = fingerprint(dict(base=expected, generation=proof))
+    require(report["binding"] == expected, "stale evidence")
 
 
 def execute(run, revision, folder):
@@ -136,6 +160,8 @@ def execute(run, revision, folder):
         result = p.run("same", evidence=folder)
     else:
         result = p.run("control", evidence=folder, revision=revision, main=main)
+    if result["mode"] == "generation":
+        before = fingerprint(dict(base=before, generation=result["generation_proof"]))
     report = dict(result, run=run, sha=revision, binding=before, cleanup=True)
     validate(report, run, revision)
     return report

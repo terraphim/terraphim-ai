@@ -151,7 +151,7 @@ class ActiveTests(unittest.TestCase):
             self.assertNotIn(arg, cmd)
         for prop in (
             "KillMode=control-group",
-            "RuntimeMaxSec=180",
+            "RuntimeMaxSec=540",
             "Restart=no",
             "LimitFSIZE=4G",
             "StandardOutput=null",

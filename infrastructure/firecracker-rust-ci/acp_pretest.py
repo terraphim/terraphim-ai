@@ -1,6 +1,7 @@
 """Pinned ACP pre-test benchmark. No provider registration or network in the VM."""
 
 import argparse
+from contextlib import ExitStack
 import hmac
 import json
 import os
@@ -117,24 +118,42 @@ def run(mode, *, evidence=None, revision=None, main=False):
         baseline = usage()
         check(baseline, baseline)
     validation_ms = round((time.monotonic() - start) * 1000, 3)
-    with tempfile.TemporaryDirectory(dir=RUN) as folder:
+
+    def guard():
+        # Reserve 30s for the lock and 30s for cleanup and delivery.
+        require(time.monotonic() - start < 480, "ACP cumulative deadline")
+        check(baseline, usage())
+
+    plan = None
+    generation = None
+    with tempfile.TemporaryDirectory(dir=RUN) as folder, ExitStack() as layers:
         tmp = Path(folder)
         live = tmp / "live.ext4"
-        subprocess.run(
-            ["/usr/bin/cp", "--reflink=always", source, live], check=True, timeout=15
-        )
-        live.chmod(0o600)
         if revision is None:
             inputs(tmp / "input", mode)
         else:
+            import acp_generation as gen
+            import acp_select
             import acp_source
 
             tree = tmp / "input"
             tree.mkdir()
-            shutil.copyfile(SCRIPT, tree / "init")
-            (tree / "mode").write_text("control\n")
-            acp_source.fetch(tmp, revision, tree / "src", main=main)
-            check(baseline, usage())
+            src = tree / "src"
+            acp_source.fetch(tmp, revision, src, main=main)
+            guard()
+            if gen.manifest_key(src) == gen.manifest_key(a.BASE / "src"):
+                source = select("same", key)
+                plan = acp_select.prepare(tree, a.BASE / "src")
+            else:
+                source, generation = layers.enter_context(gen.ensure(src, guard=guard))
+                shutil.copyfile(SCRIPT, tree / "init")
+                (tree / "mode").write_text("control\n")
+            guard()
+            require(source.stat().st_size == 3 << 30, "wrong ACP disk geometry")
+        subprocess.run(
+            ["/usr/bin/cp", "--reflink=always", source, live], check=True, timeout=15
+        )
+        live.chmod(0o600)
         phase = "prepare" if mode == "prepare" else "test"
         if evidence is None:
             result, text = a.launch(tmp, phase, RUN / f"{mode}.log")
@@ -144,14 +163,17 @@ def run(mode, *, evidence=None, revision=None, main=False):
                 phase,
                 evidence / "guest.log",
                 timeout=120,
-                guard=lambda: check(baseline, usage()),
+                guard=guard,
             )
             require(
                 "Finished `dev` profile [optimized]" in text
                 and "Finished `test` profile [optimized]" in text,
                 "profile drift",
             )
-        tests = check_builds(text, mode)
+        if plan is not None:
+            result.update(acp_select.check(text, plan))
+        else:
+            tests = check_builds(text, mode)
         if mode == "prepare":
             live.chmod(0o400)
             live.rename(DISK)
@@ -160,7 +182,9 @@ def run(mode, *, evidence=None, revision=None, main=False):
                     dict(key=key, identity=disk_identity(DISK), sha256=sha(DISK)), out
                 )
         elif revision is not None:
-            result.update(source_inventory(tests))
+            if plan is None:
+                result.update(source_inventory(tests))
+                guard()
         else:
             label = "same" if mode == "same" else "changed"
             native = (RUN / f"{label}-4.log").read_text()
@@ -170,10 +194,14 @@ def run(mode, *, evidence=None, revision=None, main=False):
                 "native inventory drift",
             )
             result.update(suite)
+    if generation is not None:
+        result.update(generation=generation, generation_proof=gen.proof(generation))
     return dict(
-        mode="source" if revision is not None else mode,
+        mode=("selective" if plan is not None else "generation")
+        if revision is not None
+        else mode,
         validation_ms=validation_ms,
-        workspace_builds=len(MODES[mode]),
+        workspace_builds=result.pop("workspace_builds", len(MODES[mode])),
         dependency_builds=0,
         total_s=round(time.monotonic() - start, 3),
         **result,

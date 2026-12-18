@@ -109,12 +109,12 @@ def push_pair(*, dedup=False, extra=0):
 
 
 class ObserverTests(unittest.TestCase):
-    def verify_pair(self, records, *, push=True):
+    def verify_pair(self, records, *, push=True, main=False):
         def get(path, *, text=False):
             self.assertEqual(text, path.endswith("/logs"))
             return records[path]
 
-        return v.observe(get, 122, 123, SHA, 53, push=push)
+        return v.observe(get, 122, 123, SHA, 53, push=push, main=main)
 
     def test_source_push_baseline_dedup_and_growth(self):
         for dedup, extra in ((False, 0), (True, 0), (True, 2), (False, 1)):
@@ -125,6 +125,99 @@ class ObserverTests(unittest.TestCase):
                 self.assertEqual({k: result[k] for k in report}, report)
                 self.assertEqual(
                     (result["native_job"], result["shadow_job"]), (455, 456)
+                )
+
+    def test_main_manual_native_and_shadow_push(self):
+        records, report = push_pair(dedup=True, extra=2)
+        native = records["actions/runs/122"]
+        shadow = records["actions/runs/123"]
+        native.update(
+            event="workflow_dispatch", head_branch="main", path="ci.yml@refs/heads/main"
+        )
+        shadow.update(
+            event="push", head_branch="main", path="acp-shadow.yml@refs/heads/main"
+        )
+
+        def verify():
+            return self.verify_pair(records, push=False, main=True)
+
+        for mode, builds in (("generation", 8), ("selective", 2), ("source", 8)):
+            row = report | dict(mode=mode, workspace_builds=builds)
+            records["actions/jobs/456/logs"] = log(
+                shadow_rows()[0] + ["ACP_RESULT " + json.dumps(row)]
+            )
+            result = verify()
+            self.assertEqual({k: result[k] for k in row}, row)
+        for record, key, wrong in (
+            (native, "event", "push"),
+            (shadow, "event", "workflow_dispatch"),
+            (native, "head_branch", v.PUSH_BRANCH),
+            (shadow, "head_branch", v.BRANCH),
+            (native, "head_sha", "a" * 40),
+            (shadow, "path", "ci.yml@refs/heads/main"),
+            (records["actions/runs/122/jobs"]["jobs"][0], "runner_id", 53),
+            (records["actions/runs/123/jobs"]["jobs"][0], "runner_id", 31),
+        ):
+            old = record[key]
+            record[key] = wrong
+            with self.subTest(key=key, wrong=wrong), self.assertRaises(ValueError):
+                verify()
+            record[key] = old
+        records["actions/jobs/455/logs"] = records["actions/jobs/455/logs"].replace(
+            "test dedup_0 ...", "test other_case ..."
+        )
+        with self.assertRaises(ValueError):
+            verify()
+
+    def test_main_and_push_rejected_before_read(self):
+        with self.assertRaises(ValueError):
+            v.observe(self.fail, 122, 123, SHA, 53, push=True, main=True)
+
+    def test_push_build_modes(self):
+        records, report = push_pair(dedup=True)
+        for mode, valid in (
+            ("selective", range(9)),
+            ("generation", (8,)),
+            ("source", (8,)),
+        ):
+            for builds in (-1, *range(10), False, True, 8.0, "8"):
+                row = report | dict(mode=mode, workspace_builds=builds)
+                records["actions/jobs/456/logs"] = log(
+                    shadow_rows()[0] + ["ACP_RESULT " + json.dumps(row)]
+                )
+                with self.subTest(mode=mode, builds=builds):
+                    if type(builds) is int and builds in valid:
+                        self.assertEqual(self.verify_pair(records)["mode"], mode)
+                    else:
+                        with self.assertRaises(ValueError):
+                            self.verify_pair(records)
+            for change in (
+                dict(dependency_builds=1),
+                dict(dependency_builds=False),
+                dict(digest=v.DIGEST),
+                dict(tests=137),
+            ):
+                row = report | dict(mode=mode, workspace_builds=8) | change
+                records["actions/jobs/456/logs"] = log(
+                    shadow_rows()[0] + ["ACP_RESULT " + json.dumps(row)]
+                )
+                with (
+                    self.subTest(mode=mode, change=change),
+                    self.assertRaises(ValueError),
+                ):
+                    self.verify_pair(records)
+
+    def test_dispatch_rejects_push_modes(self):
+        commands, report = shadow_rows()
+        for mode in ("selective", "generation", "source"):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                v.shadow_log(
+                    log(
+                        commands
+                        + ["ACP_RESULT " + json.dumps(report | dict(mode=mode))]
+                    ),
+                    123,
+                    SHA,
                 )
 
     def test_push_rejects_dispatch_and_mismatched_refs(self):

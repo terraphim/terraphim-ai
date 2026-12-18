@@ -19,7 +19,7 @@ from kg_workspace import fingerprint
 HERE = HOME / ".local/share/acp-r19"
 KG = HOME / ".local/share/terraphim-kg-shared"
 STATE = HOME / ".local/state/terraphim-acp-shadow"
-BUDGET = 215
+BUDGET = 565
 WorkerFailed = records.WorkerFailed
 Uncertain = records.Uncertain
 
@@ -47,7 +47,7 @@ def _command(binding, attempt):
         *(
             f"--property={item}"
             for item in (
-                "RuntimeMaxSec=180",
+                "RuntimeMaxSec=540",
                 "TimeoutStartSec=15",
                 "TimeoutStopSec=15",
                 "KillMode=control-group",
