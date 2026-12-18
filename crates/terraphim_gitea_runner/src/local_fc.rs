@@ -151,6 +151,40 @@ fn invalid_request(reason: impl std::fmt::Display) -> RunnerError {
     RunnerError::Execution(format!("invalid {SCHEMA_VERSION} request: {reason}"))
 }
 
+/// Normalize any workflow step name into `fcctl-ci-v1`'s `[A-Za-z0-9_.-]` (1..=64) contract.
+pub fn sanitize_step_name(index: usize, raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.') {
+            out.push(ch);
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('-');
+            prev_sep = true;
+        }
+        if out.len() >= 56 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches(['-', '.', '_']);
+    if trimmed.is_empty() {
+        return format!("step-{}", index + 1);
+    }
+    if trimmed == raw && raw.len() <= 64 {
+        return trimmed.to_string();
+    }
+    let suffix = format!("-{}", index + 1);
+    let max_head = 64usize.saturating_sub(suffix.len());
+    let head = &trimmed[..trimmed.len().min(max_head)];
+    let head = head.trim_end_matches(['-', '.', '_']);
+    if head.is_empty() {
+        format!("step-{}", index + 1)
+    } else {
+        format!("{head}{suffix}")
+    }
+}
+
 /// Build and validate a request. Nothing is spawned when this fails.
 pub fn build_request(
     cfg: &LocalFcConfig,
@@ -199,8 +233,9 @@ pub fn build_request(
         tool_profile: cfg.tool_profile.clone(),
         steps: steps
             .iter()
-            .map(|step| GuestStep {
-                name: step.name.clone(),
+            .enumerate()
+            .map(|(index, step)| GuestStep {
+                name: sanitize_step_name(index, &step.name),
                 command: step.command.clone(),
                 phase: classify_phase(&step.command),
             })
@@ -609,5 +644,29 @@ mod tests {
         assert!(rejection(&oversized, true).contains("exceeds"));
         oversized.truncate(MAX_REPORT_BYTES);
         validate_report(&oversized, true).expect("a report at the bound is accepted");
+    }
+
+    #[test]
+    fn sanitizes_workflow_step_names_for_fcctl_contract() {
+        let cases = [
+            (0, "fmt", "fmt"),
+            (
+                1,
+                "cargo clippy --workspace --all-targets -- -D warnings && echo done/ok",
+                "cargo-clippy-workspace-all-targets-D-warnings-echo-done-2",
+            ),
+            (2, "!!!", "step-3"),
+            (3, "build_step.v1", "build_step.v1"),
+        ];
+        for (idx, raw, expected) in cases {
+            let clean = sanitize_step_name(idx, raw);
+            assert_eq!(clean, expected, "raw={raw:?}");
+            assert!(!clean.is_empty() && clean.len() <= 64);
+            assert!(
+                clean
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+            );
+        }
     }
 }
