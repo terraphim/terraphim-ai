@@ -93,17 +93,22 @@ def evidence(text, bake):
     )
 
 
-def trial(bake, seed=None):
+def recipe():
+    return core.key(SCRIPT, REVISION, dict(INPUTS, prefix=PREFIX, wasm=WASM))
+
+
+def trial(bake, seed=None, *, evidence_dir=None):
     require(bake or seed is None, "seed is for provisioning only")
     return core.run_candidate(
         bake,
-        lambda: core.key(SCRIPT, REVISION, dict(INPUTS, prefix=PREFIX, wasm=WASM)),
+        recipe,
         SCRIPT,
         lambda tmp: prepare(tmp, seed),
         evidence,
         zed_suite.compare,
         zed_suite.NATIVE,
         marker="zed",
+        evidence_dir=evidence_dir,
     )
 
 

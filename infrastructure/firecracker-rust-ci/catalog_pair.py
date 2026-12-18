@@ -98,6 +98,7 @@ class Pair:
     inventory: str
     layer: bool = False
     auto: bool = False
+    native_workflow: str = "native-ci"
 
     def select(self, layer, auto_sha):
         if auto_sha is None:
@@ -141,7 +142,7 @@ class Pair:
 
     def assignment(self, run, jobs, rid, runner, *, shadow, layer=False, auto_sha=None):
         route = self.select(layer, auto_sha)
-        workflow = self.project + "-shadow" if shadow else "native-ci"
+        workflow = self.project + "-shadow" if shadow else self.native_workflow
         expect(run["repository"], full_name=self.repo)
         expect(
             run,

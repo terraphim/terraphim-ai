@@ -16,13 +16,56 @@ from kg_shared_runner import private_dir
 # Installed path, never the provider payload or environment, selects the lane.
 BASE = HOME / ".local/share/fc-r25"
 META = Path(__file__).resolve().parent == BASE / "meta3"
-PROJECT = "meta" if META else "catalog"
-HERE = BASE / ("meta3" if META else "pilot")
+ZED_HOME = HOME / ".local/share/fc-r29/final"
+ZED = Path(__file__).resolve().parent == ZED_HOME
+PROJECT = "zed" if ZED else ("meta" if META else "catalog")
+HERE = ZED_HOME if ZED else BASE / ("meta3" if META else "pilot")
 STATE = HOME / f".local/state/terraphim-{PROJECT}-shadow"
 KG = HOME / ".local/share/terraphim-kg-shared"
 ACP = HOME / ".local/share/acp-r19"
 WorkerFailed = records.WorkerFailed
 Uncertain = records.Uncertain
+
+
+def _private_attempt(folder):
+    for path in (folder.parent.parent, folder.parent, folder):
+        private_dir(path)
+
+
+def _log(folder, *, durable=False):
+    _private_attempt(folder)
+    path = folder / "guest.log"
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(fd)
+        require(
+            info.st_mode == 0o100600
+            and info.st_uid == os.getuid()
+            and info.st_nlink == 1
+            and 0 < info.st_size < 16 << 20,
+            "unsafe shadow guest log",
+        )
+        data = file.read(16 << 20)
+        if durable:
+            # Persist evidence before the supervisor publishes completion.
+            os.fsync(fd)
+            records._sync(folder)
+        after = path.lstat()
+        require(
+            len(data) == info.st_size
+            and os.path.samestat(info, after)
+            and after.st_ctime_ns == info.st_ctime_ns,
+            "shadow guest log changed",
+        )
+    return data
+
+
+def job_module():
+    if ZED:
+        import zed_job as job
+    else:
+        import catalog_job as job
+    return job
 
 
 def _command(binding, attempt):
@@ -45,19 +88,19 @@ def _command(binding, attempt):
 
 
 def _worker(run, revision, tid, attempt):
-    import catalog_job
+    job = job_module()
 
     folder, binding = active._assignment(STATE, run, revision, tid)
     records._start(folder, binding, attempt)
     # small_trial owns the JSON lock. Only a definite execution failure may be
     # delivered as failure; validation or claim drift leaves the outcome unknown.
     try:
-        report = catalog_job.execute(run, revision, folder / "started")
+        report = job.execute(run, revision, folder / "started")
     except Exception:
         report = None
     else:
         require(isinstance(report, dict), "invalid Shadow execution report")
-        catalog_job.validate(report, run, revision)
+        job.validate(report, run, revision)
     require(
         active._assignment(STATE, run, revision, tid) == (folder, binding),
         "Shadow handoff changed",
@@ -68,9 +111,7 @@ def _worker(run, revision, tid, attempt):
 
 
 def _validate(report, run, revision):
-    from catalog_job import validate
-
-    validate(report, run, revision)
+    job_module().validate(report, run, revision)
 
 
 def _run(run, revision, tid, *, submit):

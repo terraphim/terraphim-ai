@@ -900,3 +900,40 @@ is restricted to the original R29 receipt. The verified final disk digest is
 Keep `ZED_EVIDENCE_DIR` private (policy.log, bake.log, guest.log). Before
 routing, prove a workflow-only child of the policy revision and compare a
 live shadow push with same-SHA native CI. Retain native fallback.
+
+### R30: Zed repository shadow deployed on linux-laptop-gpu
+
+Gitea #55 `linux-laptop-gpu-zed-shadow` is enabled for `terraphim/zed-terraphim`
+only. `task/zed-fc-shadow` at `930eb894abe8d9ab4ec1e6da22bc16e41f163a7a`
+adds one reviewed workflow to R29 `9111ad3`. `zed_source.verify` checked the
+single parent, exact file addition, mode, blob, SHA-256 and all 69 parent
+files against the sealed source. No change to main `07924fb`, release or
+native CI. No automatic intake, layer branch or arbitrary provider step.
+
+| Event | Native #31 | Shadow #55 | Job seconds native / shadow | Including queue | Guest |
+| --- | --- | --- | --- | --- | --- |
+| Push | 57753 | 57754 | 5 / 5 | 7 / 7 | 3.073s |
+| Dispatch | 57755 | 57756 | 5 / 5 | 6 / 8 | 2.921s |
+
+Two different boots, 75 named Rust cases, empty doctest harness, 34 Python
+packaging tests, both architecture guards and no compilation on either side.
+Both guest hashes match the same-SHA native 357893-byte artifact checked
+separately on the laptop. Equal warm job times, no provider speedup shown.
+The two saved completions passed recovery validation without starting VMs;
+this is not an interruption drill. Run `python3 -B -s zed_pair.py 57753 57754 55 GUEST_LOG`
+or use `57755 57756 55` with the dispatch guest log. Keep `ZED_PAIR_FIXTURES`
+(push and workflow_dispatch), `ZED_REPO` (Git objects) and R29 logs private.
+
+Install only in `~/.local/share/fc-r29/final`. Keep the R29 disk, receipt,
+`native.log`, `zed-guest.sh`, `zed_suite.py`; install the updated `zed_trial.py`,
+`zed_source.py`, `zed_job.py`, shared `catalog_active.py` and `catalog_listener.py`.
+Use the matching `acp_trial.py` **and** `acp-guest.sh`, Core trial, bake,
+source and suite modules and small trial and suite helpers in this directory.
+Use the service PYTHONPATH for the other dependencies. Check `zed_job.binding()`
+and `catalog_listener.worker.ZED` before startup. Preserve the private state
+`~/.local/state/terraphim-zed-shadow`, registration and `pin.json` binding
+runner 55 to the workflow child. Do not register again. The listener and
+supervised worker select the job implementation by installation path, never
+from task data. Catalog and Meta installations were not replaced. To withdraw,
+stop new pilot submissions, drain `terraphim-zed-shadow.service`, check claims
+and handoffs and disable only this unit. Preserve unresolved evidence.

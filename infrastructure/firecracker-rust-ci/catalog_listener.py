@@ -12,8 +12,6 @@ import time
 from acp_listener import CLAIM, clear_claim, exclusive, positive, reserve, update
 from checkpoint_preflight import check_mount, command
 import catalog_active as worker
-import small_layer
-import small_auto
 import kg_handoff as handoff
 from kg_base import HOME, require
 from kg_compare import now, rpc, validate_plan
@@ -24,7 +22,11 @@ from kg_workspace import private_json
 HERE, STATE = worker.HERE, worker.STATE
 PIN = HERE / "pin.json"
 PROJECT = worker.PROJECT
-if worker.META:
+if worker.ZED:
+    from zed_source import REVISION
+
+    REPO = "terraphim/zed-terraphim"
+elif worker.META:
     from meta_source import REVISION
 
     REPO = "terraphim/meta-skill"
@@ -35,7 +37,11 @@ NAME = f"linux-laptop-gpu-{PROJECT}-shadow"
 LABEL = f"terraphim-{PROJECT}-shadow"
 DECLARE = dict(version=f"{PROJECT}-shadow-1", labels=[LABEL])
 REF = f"refs/heads/task/{PROJECT}-fc-shadow"
-STEP = f"python3 -B -s small_trial.py {PROJECT}"
+STEP = (
+    "python3 -B -s zed_trial.py"
+    if worker.ZED
+    else f"python3 -B -s small_trial.py {PROJECT}"
+)
 
 
 def identity(runner):
@@ -58,12 +64,17 @@ def load_pin(path, runner):
 
 
 AUTO_REF = f"refs/heads/task/{PROJECT}-fc-auto"
-LAYER_SHA = small_layer.PINS[PROJECT]["workflow"]
+if not worker.ZED:
+    import small_layer
+    import small_auto
+
+    LAYER_SHA = small_layer.PINS[PROJECT]["workflow"]
 
 
 def route(revision):
     if revision == REVISION:
         return REF, STEP
+    require(not worker.ZED, "unapproved Zed assignment")
     if revision == LAYER_SHA:
         return (
             f"refs/heads/task/{PROJECT}-fc-layer",
@@ -76,6 +87,7 @@ def route(revision):
 def check_pin(pin, runner, revision):
     base = load_pin(pin, runner)
     if revision != base:
+        require(not worker.ZED, "unapproved Zed pin")
         doc, _ = private_json(pin.with_name("layer.json"))
         require(
             set(doc) == {"runner_id", "sha"},
@@ -165,10 +177,8 @@ def result_rows(report, revision=REVISION):
             ["WorkerFailed; no verified exit: " + step],
             [dict(id=0, result=0, logIndex=0, logLength=1)],
         )
-    from catalog_job import public
-
     payload = json.dumps(
-        public(report),
+        worker.job_module().public(report),
         sort_keys=True,
         separators=(",", ":"),
         allow_nan=False,
@@ -186,15 +196,13 @@ def recheck(state, pin, runner, job):
 
 
 def complete(runner, job, operation):
-    from catalog_job import validate
-
     recheck(STATE, PIN, runner, job)
     try:
         report = operation(*job)
     except worker.WorkerFailed:
         report = None
     else:
-        validate(report, *job[:2])
+        worker.job_module().validate(report, *job[:2])
     code, rows, steps = result_rows(report, job[1])
     recheck(STATE, PIN, runner, job)
     handoff.claim_delivery(STATE, *job)
@@ -223,8 +231,6 @@ def pending(state):
 
 
 def serve(directory):
-    import catalog_job
-
     # A normal systemd stop can land between reserving .claiming and receiving
     # an empty poll. Drain that RPC (or finish its assignment) before exiting.
     # A lost reply or forced kill still leaves the reconciliation barrier intact.
@@ -235,7 +241,7 @@ def serve(directory):
         stopping = True
 
     signal.signal(signal.SIGTERM, drain)
-    require(catalog_job.REVISION == REVISION, "shadow worker pin changed")
+    require(worker.job_module().REVISION == REVISION, "shadow worker pin changed")
     runner, _ = private_json(STATE / ".runner")
     load_pin(PIN, runner)
     previous = pending(STATE)

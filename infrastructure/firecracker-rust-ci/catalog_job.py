@@ -4,7 +4,6 @@ from contextlib import chdir
 import hashlib
 import hmac
 import math
-import os
 from pathlib import Path
 import re
 
@@ -15,8 +14,7 @@ import small_trial
 import small_suite
 import core_trial
 from small_suite import compare
-from kg_active import _sync
-from catalog_active import PROJECT, META, STATE
+from catalog_active import PROJECT, META, STATE, _log, _private_attempt
 from kg_base import disk_identity, require
 from kg_shared_runner import private_dir
 from kg_workspace import fingerprint, private_json
@@ -102,39 +100,6 @@ def binding(revision=REVISION):
             LAYER["disk"],
         )
     return _binding(small_trial.recipe(PROJECT), core_trial.DISK, core_trial.PROOF)
-
-
-def _private_attempt(folder):
-    for path in (folder.parent.parent, folder.parent, folder):
-        private_dir(path)
-
-
-def _log(folder, *, durable=False):
-    _private_attempt(folder)
-    path = folder / "guest.log"
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as file:
-        info = os.fstat(fd)
-        require(
-            info.st_mode == 0o100600
-            and info.st_uid == os.getuid()
-            and info.st_nlink == 1
-            and 0 < info.st_size < 16 << 20,
-            "unsafe shadow guest log",
-        )
-        data = file.read(16 << 20)
-        if durable:
-            # Persist evidence before the supervisor publishes completion.
-            os.fsync(fd)
-            _sync(folder)
-        after = path.lstat()
-        require(
-            len(data) == info.st_size
-            and os.path.samestat(info, after)
-            and after.st_ctime_ns == info.st_ctime_ns,
-            "shadow guest log changed",
-        )
-    return data
 
 
 def _check(report, run, revision, receipt, raw, native, *, extra=None):
