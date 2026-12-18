@@ -478,3 +478,42 @@ run_kg kg_mirror_replay.py
 Both restored SHA-256 values matched publication. Transfer time excluding startup was 5.65 s for the 1.5 GiB root and 19.96 s for the 4 GiB dependency disk. Stores plus retained disks accounted for 4,916,563,968 bytes. Independent replay on qualified main `0f42255` (before the workflow-only cutover) hit both restored layers, verified the baked audit and passed 16 cases including integration and rustdoc. VM time 26.089 s, service runtime 59.302 s, memory peak 2.4G, cleanup verified. This is recovery qualification, not warm CI latency. Btrfs remains primary; no remote replica or always-running Filer.
 
 **Verification.** `python3 -B -m unittest discover`: 278 passed, 10 skipped locally. `KG_ROTATION_LINUX=1 KG_SUPERVISE_SYSTEMD=1 python3 -B -s -m unittest discover`: 167 passed, two skipped in Linux staging. All nine runtime modules and four installed units matched the checkout by SHA-256. Live previous-generation adoption was verified; rollback and retirement were tested without rotating production data.
+
+### R17: agent-communication-protocol offline qualification, 2026-12-18
+
+The second pilot is ACP, not FlashMap. Gitea `terraphim/agent-communication-protocol` main `a71a9d0077538b14c3161ad97608fdfdc43e00dd` has eight workspace members, 206 locked crates.io dependencies and one Terraphim registry dependency. Follow `.gitea/workflows/ci.yml`, not Cargo's default members. This is an operator benchmark, not a registered ACP runner or permission to change the merge gate.
+
+Stage in a new private directory on `linux-laptop-gpu` alongside the existing KG installation. Supply `src` from `git archive a71a9d0077538b14c3161ad97608fdfdc43e00dd` (no `.git` or local targets). Stage `acp-guest.sh`, `acp_trial.py` and `acp_suite.py` there. Use the same native host toolchain and a separate native target; do not put a registry credential, Cargo home or native target into the VM.
+
+```bash
+set -euo pipefail
+umask 077
+base=$PWD
+mkdir train
+git clone -q https://git.terraphim.cloud/terraphim/terraphim-release-train.git train-repo
+git -C train-repo archive 9b1b567d395db82beba84fc71d254e99b37c5d86 train-check release-train.toml | tar xf - -C train
+(
+  cd src
+  export CARGO_TARGET_DIR="$base/native-target" CARGO_BUILD_JOBS=4 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+  bash scripts/train-check.sh --release >../native-1.log 2>&1
+  cargo fmt --all -- --check >../native-2.log 2>&1
+  cargo clippy --workspace --all-targets --locked -- -W clippy::pedantic -W clippy::nursery >../native-3.log 2>&1
+  cargo test --workspace --locked >../native-4.log 2>&1
+  cargo vendor --locked --respect-source-config --sync "$base/train/train-check/Cargo.toml" ../vendor >../vendor.toml
+)
+run_acp() {
+  systemd-run --user --same-dir --wait --pipe --collect -p UMask=0077 -p MemoryMax=7G -p RuntimeMaxSec=720 \
+    /usr/bin/env PYTHONPATH="$HOME/.local/share/terraphim-kg-shared" /usr/bin/python3 -B -s acp_trial.py
+}
+run_acp # bake
+run_acp # warm qualification
+```
+
+The VM uses the existing verified full Rust root read-only. Its release gate substitutes the pre-staged pinned checker and train manifest for the script's clone step, preserving `--release` and Cargo metadata validation. No guest NIC. Bake with the real workspace, then remove all eight member outputs and project sources before sealing the dependency disk. Warm runs require the same source, checker, guest, root and disk identities, reflink the disk, rebuild workspace members and execute the full suite. Keep receipts, disk and transcripts local. A failed check requires investigation, not deleting the receipt to force a rebuild.
+
+**Measured results.** The first bake rejected a busy source mount; exec the final unmount in a new shell to release the script descriptor. The first warm test run exposed two real `protocol_knowledge` doctest link failures (`rust-lld: -plugin-opt=`). The test boot now explicitly supplies `RUSTDOCFLAGS=-Clink-arg=-fno-use-linker-plugin`, without changing the baked dependencies. Do not drop those executable doctests.
+
+* Native host with an empty target directory took approximately 22/1/77/98 s for train/fmt/Clippy/tests. Host mbx reported zero Clippy and test hits. Its optimized profile differs from the unoptimized guest; initial provisioning overlapped other work. Do not infer a cold speedup.
+* The successful 3 GiB bake used 1.1 GiB allocated, 86.631 s VM time, 104.974 s total service time. Two fresh warm boots took 9.683 and 9.831 s (10.075 and 10.297 s service time, each 1.6G peak). Both checked and compiled all eight local members, no registry builds. All 137 tests across 22 targets matched the native case inventory, zero ignored, SHA-256 `981dd00155e1ced06624f086a8a6abc7ca021128a48f545401c12d8a409e1602`. The second VM spent 0.39 s in train, 0.11 s in fmt, 2.16 s in Clippy and 6.56 s in the test phase including compilation.
+* The same native commands with the complete existing target took 2.198 s, no crate rebuilds. This is a stronger cache than the guest dependency-only disk. Keep native CI authoritative. Next compare a pre-test artifact layer against this warm control and measure changed-source runs before proposing a shadow lane.
+* Linux `python3 -B -s -m unittest discover` passed 289 with four skips. Four mutations of the real transcript (registry rebuild, missing member check, failed case, wrong doctest target) were rejected. Local focused tests passed; full macOS discovery encountered ENOSPC. No provider registrations, workflows or KG caches changed.
