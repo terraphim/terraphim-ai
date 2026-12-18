@@ -28,6 +28,15 @@ DISK = BASE / "acp.ext4"
 PROOF = BASE / "acp.json"
 
 
+# Opt in only in an independent, private installation. R17 remains unchanged.
+MATCHED = (BASE / "matched-profile").is_file()
+PROFILE = " ".join(
+    f"CARGO_PROFILE_{profile}_{setting}={value}"
+    for profile in ("DEV", "TEST")
+    for setting, value in (("OPT_LEVEL", "1"), ("STRIP", "debuginfo"))
+)
+
+
 def digest(tree):
     h = hashlib.sha256()
     for p in sorted(tree.rglob("*")):
@@ -65,7 +74,9 @@ def boot(tmp, bake):
     if bake:
         seed(tmp, live)
     else:
-        subprocess.run(["/usr/bin/cp", "--reflink=always", DISK, live], check=True)
+        subprocess.run(
+            ["/usr/bin/cp", "--reflink=always", DISK, live], check=True, timeout=15
+        )
         live.chmod(0o600)
     tree = tmp / "input"
     shutil.copytree(BASE / "src", tree / "src", symlinks=True)
@@ -78,7 +89,7 @@ def boot(tmp, bake):
     )
 
 
-def launch(tmp, phase, log):
+def launch(tmp, phase, log, *, timeout=600, guard=None):
     """Run a prepared live disk and read-only input tree with the pinned KG root."""
     live = tmp / "live.ext4"
     tree = tmp / "input"
@@ -87,6 +98,8 @@ def launch(tmp, phase, log):
     root = w.CACHE / f"root-{ROOT}/disk.ext4"
     cfg = w.guest_config(tmp, root, live, source, "/bin/bash")
     data = json.loads(cfg.read_text())
+    if MATCHED:
+        data["boot-source"]["boot_args"] += " " + PROFILE
     # Rustdoc links executable doctests separately and does not inherit RUSTFLAGS.
     # Pass an init environment variable only for the test boot, not the bake.
     if phase == "test":
@@ -100,17 +113,33 @@ def launch(tmp, phase, log):
     require(not data.get("network-interfaces"), "network not allowed")
     cfg.write_text(json.dumps(data))
     start = time.monotonic()
-    with log.open("wb") as out:
-        subprocess.run(
+    next_check = start
+    with (
+        log.open("wb") as out,
+        subprocess.Popen(
             [FC, "--no-api", "--config-file", cfg],
             cwd=tmp,
             stdin=subprocess.DEVNULL,
             stdout=out,
             stderr=subprocess.STDOUT,
-            check=True,
-            timeout=600,
             env={"PATH": "/usr/bin"},
-        )
+        ) as proc,
+    ):
+        try:
+            while proc.poll() is None:
+                require(time.monotonic() - start < timeout, "Firecracker deadline")
+                if guard and time.monotonic() >= next_check:
+                    guard()
+                    next_check = time.monotonic() + 1
+                require(out.tell() < 16 << 20, "oversize log")
+                try:
+                    proc.wait(timeout=0.25)
+                except subprocess.TimeoutExpired:
+                    pass
+            require(proc.returncode == 0, "Firecracker failed")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
     duration = time.monotonic() - start
     require(log.stat().st_size < 16 << 20, "oversize log")
     text = log.read_text(errors="replace")
@@ -188,6 +217,8 @@ def base_key():
         config=CONFIG,
         fc=sha(FC),
     )
+    if MATCHED:
+        key["profile"] = PROFILE
     return key
 
 

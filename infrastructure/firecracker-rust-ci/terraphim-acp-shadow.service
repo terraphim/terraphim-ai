@@ -1,0 +1,23 @@
+[Unit]
+Description=Dedicated repository-scoped ACP Firecracker shadow listener
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/acp-r19
+Environment=PYTHONPATH=%h/.local/share/terraphim-kg-shared
+ExecStart=/usr/bin/python3 -B -s %h/.local/share/acp-r19/acp_listener.py serve
+UMask=0077
+NoNewPrivileges=yes
+KillMode=control-group
+TimeoutStopSec=75
+Restart=no
+RestartForceExitStatus=75 SIGKILL
+RestartSec=3
+MemoryMax=1G
+TasksMax=64
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

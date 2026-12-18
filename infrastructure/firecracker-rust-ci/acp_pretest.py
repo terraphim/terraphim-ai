@@ -88,7 +88,8 @@ def select(mode, key):
     return DISK
 
 
-def run(mode):
+def run(mode, *, evidence=None):
+    require(evidence is None or mode == "same", "provider replay only")
     start = time.monotonic()
     require(
         RUN.is_dir()
@@ -100,15 +101,37 @@ def run(mode):
     parent = a.verified_disk(a.base_key())
     key = dict(schema="acp-pretest-v1", parent=parent, script=sha(SCRIPT))
     source = select(mode, key)
+    if evidence is not None:
+        from acp_capacity import usage, check
+
+        require(source.stat().st_size == 3 << 30, "unexpected writable disk size")
+        baseline = usage()
+        check(baseline, baseline)
     validation_ms = round((time.monotonic() - start) * 1000, 3)
     with tempfile.TemporaryDirectory(dir=RUN) as folder:
         tmp = Path(folder)
         live = tmp / "live.ext4"
-        subprocess.run(["/usr/bin/cp", "--reflink=always", source, live], check=True)
+        subprocess.run(
+            ["/usr/bin/cp", "--reflink=always", source, live], check=True, timeout=15
+        )
         live.chmod(0o600)
         inputs(tmp / "input", mode)
         phase = "prepare" if mode == "prepare" else "test"
-        result, text = a.launch(tmp, phase, RUN / f"{mode}.log")
+        if evidence is None:
+            result, text = a.launch(tmp, phase, RUN / f"{mode}.log")
+        else:
+            result, text = a.launch(
+                tmp,
+                phase,
+                evidence / "guest.log",
+                timeout=120,
+                guard=lambda: check(baseline, usage()),
+            )
+            require(
+                "Finished `dev` profile [optimized]" in text
+                and "Finished `test` profile [optimized]" in text,
+                "profile drift",
+            )
         tests = check_builds(text, mode)
         if mode == "prepare":
             live.chmod(0o400)

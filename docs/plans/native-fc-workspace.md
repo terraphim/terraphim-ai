@@ -556,3 +556,33 @@ Repeat only `same`, `changed` and `control`; archive each JSON and log separatel
 First exact replay coincided with elevated host I/O pressure and remains in the results. Native warm command totals were 1.911/2.049 s unchanged and 14.651/14.362 s changed; the host uses an optimized profile and mbx, the guest an unoptimized profile. Do not infer a provider speedup. The release dependency-only regression took 9.882 s in the VM (10.239 s service). The changed suite digest was `31b06f70c26b633fc2fe01cf65720a97e5aa0e9f82daccff1b6023efedcd7bc9` in both guest modes and native runs. The retained layer saves limited time on a core change because seven of eight members rebuild. Keep native CI authoritative. Compare matched compiler profiles before considering provider cutover.
 
 Local discovery passed 284 tests with 13 skips; Linux discovery with real R18 logs passed 293 with four skips. Negative checks rejected incorrect build inventories, a missing test, an old suite, stale recipe and repeated preparation. No change to ACP upstream or the KG listeners.
+
+### R19: ACP optimized Gitea shadow and disk admission, 2026-12-18
+
+**Scope.** Gitea runner #52 is a repository-only dispatch listener, not a main gate. `task/acp-fc-shadow` at `d3b50fa8ccedf735d5a2516efcb36d5bc9fef66a` adds only `.gitea/workflows/acp-shadow.yml`; removing it from the archive reproduced the R17 release digest. Require the pinned actor, branch, revision, first attempt, no inputs, exact label and four commands. No task-provided shell or checkout in the VM. The sealed source is correct only for this pin. Native ACP push CI remains authoritative.
+
+**Rebuild and replay.** In a separate private `~/.local/share/acp-r19` stage the R17 source, checker, vendor inputs, native logs and R18 `r18/` delta, control and native reference transcripts. Install `acp*.py` and `acp-*.sh`; use the same KG helpers via `PYTHONPATH` as R18. Create `matched-profile` before baking; do not copy disk receipts between profiles. Repeat R17 bake and R18 preparation in this directory. DEV and TEST use opt-level 1, debug 0 and debuginfo stripping; keep the rustdoc linker workaround. The profile is part of the recipe. Pre-test preparation took 20.640 s. One optimized observation per mode:
+
+| Input | Harness seconds | Workspace builds | Tests |
+|---|---:|---:|---:|
+| Exact release | 3.183 | 0 | 137 |
+| #41 overlay | 13.623 | 7 | 150 |
+| #41 dependency-only control | 15.081 | 8 | 150 |
+
+No external compilations. On the exact boot, guest uptime at train, format, Clippy, test and done was 0.36, 0.65, 0.78, 1.23 and 2.89 s. Test execution took 1.66 s; receipt validation took 7.566 ms. The #41 overlay is still offline only. Neither these single observations nor native push vs precompiled dispatch establish a general speedup.
+
+**Deployment.** Register once using `python3 -B -s acp_listener.py register` with repository registration token on stdin only. Keep `.runner` under private `~/.local/state/terraphim-acp-shadow` and the exclusive `pin.json` (`runner_id`, `sha`) in the installation. Check `acp_job.binding()` against the sealed checkpoint before enabling `terraphim-acp-shadow.service` via user systemd. Do not re-register the installed runner. Each assignment starts a separate 180 s worker without provider credentials. The worker claims the attempt before admission; a known lock timeout or capacity refusal fails without reporting any successful steps. Unknown execution, failed postflight, interrupted claim or ambiguous delivery requires reconciliation, never automatic resubmission. A listener restart can consume the original worker receipt; this does not cover worker or host loss. To withdraw, drain the queue and worker, check claim and handoff state, then `systemctl --user disable --now terraphim-acp-shadow.service`. Preserve receipts and native CI.
+
+**Live checks.** Native #31 run 57669/job 104227 (32 s) and shadow #52 runs 57670/job 104228 (4 s) and 57671/job 104229 (5 s) produced the same 137 cases, zero ignored, including executable doctests. Both shadow VMs rebuilt zero crates. The latter completed after a controlled listener SIGKILL during execution: one worker, one boot, one terminal delivery. Recheck with:
+
+```bash
+for run in 57670 57671; do
+  python3 -B acp_verify.py 57669 "$run" d3b50fa8ccedf735d5a2516efcb36d5bc9fef66a 52
+done
+```
+
+**Capacity.** `checkpoint_preflight.admit` inherited a 128 GiB free-space floor from the original host pilot, not a VM allocation. It uses the lower of Btrfs minimum estimated free space and statfs. KG charges up to 8 GiB (the two-VM path budgets 8,000 MiB), so needs 136 GiB. Keep that policy. Only ACP exact replay uses a 4 GiB allowance: complete divergence of a 3 GiB reflink, 32 MiB input, 16 MiB log and 976 MiB margin. Require 132 GiB at admission and retain unallocated, metadata, global reserve and growth checks under the persistent local JSON lock. This is not permission to bake or run concurrent VMs at that threshold. The optimized pre-test disk used 45.37 MiB exclusive. A smoke measurement after VM exit but before cleanup found 4.70 MiB exclusive scratch including 352 KiB on the writable clone; this is not a peak bound.
+
+**Maintenance and final replay.** Initial conservative free space was 128.15 GiB. Under the same lock, removed only approved inactive clients `target/debug` and `target/release` outputs and the two R16 quarantined restore copies after checking identities and hashes. Kept proofs privately, revalidated the live receipt and both local SeaweedFS stores. Recreate the quarantined copies before repeating R16 independent replay. Free space fluctuated across the 136 GiB threshold, so previewed and ran the approved `mbx gc --max-size 50GiB --json`. It removed 8,862,806,672 logical action-store bytes and no target, incremental or generated bytes. Conservative free rose by 1.75 GiB during GC; logical accounting is not physical recovery. Both guards passed afterwards, with 137.58 GiB conservative free at follow-up versus `df` reporting 144 GiB. Monitor this margin; GC is not automatic and the reserve was not lowered.
+
+After adding definite pre-launch refusal handling, dispatch 57674/job 104233 matched 57669 again (137 tests, 0 rebuilds, 6.750 s harness under sampling). The maximum of 62 Btrfs exclusive scratch observations was 4,931,584 bytes, not a guaranteed upper bound. All 12 installed ACP files matched. `python3 -B -m unittest discover` passed 309 with 13 skipped; Linux `ACP_R18_LOGS=$HOME/.local/share/acp-r17/r18 python3 -B -s -m unittest discover` passed 318 with four skipped. Ruff and ShellCheck passed; UBS found zero critical findings and 20 warnings. No ACP main cutover or GitHub registration.
