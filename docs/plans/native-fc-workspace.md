@@ -937,3 +937,66 @@ supervised worker select the job implementation by installation path, never
 from task data. Catalog and Meta installations were not replaced. To withdraw,
 stop new pilot submissions, drain `terraphim-zed-shadow.service`, check claims
 and handoffs and disable only this unit. Preserve unresolved evidence.
+
+### R31: Editor native workspace and WASM compilation (offline only)
+
+`terraphim/terraphim-editor` topic `task/editor-fc-offline` at `b20b3a28`
+adds `unsafe_code = "forbid"` to all five packages and passes the resolved
+Chrome executable from `tools.sh` to WebDriver. The stock driver otherwise
+selected system Chrome 158 although PATH and ChromeDriver matched at
+145.0.7632.75. No dependency or routing change. No `ring` in the lock.
+
+Use a private directory on linux-laptop-gpu. Stage a Git archive as `src`,
+the 214 checksum-matched laptop archives via `kg_vendor.vendor` as `vendor`,
+R29 `tools`, and the R25 Catalog `tool` plus 1.99.0 `wasm32-unknown-unknown`
+standard library. Reuse the existing root, kernel, rustdoc and JSON lock.
+Use R31 modules before R29 final, R19 and KG shared on PYTHONPATH. The
+private `native.log` pin is the merged offline host control at `e28f36aa`;
+the only child delta was four CI browser scripts. Native ran the guest Cargo
+commands directly, not the credential-bearing provider environment.
+
+Run `python3 -B -s editor_trial.py --tmpfs --bake` then omit `--bake` to
+replay from a new sparse copy in the same mode-0700 tmpfs directory. Keep
+`native.log`, `bake.log`, candidate and private receipt together. On Btrfs
+omit `--tmpfs` for mandatory reflinks; never silently fall back. Scratch mode
+requires 8 GiB available on tmpfs, caps growth there, retains the shared lock
+and the 4 GiB replay allowance above the 128 GiB Btrfs floor. No other lane
+can request this mode. The initial on-disk trial hit the 8 GiB source reserve;
+a scratch attempt also stopped when unrelated Btrfs writes consumed that
+reserve. No incomplete candidates were reused. Live installations unchanged.
+
+The networkless bake took 190.062s, including workspace Clippy, native test
+compilation and 70 WASM test executables. Fresh VM times were 32.756s and
+33.085s, zero Cargo builds, 684 passing cases across 108 harnesses including
+doctests, none ignored. The first test phase took 30.44s including 13.63s
+in review_regressions. This is unoptimized, not a provider speed comparison.
+`EDITOR_EVIDENCE_DIR` selects the private evidence for regression tests.
+
+Separately on the host, all 59 headless Chrome binaries (181 cases, including
+both benchmarks) and locked Trunk release passed with 107 runtime assets and
+both WASM modules. Gitea #31 run 57759 failed on UpdateLog after reporting
+Clippy. Run 57760 matched all 684 named Rust cases but only 58 browser
+binaries passed. `web_trim_cuts` timed out loading WASM without a result;
+three direct replays of that exact provider-built module passed both cases
+in 0.26/0.24/0.23s. Do not increase the test budget, count replays as CI,
+or promote until a full provider job and browser/Trunk guest parity pass.
+No Editor runner registered.
+
+**Storage and recovery.** Retired only the two R21 disposable restore disks
+after checking original identities; retained receipts and SeaweedFS stores.
+The operator-approved one-time `mbx gc --max-size 20GiB --json` and later
+`10GiB` removed 6,693,591,947 and 11,915,462,636 logical bytes; neither
+removed managed targets. Actual free-space changes were much smaller. These
+are not per-job operations. Conservative free space after persistence was
+136.11 GiB: very little margin for new 8 GiB source jobs. Check before growth.
+
+`~/.local/share/fc-r31/candidate.ext4.zst` is the 730,678,745-byte local
+archive; keep `archive.json`, `native.log` and `bake.log` private. Check the
+archive identity, pinned recipe and local receipt before restoring. Extract
+under the JSON lock into fresh private tmpfs with at least 26 GiB free
+(the inherited base check needs >16 GiB even with the live copy allocated).
+Verify the new 4 GiB disk SHA-256 against `disk_sha256`, check ext4, chmod
+0400 and issue a new candidate receipt for its own identity, not the retired
+bake inode. An initial restore hit the inherited free-space check; after
+removing duplicate temporary copies the independent restore replay passed
+684/684 in 29.887s, 70 WASM targets, zero builds. No RAM snapshot.

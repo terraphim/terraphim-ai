@@ -42,13 +42,30 @@ def key(script=SCRIPT, revision=REVISION, inputs=INPUTS):
     )
 
 
-def seed(tmp, inputs=INPUTS, size=4096):
+def _copy_mode(scratch):
+    if not scratch:
+        return "--reflink=always"
+    from kg_shared_runner import private_dir
+
+    private_dir(Path.cwd())
+    fs = subprocess.check_output(
+        ["/usr/bin/stat", "-f", "-c", "%T", "."], text=True
+    ).strip()
+    require(
+        fs == "tmpfs" and shutil.disk_usage(".").free >= 8 << 30,
+        "requires private tmpfs staging with 8 GiB free",
+    )
+    return "--sparse=always"
+
+
+def seed(tmp, inputs=INPUTS, size=4096, *, scratch=False):
     tree = tmp / "seed"
     (tree / "cargo").mkdir(parents=True)
+    mode = _copy_mode(scratch)
     for name, expected in inputs.items():
         dest = tree / {"src": "project", "tool": "rust"}.get(name, name)
         subprocess.run(
-            ["/usr/bin/cp", "--reflink=always", "-a", Path.cwd() / name, dest],
+            ["/usr/bin/cp", mode, "-a", Path.cwd() / name, dest],
             check=True,
             timeout=60,
         )
@@ -104,21 +121,38 @@ def run_candidate(
     marker=None,
     evidence_dir=None,
     fetch_source=False,
+    scratch=False,
 ):
     """Bake once or run a fresh clone against a pinned native transcript."""
     # Small projects have a <=3 GiB disk and reflinked inputs. Use the
     # existing 4 GiB envelope, retaining the same 128 GiB free-space floor.
     # A cold automatic intake also stages Git objects, so use the source guard.
-    small = marker in ("catalog", "meta") and not fetch_source
+    require(
+        not scratch
+        or (marker == "editor" and not fetch_source and evidence_dir is None),
+        "unexpected scratch lane",
+    )
+    # In scratch mode the 4 GiB image, inputs and logs all live on tmpfs.
+    # Retain the 4 GiB Btrfs replay reserve, but charge build growth to tmpfs.
+    if scratch:
+        _copy_mode(True)
+    small = scratch or (marker in ("catalog", "meta") and not fetch_source)
     guard_usage = check if small else source_check
     with (
         replay_lock(source=not small),
         tempfile.TemporaryDirectory(dir=Path.cwd()) as name,
     ):
         baseline = usage()
+        available = shutil.disk_usage(".").free if scratch else None
 
         def guard():
             guard_usage(baseline, usage())
+            if available is not None:
+                free = shutil.disk_usage(".").free
+                require(
+                    free >= 1 << 30 and available - free <= 8 << 30,
+                    "tmpfs capacity limit",
+                )
 
         tmp = Path(name)
         live = tmp / "live.ext4"
@@ -143,7 +177,7 @@ def run_candidate(
                 "candidate drift",
             )
             subprocess.run(
-                ["/usr/bin/cp", "--reflink=always", DISK, live], check=True, timeout=15
+                ["/usr/bin/cp", _copy_mode(scratch), DISK, live], check=True, timeout=15
             )
             live.chmod(0o600)
         if evidence_dir is not None:
