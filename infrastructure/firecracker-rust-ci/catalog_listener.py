@@ -1,4 +1,4 @@
-"""Pinned repository-only Catalog shadow runner. Never execute provider commands."""
+"""Pinned repository-only small-project shadow runner. Never execute provider commands."""
 
 import json
 import os
@@ -20,13 +20,19 @@ from kg_workspace import private_json
 
 HERE, STATE = worker.HERE, worker.STATE
 PIN = HERE / "pin.json"
-REVISION = "7dffdcb96d83b248aaa834c857dac0a7d2656f8a"
-NAME = "linux-laptop-gpu-catalog-shadow"
-LABEL = "terraphim-catalog-shadow"
-DECLARE = dict(version="catalog-shadow-1", labels=[LABEL])
-REPO = "terraphim/grok-build-model-catalog"
-REF = "refs/heads/task/catalog-fc-shadow"
-STEP = "python3 -B -s small_trial.py catalog"
+PROJECT = worker.PROJECT
+if worker.META:
+    from meta_source import REVISION
+
+    REPO = "terraphim/meta-skill"
+else:
+    REVISION = "7dffdcb96d83b248aaa834c857dac0a7d2656f8a"
+    REPO = "terraphim/grok-build-model-catalog"
+NAME = f"linux-laptop-gpu-{PROJECT}-shadow"
+LABEL = f"terraphim-{PROJECT}-shadow"
+DECLARE = dict(version=f"{PROJECT}-shadow-1", labels=[LABEL])
+REF = f"refs/heads/task/{PROJECT}-fc-shadow"
+STEP = f"python3 -B -s small_trial.py {PROJECT}"
 
 
 def identity(runner):
@@ -36,14 +42,14 @@ def identity(runner):
         and all(
             isinstance(runner.get(k), str) and runner[k] for k in ("uuid", "token")
         ),
-        "invalid Catalog identity",
+        "invalid shadow identity",
     )
     return positive(runner["id"])
 
 
 def load_pin(path, runner):
     pin, _ = private_json(path)
-    require(set(pin) == {"runner_id", "sha"}, "invalid Catalog pin")
+    require(set(pin) == {"runner_id", "sha"}, "invalid shadow pin")
     expect(pin, runner_id=identity(runner), sha=REVISION)
     return pin["sha"]
 
@@ -56,13 +62,13 @@ def authorize(task):
         isinstance(run, str)
         and re.fullmatch("[1-9][0-9]{0,15}", run)
         and event in ("push", "workflow_dispatch"),
-        "invalid Catalog assignment",
+        "invalid shadow assignment",
     )
     expect(
         ctx,
         repository=REPO,
         ref=REF,
-        workflow="catalog-shadow.yml",
+        workflow=f"{PROJECT}-shadow.yml",
         actor="root",
         job="verify",
         run_attempt="1",
@@ -72,21 +78,21 @@ def authorize(task):
     require(
         isinstance(payload, dict)
         and all(obj.get("inputs") in (None, {}) for obj in (ctx, payload)),
-        "unexpected Catalog inputs",
+        "unexpected shadow inputs",
     )
     if "repository" in payload:
         expect(payload["repository"], full_name=REPO)
     if event == "workflow_dispatch":
         require(
             payload.get("ref", REF) in (REF, REF.removeprefix("refs/heads/")),
-            "conflicting Catalog dispatch ref",
+            "conflicting shadow dispatch ref",
         )
     else:
         require(
             payload.get("after", REVISION) == REVISION
             and payload.get("ref", REF) == REF
             and payload.get("deleted", False) is False,
-            "conflicting Catalog push",
+            "conflicting shadow push",
         )
     # Gitea normalizes the job payload (including runs-on and timeout). The
     # immutable SHA, exact workflow path and event context pin its trigger.
@@ -125,14 +131,14 @@ def result_rows(report):
         separators=(",", ":"),
         allow_nan=False,
     )
-    rows = [f"[Success] {STEP} (exit Some(0))", "CATALOG_RESULT " + payload]
+    rows = [f"[Success] {STEP} (exit Some(0))", f"{PROJECT.upper()}_RESULT " + payload]
     return 1, rows, [dict(id=0, result=1, logIndex=0, logLength=len(rows))]
 
 
 def recheck(state, pin, runner, job):
     require(
         handoff.pending(state) == job and job[1] == load_pin(pin, runner),
-        "Catalog assignment changed",
+        "shadow assignment changed",
     )
 
 
@@ -176,7 +182,7 @@ def pending(state):
 def serve(directory):
     import catalog_job
 
-    require(catalog_job.REVISION == REVISION, "Catalog worker pin changed")
+    require(catalog_job.REVISION == REVISION, "shadow worker pin changed")
     runner, _ = private_json(STATE / ".runner")
     load_pin(PIN, runner)
     previous = pending(STATE)
@@ -223,7 +229,7 @@ def main():
     )
     require(
         Path(__file__).resolve().parent == Path.cwd() == HERE,
-        "unexpected Catalog installation",
+        "unexpected shadow installation",
     )
     for path in (HERE, worker.ACP, worker.KG):
         private_dir(path)
@@ -244,5 +250,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print("Catalog listener stopped:", type(exc).__name__, file=sys.stderr)
+        print("shadow listener stopped:", type(exc).__name__, file=sys.stderr)
         sys.exit(1)

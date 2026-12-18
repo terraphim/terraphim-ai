@@ -1,4 +1,4 @@
-"""Single pinned Catalog shadow assignment. Recovery validates but never runs a VM."""
+"""Single pinned small-project shadow assignment. Recovery validates but never runs a VM."""
 
 import hashlib
 import hmac
@@ -12,13 +12,17 @@ import small_suite
 import core_trial
 from small_suite import compare
 from kg_active import _sync
-from kg_base import HOME, disk_identity, require
+from catalog_active import PROJECT, META, STATE
+from kg_base import disk_identity, require
 from kg_shared_runner import private_dir
 from kg_workspace import fingerprint, private_json
 
-REVISION = small_trial.REVISIONS["catalog"]
+if META:
+    from meta_source import REVISION
+else:
+    REVISION = small_trial.REVISIONS["catalog"]
 CANDIDATE = "e319d0a0de9b8043ee98cc1b7910cb0195fe855671dbbab46013c35ba6895b86"
-STATE = HOME / ".local/state/terraphim-catalog-shadow"
+
 PUBLIC = (
     "sha",
     "run",
@@ -36,12 +40,21 @@ INVENTORY = dict(
 )
 
 
+if META:
+    CANDIDATE = "e47f76e43b92a43fa05d8a503695eea55f1ab51399f78a427139735beea2d539"
+    INVENTORY = dict(
+        tests=28,
+        ignored=0,
+        digest="f31eb0470aaa998e9bc8bfb971f4837c0d503aa0f40ea9232b68952b4f448aa9",
+    )
+
+
 def _folder(run, revision):
     require(
         isinstance(run, str)
         and re.fullmatch("[1-9][0-9]{0,15}", run)
         and revision == REVISION,
-        "unapproved Catalog assignment",
+        "unapproved shadow assignment",
     )
     return STATE / f"active-{run}" / "started"
 
@@ -53,16 +66,16 @@ def _binding(key, disk, proof):
         set(doc) == {"key", "identity", "sha256"}
         and doc["key"] == key
         and doc["identity"] == identity
-        and identity[2] == 2 << 30
+        and identity[2] == (3 if META else 2) << 30
         and doc["sha256"] == CANDIDATE,
-        "invalid Catalog checkpoint",
+        "invalid shadow checkpoint",
     )
     return receipt
 
 
 def binding():
     """Bind the full private receipt, including the sealed disk SHA and identity."""
-    return _binding(small_trial.recipe("catalog"), core_trial.DISK, core_trial.PROOF)
+    return _binding(small_trial.recipe(PROJECT), core_trial.DISK, core_trial.PROOF)
 
 
 def _private_attempt(folder):
@@ -81,7 +94,7 @@ def _log(folder, *, durable=False):
             and info.st_uid == os.getuid()
             and info.st_nlink == 1
             and 0 < info.st_size < 16 << 20,
-            "unsafe Catalog guest log",
+            "unsafe shadow guest log",
         )
         data = file.read(16 << 20)
         if durable:
@@ -93,7 +106,7 @@ def _log(folder, *, durable=False):
             len(data) == info.st_size
             and os.path.samestat(info, after)
             and after.st_ctime_ns == info.st_ctime_ns,
-            "Catalog guest log changed",
+            "shadow guest log changed",
         )
     return data
 
@@ -103,12 +116,12 @@ def _check(report, run, revision, receipt, raw, native):
         isinstance(report, dict)
         and set(report)
         == set(PUBLIC) | {"revision", "bake", "phases", "binding", "log_sha256"},
-        "unexpected Catalog report",
+        "unexpected shadow report",
     )
     seconds = report["seconds"]
     require(
         type(seconds) in (float, int) and 0 < seconds <= 600 and math.isfinite(seconds),
-        "invalid Catalog duration",
+        "invalid shadow duration",
     )
     require(
         isinstance(report["boot"], str)
@@ -116,28 +129,26 @@ def _check(report, run, revision, receipt, raw, native):
             "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
             report["boot"],
         ),
-        "invalid Catalog boot",
+        "invalid shadow boot",
     )
     require(
         hmac.compare_digest(
-            hashlib.sha256(native).hexdigest(), small_suite.PINS["catalog"]
+            hashlib.sha256(native).hexdigest(), small_suite.PINS[PROJECT]
         ),
         "native evidence drift",
     )
     text = raw.decode().replace("\r\n", "\n")
-    guest = small_trial.evidence("catalog", text, False)
+    guest = small_trial.evidence(PROJECT, text, False)
     stamps = [float(t) for _, t in guest["phases"]]
     require(
         stamps == sorted(stamps) and 0 <= stamps[0] and stamps[-1] <= seconds,
-        "invalid Catalog phases",
+        "invalid shadow phases",
     )
-    require(
-        compare("catalog", native.decode(), text) == INVENTORY, "Catalog suite drift"
-    )
+    require(compare(PROJECT, native.decode(), text) == INVENTORY, "Shadow suite drift")
     expected = dict(
         guest,
         **INVENTORY,
-        revision=REVISION,
+        revision=small_trial.REVISIONS[PROJECT],
         bake=False,
         seconds=seconds,
         run=run,
@@ -149,7 +160,7 @@ def _check(report, run, revision, receipt, raw, native):
     # but never Python's equivalent bool/int or float/int values.
     require(
         fingerprint(report) == fingerprint(expected),
-        "Catalog report differs from recorded evidence",
+        "Shadow report differs from recorded evidence",
     )
 
 
@@ -163,11 +174,13 @@ def validate(report, run, revision):
 
 def execute(run, revision, folder: Path):
     """Run a single warm trial in this assignment's unused private directory."""
-    require(folder == _folder(run, revision), "wrong Catalog attempt directory")
+    require(
+        folder == _folder(run, revision), f"wrong {PROJECT.title()} attempt directory"
+    )
     _private_attempt(folder)
-    require(not any(folder.iterdir()), "Catalog attempt already used")
+    require(not any(folder.iterdir()), "shadow attempt already used")
     receipt = binding()
-    trial = small_trial.trial("catalog", False, evidence_dir=folder)
+    trial = small_trial.trial(PROJECT, False, evidence_dir=folder)
     report = dict(
         trial,
         run=run,

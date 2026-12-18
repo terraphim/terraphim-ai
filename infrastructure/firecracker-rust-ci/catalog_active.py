@@ -1,4 +1,4 @@
-"""One supervised Catalog replay per acknowledged shadow assignment. No RPCs."""
+"""One supervised small-project replay per acknowledged shadow assignment. No RPCs."""
 
 import os
 from pathlib import Path
@@ -13,8 +13,12 @@ from checkpoint_preflight import check_mount, command
 from kg_base import HOME, require
 from kg_shared_runner import private_dir
 
-HERE = HOME / ".local/share/fc-r25/pilot"
-STATE = HOME / ".local/state/terraphim-catalog-shadow"
+# Installed path, never the provider payload or environment, selects the lane.
+BASE = HOME / ".local/share/fc-r25"
+META = Path(__file__).resolve().parent == BASE / "meta3"
+PROJECT = "meta" if META else "catalog"
+HERE = BASE / ("meta3" if META else "pilot")
+STATE = HOME / f".local/state/terraphim-{PROJECT}-shadow"
 KG = HOME / ".local/share/terraphim-kg-shared"
 ACP = HOME / ".local/share/acp-r19"
 WorkerFailed = records.WorkerFailed
@@ -29,7 +33,7 @@ def _command(binding, attempt):
     for old, new in (
         (
             f"--unit=terraphim-acp-shadow-{run}.service",
-            f"--unit=terraphim-catalog-shadow-{run}.service",
+            f"--unit=terraphim-{PROJECT}-shadow-{run}.service",
         ),
         (f"--working-directory={ACP}", f"--working-directory={HERE}"),
         (f"PYTHONPATH={KG}", f"PYTHONPATH={ACP}:{KG}"),
@@ -52,15 +56,15 @@ def _worker(run, revision, tid, attempt):
     except Exception:
         report = None
     else:
-        require(isinstance(report, dict), "invalid Catalog execution report")
+        require(isinstance(report, dict), "invalid Shadow execution report")
         catalog_job.validate(report, run, revision)
     require(
         active._assignment(STATE, run, revision, tid) == (folder, binding),
-        "Catalog handoff changed",
+        "Shadow handoff changed",
     )
     active._publish(folder, binding, attempt, report)
     if report is None:
-        raise WorkerFailed("Catalog execution failed")
+        raise WorkerFailed("Shadow execution failed")
 
 
 def _validate(report, run, revision):
@@ -72,7 +76,7 @@ def _validate(report, run, revision):
 def _run(run, revision, tid, *, submit):
     try:
         deadline = time.monotonic() + active.BUDGET
-        # Share the ACP record envelope only; Catalog has a separate private state
+        # Share the ACP record envelope only; Each lane has a separate private state
         # directory, service namespace and report validator.
         folder, binding = active._assignment(STATE, run, revision, tid)
         if submit:
@@ -100,7 +104,7 @@ def _run(run, revision, tid, *, submit):
         raise
     except Exception:
         raise Uncertain(
-            "Catalog evidence unavailable; reconcile without replay"
+            "Shadow evidence unavailable; reconcile without replay"
         ) from None
 
 
@@ -118,7 +122,7 @@ if __name__ == "__main__":
     mode, run, revision, task, attempt = sys.argv[1:]
     require(
         mode == "_worker" and Path.cwd() == HERE == Path(__file__).resolve().parent,
-        "unexpected Catalog installation",
+        "unexpected shadow installation",
     )
     for path in (HERE, ACP, KG):
         private_dir(path)

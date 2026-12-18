@@ -708,3 +708,48 @@ After updating the idle listener, warm dispatches 57717 (#31) and 57718 (#53) ea
 **Meta.** `terraphim/meta-skill` branch `task/ring-free-ci`, SHA `426cb9f081bece059a878c3dbdff55c15b115078`. The original rolegraph 1.20.4 enabled remote loading and compiled `ring`; stopped that bake without publishing a checkpoint. Intermediate 2.x pilot 04d3f9b verified local-only loading. Native mirror resolution failed on 57711 and 57714, then 57715 passed using a temporary lock-keyed vendor step. Added the three missing crates.io archives to `terraphim-mirror` with exact pre/post checksums (rolegraph 2.0.1, automata 2.1.0, rolegraph_core 0.1.1). Confirmed Cargo downloaded all three via the mirror. No first-party registry repack or overwrite.
 
 Final pins are **3.0.0** for types, automata, rolegraph and Markdown parser plus transitive rolegraph_core. The shared mirror already held all five. Unsaved `Document` values now set `content_hash: None`. Lock shrank from 219 to 151 packages without `ring`, `reqwest` or `rustls`. Restored the unmodified native workflow and removed the temporary step. Push 57716/job 104277 on #31 passed without a checkout override (96 s provider job). Offline `meta3` bake 129.524 s, disk 936 MiB allocated. Two replays in 1.719/2.076 s matched that native transcript, including all 28 tests and complete 5/5 golden-query JSON. A third boot using the new native log pin passed in 1.568 s. Zero warm rebuilds. These are VM times, not Gitea shadow jobs; Meta still uses native CI. No production cutover. Retire the superseded pre-policy Catalog, intermediate Meta and inactive ring-dependent Core candidate disks only; preserve the private evidence and the two final candidates.
+
+### R26: Meta provider pilot and Catalog routing proposal
+
+Meta `task/meta-fc-shadow` at `5df7fa2afa5a3f370306b13a39989ac1f032a87c`
+adds only `.gitea/workflows/meta-shadow.yml` to the ring-free 3.0.0 parent
+`426cb9f`. Before registration run `python3 -B -c 'import meta_source; import sys; print(meta_source.verify(sys.argv[1]))' /path/to/meta-skill`
+from `infrastructure/firecracker-rust-ci`. This verifies raw parent, workflow
+blob and complete sealed source digest once. A new revision requires a new
+review; do not replace the pin alone. Jobs bind the exact workflow SHA to the
+parent's receipt and immutable disk identity, not a fresh checkout or rebuild.
+
+Repository runner #54 on linux-laptop-gpu uses `terraphim-meta-shadow.service`.
+Install the shared `catalog_{listener,active,job}.py` and `meta_source.py` in
+`~/.local/share/fc-r25/meta3` alongside R25 helpers, native reference and
+candidate. The installed path selects the project, not job input. Use the
+R25 registration procedure only for a new installation, substituting the Meta
+repository, label `terraphim-meta-shadow`, private state
+`~/.local/state/terraphim-meta-shadow`, and actual returned ID. Never reuse
+Catalog state or register again after an ambiguous response. Stop only the
+Meta service to pause polling after draining; native CI remains automatic.
+
+| Event | Native #31 run / job time | Meta #54 run / job time | Guest | Total native / shadow |
+| --- | --- | --- | --- | --- |
+| Push | 57722 / 1s | 57721 / 2s | 1.719s | 4s / 5s |
+| Dispatch | 57723 / 2s | 57724 / 3s | 2.170s | 4s / 4s |
+
+Both fresh boots matched 28 named tests, zero ignored and the entire 5/5
+golden evaluation. Neither route rebuilt. No warm speedup demonstrated.
+Recheck with `python3 -B -s meta_pair.py 57722 57721 54 /private/guest.log`
+using `active-57721/started/guest.log` from the Meta state directory.
+For offline regression set `META_PAIR_FIXTURES` to the private R26 directory
+with projected run/job tuples `57721.json`, `57722.json`, provider logs
+`104282.log`, `104283.log` and `guest.log`; set `META_REPO` and `CATALOG_REPO`
+to local repositories containing the reviewed Git objects.
+
+Catalog `task/catalog-fc-cutover` at `5b2c313` is **not ready to merge**.
+`python3 -B catalog_cutover.py /path/to/catalog 5b2c313` proves the two
+trigger edits and identical nine non-workflow files against `7dffdcb`.
+Native push 57720 on #31 matched the prior 22-test guest inventory; there
+was no new shadow assignment. The proposal keeps native topic pushes, PRs
+and manual dispatch. Runner #53 still admits only the pilot, not main.
+Before switching, support reviewed main trees and changed-source compilation,
+verify the actual merge tree and fallback, and protect main. PR #9 changes
+both data and tests: if included, qualify the new inventory and checkpoint
+instead of reusing this proof. Neither repository's main route changed.
