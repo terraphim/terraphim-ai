@@ -236,10 +236,28 @@ Native won each block. Four vCPUs beat two in the first two blocks. The median r
 
 **Decision:** retain four vCPUs and native provider routing. Neither increasing the CPU quota nor switching to two vCPUs is supported by these data. Next capture monotonic boundaries for build, guest sync/unmount, paused disk clone and fsync, resume, test and clean stop together with per-phase pressure on the next actual KG change. Preserve sync, unmount, disk integrity and recovery checks. Do not infer a provider latency improvement from this offline study.
 
-### R6: separate checkpoint timings — live measurement blocked
+### R6: separate checkpoint timings — offline measurements complete
 
 2026-12-18: no new KG product change on either provider. The next diagnostic is an **offline** replay of 57561 only, never a cutover sample. The Firecracker Rust example at `cbf20afd550cfd0a06c7498e765bd1f72cd83d2a` adds `profile` as an alternative to normal or warm mode. Build it separately on Linux, e.g. `cargo build --locked --release -p fcctl-repl --example kg_workspace` from the Firecracker checkout, or compile the same std-only source modules with rustc. Install the reviewed executable as `kg_workspace_profile` (0700, single link) in a private diagnostic directory beside the R5 helpers. Keep the receipt-bound `kg_workspace`, session scripts, lock, revision store, cache and original installations unchanged. A rebuilt executable needs its own independently approved SHA-256. Never replace the receipt driver to make a trial pass.
 
 Use the R5 bounded systemd command with `kg_cpu_trial.py fc4 --profile-sha256 "$APPROVED_SHA256"`. The argument is local operator input only. The runner still verifies the original layer receipt, checks the separate executable, and requires the same full suite and clean shutdown with no restore. Verify against push 57561 and R4 layer keys before interpreting `result.phase_us`. The driver buffers monotonic microseconds and emits them only after the final disk check. Boot, build, guest sync/unmount (`quiesce`), API pause, live fsync, FICLONE, saved fsync, unpause, checkpoint filesystem check, guest remount, tests, shutdown and live filesystem check are distinct. Shutdown includes guest sync, unmount and VMM exit. Capture still has a ten-second deadline. Phase times exclude some setup and reporting; do not assume their sum equals elapsed time. `metrics.process_tree_bytes` is Linux `/proc/self/io` accounting over the replay including waited-for children, not per-phase I/O, exclusive Btrfs allocation or durable device traffic. Keep cancellation counts separate. Pressure is measured across the whole replay.
 
-**Admission blocked before launch.** `/home` had 4,128,243,712 bytes of unallocated device space, below 8,589,934,592 required. `df` showed 155 GiB available, largely in already allocated block groups. Global reserve usage was zero. This is not an 8 GiB workload-size failure; lowering the workload estimate cannot fix it. All users of the shared guard are affected. No balance, cache purge, threshold change or runner cutover. Recheck `LC_ALL=C btrfs filesystem usage -b /home` after operator-approved maintenance. Repeat the full admission check before any job claim. Linux compilation, unit checks and refusal paths passed; no live phase measurements yet.
+**Initial admission blocked before launch.** `/home` had 4,128,243,712 bytes of unallocated device space, below 8,589,934,592 required. `df` showed 155 GiB available, largely in already allocated block groups. Global reserve usage was zero. This is not an 8 GiB workload-size failure; lowering the workload estimate cannot fix it. All users of the shared guard are affected. The initial attempt stopped before boot.
+
+**Approved maintenance, 2026-12-18.** With the KG queue idle, no scrub or balance running, zero device errors and the original JSON lock held, a data-only Btrfs balance on `/home` found no empty groups. `-dusage=5` relocated 13 sparsely occupied groups in batches limited to 4, 4, 4 and 1. Unallocated space rose from 3.845 to 16.845 GiB; `df` still showed 155 GiB available. This reclaimed allocation flexibility, not 13 GiB of additional free filespace. Post-trial admission passed with zero reserve usage, no device errors and no scratch left. No cache eviction, metadata balance, automatic maintenance or threshold changes.
+
+**Three paired diagnostic replays of push 57561.** Order `fc4/native`, `native/fc4`, `fc4/native`. All six matched the provider’s 16 named tests and lock. All guests reused both R4 layers, reported 13 phases and cleaned up without restore. Median wall time: native 4.838 s, guest 8.439 s. Guest timings in milliseconds:
+
+| Phase | Pair 1 | Pair 2 | Pair 3 |
+|---|---:|---:|---:|
+| Boot | 458 | 427 | 434 |
+| Build including fmt and Clippy | 4942 | 4560 | 4087 |
+| Guest sync and unmount | 89 | 165 | 390 |
+| Btrfs FICLONE | 6.0 | 5.6 | 5.9 |
+| Saved disk fsync | 4.2 | 3.3 | 22.9 |
+| Checkpoint filesystem check | 151 | 151 | 151 |
+| Test | 2113 | 2090 | 2099 |
+| Shutdown | 225 | 743 | 2896 |
+| Final filesystem check | 111 | 111 | 111 |
+
+Live disk fsync took 1–2 microseconds. API pause and unpause each took under 1 ms; remount took 4–23 ms. The slowest guest had the fastest build but longest shutdown. Median process-tree reads/writes were 928.64/69.54 MiB for guests versus 0.09/9.12 MiB native; the counters include filesystem helpers and cannot identify the responsible phase. Do not extrapolate this small offline sample to a provider speedup or the earlier 47.78 s outlier. Keep native routing. Next isolate guest shutdown sync/unmount versus VMM exit and attribute repeated reads to the driver, filesystem checks or guest before changing disk settings. Preserve all integrity checks.
