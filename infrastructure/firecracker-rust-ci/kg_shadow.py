@@ -136,12 +136,17 @@ class NoRedirect(http.HTTPRedirectHandler):
         return None
 
 
-def reader():
+def reader(*, repo=None):
     client = http.build_opener(NoRedirect, http.ProxyHandler({}))
 
     def get(path, *, text=False):
+        base = (
+            BASE
+            if repo is None
+            else f"https://git.terraphim.cloud/api/v1/repos/{repo}/"
+        )
         request = http.Request(
-            BASE + path, headers={"Authorization": "token " + os.environ["GITEA_TOKEN"]}
+            base + path, headers={"Authorization": "token " + os.environ["GITEA_TOKEN"]}
         )
         with client.open(request, timeout=15) as response:
             body = response.read(1_000_001)

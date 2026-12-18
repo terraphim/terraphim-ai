@@ -753,3 +753,57 @@ Before switching, support reviewed main trees and changed-source compilation,
 verify the actual merge tree and fallback, and protect main. PR #9 changes
 both data and tests: if included, qualify the new inventory and checkpoint
 instead of reusing this proof. Neither repository's main route changed.
+
+### R27: changed-source layers on both existing listeners
+
+`task/catalog-fc-delta` (`d08a94d`) applies the exact data and invariant-test
+blobs from PR #9 (`5381680`) on the R25 safe manifest, not the PR's full tree.
+`task/meta-fc-delta` (`614e450`) adds a CLI contract test for NaN, infinity and
+an out-of-range evaluation threshold on the ring-free 3.0.0 parent. Native
+#31 runs 57726/57727 passed in 4s/6s including local compilation. These are
+the private reference transcripts, not the same-SHA warm comparisons below.
+
+| Project | Pre-test VM | Exclusive Btrfs | First replay | Layer push native / shadow | Guest | Cases |
+| --- | --- | --- | --- | --- | --- | --- |
+| Catalog | 2.523s | 6.99 MiB | 0.967s | 57730 1s / 57729 2s | 0.967s | 22, including 27 models |
+| Meta | 2.620s | 2.68 MiB | 1.669s | 57732 1s / 57731 2s | 1.669s | 29 plus 5/5 eval |
+
+Times for VMs exclude host admission, disk sealing and provider queues.
+Both warm native jobs were faster by one second of provider job time.
+Including queues Catalog took 2s native / 4s shadow and Meta 5s / 2s.
+The storage figures are `btrfs filesystem du -s` exclusive extents at
+qualification, not the logical sizes of the 2 and 3 GiB disks.
+
+Provision in separate private `~/.local/share/fc-r27/{catalog,meta}` directories
+with the reviewed commits in local bare `objects/` and original native bytes
+in `native.log`. Use the same Python paths as R26 with the matching project's
+helpers. From each directory run `python3 -B -s /path/to/small_layer.py PROJECT --bake`
+once, then without `--bake`. `small_delta.stage` checks the baked tree,
+unchanged paths and modes, frozen manifests, lock, workflows, scripts and
+fixtures. Only existing Rust files and Catalog data are eligible; the exact
+reviewed overlay digest is also required. The R25 image stays read-only.
+Only Catalog's local package is cleaned in the reflink. Meta's test-only
+change must compile and expose the new case without rebuilding release.
+No dependency builds are accepted. Tests run only after sealing, in a
+separate VM. Keep the JSON lock, original root, kernel, vendor and toolchain.
+
+Before enabling a layer check `small_delta.verify_workflow(repo, project)`
+and `catalog_job.binding(workflow_sha)` in the matching installation. The
+workflow-only children `ae880f4` and `03eb226` select `task/PROJECT-fc-layer`;
+install `small_delta.py`, `small_layer.py` and the updated shared listener,
+worker and job modules. Require a private sibling `layer.json` containing
+`runner_id` and `sha` for this child **in addition to** the original pin.
+Do not register again. Warm jobs and recovery check receipts and identities,
+not full disk contents. A regenerated disk needs a newly reviewed digest.
+Verify with `python3 -B catalog_pair.py --layer 57730 57729 53 GUEST_LOG`
+or `python3 -B meta_pair.py --layer 57732 57731 54 GUEST_LOG`.
+
+During the upgrade an idle Meta poll left `.claiming` on stop. With the
+service inactive, no local handoff, no new provider run and #54 idle, the
+operator archived the marker under exclusive lock. Never clear an uncertain
+claim automatically. SIGTERM now drains the poll; both services were stopped
+during a poll, checked for no residual claim/handoff and started again.
+Original dispatches 57733/57734 and layer dispatches 57735/57736 all passed
+with distinct boots and zero builds. The new layer dispatches took 0.967s
+and 1.618s in the guest. No main routing changes. These are reviewed pins,
+not automatic admission for new merge trees or arbitrary changes.

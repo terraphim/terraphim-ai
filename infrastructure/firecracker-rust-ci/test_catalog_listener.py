@@ -92,6 +92,43 @@ class CatalogListener(unittest.TestCase):
                 task(event_name="workflow_dispatch", event={"ref": "main"})
             )
 
+    def test_layer_cannot_use_old_ref_plan_or_pin(self):
+        rev = listener.small_layer.PINS["catalog"]["workflow"]
+        ctx = dict(
+            sha=rev, ref="refs/heads/task/catalog-fc-layer", event={"after": rev}
+        )
+        plan = WORKFLOW.replace("fc-shadow", "fc-layer").replace(
+            "small_trial.py", "small_layer.py"
+        )
+        self.assertEqual(listener.authorize(task(plan, **ctx)), (JOB[0], rev, JOB[2]))
+        for invalid in (
+            task(WORKFLOW, **ctx),
+            task(plan, **(ctx | dict(ref=listener.REF))),
+            task(plan, **(ctx | dict(sha=SHA))),
+        ):
+            with self.assertRaises(ValueError):
+                listener.authorize(invalid)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp).resolve()
+            runner = dict(
+                id="53",
+                uuid="runner-id",
+                token=os.urandom(16).hex(),
+                name=listener.NAME,
+                labels=[listener.LABEL],
+            )
+            with listener.exclusive(state) as directory:
+                pin = state / "pin.json"
+                listener.reserve(pin, dict(runner_id=53, sha=SHA), directory)
+                with self.assertRaises(FileNotFoundError):
+                    listener.check_pin(pin, runner, rev)
+                listener.reserve(
+                    state / "layer.json", dict(runner_id=53, sha=rev), directory
+                )
+                listener.check_pin(pin, runner, rev)
+                with self.assertRaises(ValueError):
+                    listener.check_pin(pin, runner, "a" * 40)
+
     def test_exact_plan(self):
         for old, new in (
             ("small_trial.py catalog", "small_trial.py catalog --bake"),

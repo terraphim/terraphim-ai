@@ -1,5 +1,6 @@
 """Single pinned small-project shadow assignment. Recovery validates but never runs a VM."""
 
+from contextlib import chdir
 import hashlib
 import hmac
 import math
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import re
 
+import small_layer
 import small_trial
 import small_suite
 import core_trial
@@ -49,17 +51,26 @@ if META:
     )
 
 
+LAYER = small_layer.PINS[PROJECT]
+LAYER_DIR = Path.home() / ".local/share/fc-r27" / PROJECT
+
+
+def _layer(revision):
+    require(revision in (REVISION, LAYER["workflow"]), "unapproved shadow assignment")
+    return revision != REVISION
+
+
 def _folder(run, revision):
     require(
         isinstance(run, str)
         and re.fullmatch("[1-9][0-9]{0,15}", run)
-        and revision == REVISION,
+        and revision in (REVISION, LAYER["workflow"]),
         "unapproved shadow assignment",
     )
     return STATE / f"active-{run}" / "started"
 
 
-def _binding(key, disk, proof):
+def _binding(key, disk, proof, candidate=CANDIDATE):
     doc, receipt = private_json(proof)
     identity = list(disk_identity(disk))
     require(
@@ -67,14 +78,23 @@ def _binding(key, disk, proof):
         and doc["key"] == key
         and doc["identity"] == identity
         and identity[2] == (3 if META else 2) << 30
-        and doc["sha256"] == CANDIDATE,
+        and doc["sha256"] == candidate,
         "invalid shadow checkpoint",
     )
     return receipt
 
 
-def binding():
+def binding(revision=REVISION):
     """Bind the full private receipt, including the sealed disk SHA and identity."""
+    if _layer(revision):
+        private_dir(LAYER_DIR)
+        guest = hashlib.sha256(small_layer.script(PROJECT).encode()).hexdigest()
+        return _binding(
+            small_layer.recipe(PROJECT, guest),
+            LAYER_DIR / core_trial.DISK,
+            LAYER_DIR / core_trial.PROOF,
+            LAYER["disk"],
+        )
     return _binding(small_trial.recipe(PROJECT), core_trial.DISK, core_trial.PROOF)
 
 
@@ -131,24 +151,30 @@ def _check(report, run, revision, receipt, raw, native):
         ),
         "invalid shadow boot",
     )
+    layer = _layer(revision)
+    expected_native = LAYER["native"] if layer else small_suite.PINS[PROJECT]
     require(
-        hmac.compare_digest(
-            hashlib.sha256(native).hexdigest(), small_suite.PINS[PROJECT]
-        ),
+        hmac.compare_digest(hashlib.sha256(native).hexdigest(), expected_native),
         "native evidence drift",
     )
     text = raw.decode().replace("\r\n", "\n")
-    guest = small_trial.evidence(PROJECT, text, False)
+    guest = (small_layer.inspect if layer else small_trial.evidence)(
+        PROJECT, text, False
+    )
     stamps = [float(t) for _, t in guest["phases"]]
     require(
         stamps == sorted(stamps) and 0 <= stamps[0] and stamps[-1] <= seconds,
         "invalid shadow phases",
     )
-    require(compare(PROJECT, native.decode(), text) == INVENTORY, "Shadow suite drift")
+    if layer:
+        inventory = small_layer.compare(PROJECT, native.decode(), text)
+    else:
+        inventory = compare(PROJECT, native.decode(), text)
+        require(inventory == INVENTORY, "Shadow suite drift")
     expected = dict(
         guest,
-        **INVENTORY,
-        revision=small_trial.REVISIONS[PROJECT],
+        **inventory,
+        revision=LAYER["revision"] if layer else small_trial.REVISIONS[PROJECT],
         bake=False,
         seconds=seconds,
         run=run,
@@ -168,7 +194,12 @@ def validate(report, run, revision):
     """Recheck a completed assignment against the original private evidence."""
     folder = _folder(run, revision)
     _check(
-        report, run, revision, binding(), _log(folder), Path("native.log").read_bytes()
+        report,
+        run,
+        revision,
+        binding(revision),
+        _log(folder),
+        ((LAYER_DIR if _layer(revision) else Path.cwd()) / "native.log").read_bytes(),
     )
 
 
@@ -179,8 +210,14 @@ def execute(run, revision, folder: Path):
     )
     _private_attempt(folder)
     require(not any(folder.iterdir()), "shadow attempt already used")
-    receipt = binding()
-    trial = small_trial.trial(PROJECT, False, evidence_dir=folder)
+    receipt = binding(revision)
+    if _layer(revision):
+        # The isolated worker runs only one assignment. Keep the listener and
+        # all recovery checks in their original installation directory.
+        with chdir(LAYER_DIR):
+            trial = small_layer.trial(PROJECT, False, evidence_dir=folder)
+    else:
+        trial = small_trial.trial(PROJECT, False, evidence_dir=folder)
     report = dict(
         trial,
         run=run,

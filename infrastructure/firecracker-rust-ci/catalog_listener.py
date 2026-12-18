@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import sys
 import time
@@ -11,6 +12,7 @@ import time
 from acp_listener import CLAIM, clear_claim, exclusive, positive, reserve, update
 from checkpoint_preflight import check_mount, command
 import catalog_active as worker
+import small_layer
 import kg_handoff as handoff
 from kg_base import HOME, require
 from kg_compare import now, rpc, validate_plan
@@ -54,6 +56,18 @@ def load_pin(path, runner):
     return pin["sha"]
 
 
+def check_pin(pin, runner, revision):
+    base = load_pin(pin, runner)
+    if revision != base:
+        doc, _ = private_json(pin.with_name("layer.json"))
+        require(
+            revision == small_layer.PINS[PROJECT]["workflow"]
+            and set(doc) == {"runner_id", "sha"},
+            "unapproved layer pin",
+        )
+        expect(doc, runner_id=identity(runner), sha=revision)
+
+
 def authorize(task):
     ctx = task["context"]
     run = ctx.get("run_id")
@@ -64,15 +78,19 @@ def authorize(task):
         and event in ("push", "workflow_dispatch"),
         "invalid shadow assignment",
     )
+    layer = ctx.get("sha") == small_layer.PINS[PROJECT]["workflow"]
+    revision = small_layer.PINS[PROJECT]["workflow"] if layer else REVISION
+    ref = f"refs/heads/task/{PROJECT}-fc-layer" if layer else REF
+    step = f"python3 -B -s small_layer.py {PROJECT}" if layer else STEP
     expect(
         ctx,
         repository=REPO,
-        ref=REF,
+        ref=ref,
         workflow=f"{PROJECT}-shadow.yml",
         actor="root",
         job="verify",
         run_attempt="1",
-        sha=REVISION,
+        sha=revision,
     )
     payload = ctx.get("event", {})
     require(
@@ -84,20 +102,20 @@ def authorize(task):
         expect(payload["repository"], full_name=REPO)
     if event == "workflow_dispatch":
         require(
-            payload.get("ref", REF) in (REF, REF.removeprefix("refs/heads/")),
+            payload.get("ref", ref) in (ref, ref.removeprefix("refs/heads/")),
             "conflicting shadow dispatch ref",
         )
     else:
         require(
-            payload.get("after", REVISION) == REVISION
-            and payload.get("ref", REF) == REF
+            payload.get("after", revision) == revision
+            and payload.get("ref", ref) == ref
             and payload.get("deleted", False) is False,
             "conflicting shadow push",
         )
     # Gitea normalizes the job payload (including runs-on and timeout). The
     # immutable SHA, exact workflow path and event context pin its trigger.
-    validate_plan(task["workflowPayload"], "verify", LABEL, [STEP], timeout=10)
-    return run, REVISION, positive(task["id"])
+    validate_plan(task["workflowPayload"], "verify", LABEL, [step], timeout=10)
+    return run, revision, positive(task["id"])
 
 
 def register(directory):
@@ -116,11 +134,12 @@ def register(directory):
     print("registered", number, flush=True)
 
 
-def result_rows(report):
+def result_rows(report, revision=REVISION):
+    step = STEP if revision == REVISION else f"python3 -B -s small_layer.py {PROJECT}"
     if report is None:
         return (
             2,
-            ["WorkerFailed; no verified exit: " + STEP],
+            ["WorkerFailed; no verified exit: " + step],
             [dict(id=0, result=0, logIndex=0, logLength=1)],
         )
     from catalog_job import public
@@ -131,13 +150,14 @@ def result_rows(report):
         separators=(",", ":"),
         allow_nan=False,
     )
-    rows = [f"[Success] {STEP} (exit Some(0))", f"{PROJECT.upper()}_RESULT " + payload]
+    rows = [f"[Success] {step} (exit Some(0))", f"{PROJECT.upper()}_RESULT " + payload]
     return 1, rows, [dict(id=0, result=1, logIndex=0, logLength=len(rows))]
 
 
 def recheck(state, pin, runner, job):
+    check_pin(pin, runner, job[1])
     require(
-        handoff.pending(state) == job and job[1] == load_pin(pin, runner),
+        handoff.pending(state) == job,
         "shadow assignment changed",
     )
 
@@ -152,7 +172,7 @@ def complete(runner, job, operation):
         report = None
     else:
         validate(report, *job[:2])
-    code, rows, steps = result_rows(report)
+    code, rows, steps = result_rows(report, job[1])
     recheck(STATE, PIN, runner, job)
     handoff.claim_delivery(STATE, *job)
     tid = job[2]
@@ -167,7 +187,7 @@ def complete(runner, job, operation):
         runner,
     )
     require(positive(ack["ackIndex"]) == len(rows), "short log acknowledgement")
-    load_pin(PIN, runner)
+    check_pin(PIN, runner, job[1])
     update(runner, tid, code, stoppedAt=now(), steps=steps)
     handoff.finish(STATE, *job)
 
@@ -182,6 +202,16 @@ def pending(state):
 def serve(directory):
     import catalog_job
 
+    # A normal systemd stop can land between reserving .claiming and receiving
+    # an empty poll. Drain that RPC (or finish its assignment) before exiting.
+    # A lost reply or forced kill still leaves the reconciliation barrier intact.
+    stopping = False
+
+    def drain(_signum, _frame):
+        nonlocal stopping
+        stopping = True
+
+    signal.signal(signal.SIGTERM, drain)
     require(catalog_job.REVISION == REVISION, "shadow worker pin changed")
     runner, _ = private_json(STATE / ".runner")
     load_pin(PIN, runner)
@@ -192,7 +222,7 @@ def serve(directory):
     require(positive(declared["id"]) == identity(runner), "wrong declared runner")
     if previous:
         complete(runner, previous, worker.recover)
-    while True:
+    while not stopping:
         load_pin(PIN, runner)
         reserve(STATE / CLAIM, dict(runner_id=identity(runner)), directory)
         try:
@@ -206,11 +236,12 @@ def serve(directory):
         task = reply.get("task")
         if task is None:
             clear_claim(STATE, directory)
-            time.sleep(3)
+            if not stopping:
+                time.sleep(3)
             continue
         job = authorize(task)
         run, sha, tid = job
-        load_pin(PIN, runner)
+        check_pin(PIN, runner, sha)
         reserve(STATE / run, dict(run=run, sha=sha, task=tid), directory)
         update(runner, tid, 0, startedAt=now())
         handoff.start(STATE, *job)
