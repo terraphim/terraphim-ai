@@ -97,6 +97,14 @@ class UsageTests(unittest.TestCase):
             ):
                 admit(replace(usage, **changes), requested)
 
+    def test_observed_device_shortfall_despite_free_data(self):
+        # linux-laptop-gpu, 2026-12-18: `df` still showed 155 GiB available.
+        usage = Usage(163776065536, 4128243712, 17179869184, 11859476480, 0)
+        with self.assertRaisesRegex(
+            ValueError, "unallocated: 4128243712 bytes; need 8589934592"
+        ):
+            admit(usage, 8 * GiB)
+
     def test_metadata_growth_boundary_relative_to_baseline(self):
         baseline = parse_usage(REPORT)
         for growth in (256 * MiB - 1, 256 * MiB, 256 * MiB + 1):

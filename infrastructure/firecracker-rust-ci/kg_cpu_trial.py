@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import socket
+from pathlib import Path
 
 from checkpoint_preflight import check_mount, command, status_lock
 from kg_base import HOME, require
@@ -14,7 +15,18 @@ from kg_suite import suite
 from kg_workspace import LOCK, MEMBERS, execute
 
 
-def replay(arm):
+def process_io():
+    # Includes waited-for descendants. Not physical device or guest-only bytes.
+    counters = dict(
+        line.split(": ") for line in Path("/proc/self/io").read_text().splitlines()
+    )
+    return {
+        key: int(counters[key])
+        for key in ("read_bytes", "write_bytes", "cancelled_write_bytes")
+    }
+
+
+def replay(arm, profile_sha=None):
     report = {}
     if arm == "native":
 
@@ -31,7 +43,7 @@ def replay(arm):
         )
     else:
         vcpus = {"fc2": 2, "fc4": 4}[arm]
-        execute(SHA, False, report, full=True, vcpus=vcpus)
+        execute(SHA, False, report, full=True, vcpus=vcpus, profile_sha=profile_sha)
         require(
             report["status"] == "passed"
             and report["cleanup"]
@@ -47,7 +59,13 @@ def replay(arm):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arm", choices=("native", "fc2", "fc4"))
-    arm = parser.parse_args().arm
+    parser.add_argument(
+        "--profile-sha256", help="operator-approved diagnostic driver digest (fc4 only)"
+    )
+    args = parser.parse_args()
+    arm = args.arm
+    if args.profile_sha256 is not None and arm != "fc4":
+        parser.error("diagnostic driver requires fc4")
     os.umask(0o077)
     os.environ.clear()
     os.environ.update(
@@ -62,8 +80,18 @@ def main():
     require(lock.is_file(), "missing status lock")
     with status_lock(lock):
         before = sample()
-        result = replay(arm)
+        io_before = process_io()
+        result = replay(arm, args.profile_sha256)
+        io_after = process_io()
         metrics = delta(before, sample())
+        metrics["process_tree_bytes"] = {
+            k: v - io_before[k] for k, v in io_after.items()
+        }
+        if args.profile_sha256 is not None:
+            require(
+                sum(result["phase_us"].values()) <= metrics["elapsed_us"],
+                "phase times exceed replay",
+            )
     print(
         json.dumps(
             dict(arm=arm, sha=SHA, lock=LOCK, result=result, metrics=metrics),

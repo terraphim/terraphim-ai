@@ -155,17 +155,43 @@ def machine_config(vcpus=4):
     return dict(vcpu_count=vcpus, mem_size_mib=4096)
 
 
-def serial_run(cwd, root, source, warm, guard, diagnostics, *, timeout=760, vcpus=4):
+def serial_run(
+    cwd,
+    root,
+    source,
+    warm,
+    guard,
+    diagnostics,
+    *,
+    timeout=760,
+    vcpus=4,
+    profile_sha=None,
+):
     cfg = guest_config(cwd, root, cwd / "live.ext4", source, "/kg-init")
     data = json.loads(cfg.read_text())
     require(not data.get("network-interfaces"), "guest must be offline")
     data["machine-config"].update(machine_config(vcpus))
     data["drives"][1].update(cache_type="Writeback", io_engine="Sync")
     cfg.write_text(json.dumps(data))
+    args = [HERE / "kg_workspace", *(["warm"] if warm else [])]
+    if profile_sha is not None:
+        # A diagnostic executable is a separate operator pin, not the driver
+        # attested by the immutable base receipt. Never provision from it.
+        binary = HERE / "kg_workspace_profile"
+        info = binary.lstat()
+        require(
+            not warm
+            and info.st_uid == os.getuid()
+            and info.st_mode == 0o100700
+            and info.st_nlink == 1
+            and sha(binary) == profile_sha,
+            "unverified diagnostic driver",
+        )
+        args = [binary, "profile"]
     deadline = time.monotonic() + (1050 if warm else timeout)
     with (cwd / "serial.log").open("xb") as log:
         proc = subprocess.Popen(
-            [HERE / "kg_workspace", *(["warm"] if warm else [])],
+            args,
             cwd=cwd,
             stdin=subprocess.DEVNULL,
             stdout=log,
@@ -190,6 +216,25 @@ def serial_run(cwd, root, source, warm, guard, diagnostics, *, timeout=760, vcpu
         (diagnostics / "last-failure.log").write_text(log[-65536:])
         raise GuestFailure(proc.returncode, log)
     return log
+
+
+def phase_times(log):
+    """Only the driver can emit unprefixed timing records after a clean stop."""
+    phases = "boot build quiesce pause live_fsync clone saved_fsync unpause saved_check resume test shutdown live_check".split()
+    lines = log.splitlines()
+    # e2fsck writes a version banner to stderr after the stop marker.
+    stop = lines.index("KG_DONE stop 0")
+    rows = [line for line in lines if line.startswith("KG_TIMING")]
+    require(
+        len(rows) == len(phases) and lines.index(rows[0]) > stop,
+        "incomplete phase timings",
+    )
+    result = {}
+    for name, row in zip(phases, rows, strict=True):
+        m = re.fullmatch(rf"KG_TIMING {name} ([0-9]{{1,10}})", row)
+        require(m, "invalid phase timing")
+        result[name] = int(m[1])
+    return result
 
 
 def evidence(log, warm, *, full=False):
@@ -330,7 +375,18 @@ def provision_layer(name, key, mb, build):
     return disk, proof, hit
 
 
-def execute(revision, warm, report, *, full=False, prepare=None, vcpus=4):
+def execute(
+    revision, warm, report, *, full=False, prepare=None, vcpus=4, profile_sha=None
+):
+    if profile_sha is not None:
+        require(
+            full
+            and not warm
+            and prepare is None
+            and vcpus == 4
+            and re.fullmatch(r"[0-9a-f]{64}", profile_sha),
+            "invalid diagnostic plan",
+        )
     require(
         vcpus == 4 or (full and not warm), "vCPU trial requires offline full replay"
     )
@@ -445,9 +501,21 @@ def execute(revision, warm, report, *, full=False, prepare=None, vcpus=4):
             if full:
                 try:
                     log = serial_run(
-                        cwd, root, source, False, guard, CACHE, timeout=240, vcpus=vcpus
+                        cwd,
+                        root,
+                        source,
+                        False,
+                        guard,
+                        CACHE,
+                        timeout=240,
+                        vcpus=vcpus,
+                        profile_sha=profile_sha,
                     )
                     report.update(evidence(log, False, full=True))
+                    if profile_sha is not None:
+                        report.update(
+                            profile_driver_sha256=profile_sha, phase_us=phase_times(log)
+                        )
                 except GuestFailure as exc:
                     failed = exc
             else:

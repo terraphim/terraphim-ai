@@ -128,8 +128,12 @@ def parse_usage(text: str) -> Usage:
 def admit(usage: Usage, peak: int, baseline: Usage | None = None) -> None:
     if not 0 < peak <= 8 * GiB or usage.free - peak < 128 * GiB:
         raise ValueError("payload or free-space limit")
-    if usage.unallocated < 8 * GiB or usage.reserve_used != 0:
-        raise ValueError("device space or global reserve limit")
+    if usage.unallocated < 8 * GiB:
+        raise ValueError(
+            f"Btrfs device unallocated: {usage.unallocated} bytes; need {8 * GiB}"
+        )
+    if usage.reserve_used != 0:
+        raise ValueError(f"Btrfs global reserve in use: {usage.reserve_used} bytes")
     if not 0 <= usage.metadata_used <= usage.metadata_size - 3 * GiB:
         raise ValueError("metadata headroom limit")
     if baseline and usage.metadata_used - baseline.metadata_used >= 256 * MiB:

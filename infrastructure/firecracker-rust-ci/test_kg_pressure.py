@@ -13,6 +13,15 @@ from kg_pressure import delta, sample
     "requires Linux cgroup v2 and PSI",
 )
 class KernelAccounting(unittest.TestCase):
+    def test_live_process_tree_counters(self):
+        from kg_cpu_trial import process_io
+
+        counts = process_io()
+        self.assertEqual(
+            set(counts), {"read_bytes", "write_bytes", "cancelled_write_bytes"}
+        )
+        self.assertTrue(all(value >= 0 for value in counts.values()))
+
     def test_live_interval(self):
         before = sample()
         after = sample()
