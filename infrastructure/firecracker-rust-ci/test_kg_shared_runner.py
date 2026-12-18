@@ -4,7 +4,7 @@ import base64
 import gzip
 import unittest
 
-from kg_shared_runner import authorize
+from kg_shared_runner import authorize, assignment_revision
 
 
 # Exact kg-shared.yml blob contents at the first shared-workflow commit.
@@ -56,6 +56,22 @@ class SharedAdmissionTests(unittest.TestCase):
         for kind in ("push", "workflow_dispatch"):
             with self.subTest(kind=kind):
                 self.assertEqual(authorize(assignment(kind), RUN, REVISION), REVISION)
+
+    def test_tracking_requires_operator_and_preserves_exact_mode(self):
+        task = assignment("push")
+        ctx = task["context"]
+        ctx["sha"] = ctx["event"]["after"] = "b" * 40
+        for actor in (None, "other"):
+            ctx["actor"] = actor
+            with self.assertRaises(ValueError):
+                assignment_revision(task, RUN, REVISION, True)
+        ctx["actor"] = "root"
+        self.assertEqual(assignment_revision(task, RUN, REVISION, True), ctx["sha"])
+        with self.assertRaises(ValueError):
+            assignment_revision(task, RUN, REVISION, False)
+        ctx["ref"] = "refs/heads/main"
+        with self.assertRaises(ValueError):
+            assignment_revision(task, RUN, REVISION, True)
 
     def test_compressed_plan_with_normalized_label(self):
         task = assignment("push")

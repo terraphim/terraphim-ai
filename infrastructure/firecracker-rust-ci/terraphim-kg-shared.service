@@ -1,15 +1,19 @@
 [Unit]
-Description=Terraphim pinned KG shared Firecracker runner
+Description=Terraphim source-tracking KG shared Firecracker runner
+StartLimitIntervalSec=600
+StartLimitBurst=10
 
 [Service]
 Type=simple
 WorkingDirectory=%h/.local/state/terraphim-kg-shared
-ExecStart=/usr/bin/python3 -B -s %h/.local/share/terraphim-kg-shared/kg_shared_runner.py serve
+ExecStart=/usr/bin/python3 -B -s %h/.local/share/terraphim-kg-shared/kg_shared_runner.py serve-pilot
 UMask=0077
 NoNewPrivileges=yes
 KillMode=control-group
 TimeoutStopSec=35
 Restart=no
+RestartForceExitStatus=75
+RestartSec=35
 MemoryMax=7G
 CPUQuota=400%
 TasksMax=192

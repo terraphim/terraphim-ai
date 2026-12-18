@@ -3,7 +3,6 @@
 import json
 import os
 from pathlib import Path
-import re
 import socket
 import sys
 import tempfile
@@ -17,11 +16,12 @@ from kg_full import PINS, guest_steps
 from kg_full_verify import ROOT_KEY, DEPS_KEY
 from kg_guest_cache import install, cache_counts
 from kg_mbx_trial import deltas
-from kg_ram_trial import inputs, CASES
+from kg_ram_trial import inputs
+from kg_shared_suite import validate
 from kg_shared_cache import select, publish
 
 PROFILE = "50ddc573746ec7cdef6437d1b868b0440792ff9693dbe074e725c6759ec8a1ba"
-STORE = w.CACHE / "shared-v1"
+STORE = w.CACHE / "shared-v2"
 ROOT = STORE / "root.ext4"
 META = STORE / "root.json"
 
@@ -134,13 +134,7 @@ def execute(revision, *, setup=False):
             cache_source=cache,
         )
         report = w.evidence(log, False, full=True, precompiled=mode == "binary")
-        expected = CASES["a"] if revision == PINS["a"][1] else CASES["b"]
-        require(w.fingerprint(report["cases"]) == expected, "suite mismatch")
-        built = re.findall(r"Executable .*?\((?:[^()]+/)?([\w-]+-[a-f0-9]+)\)", log)
-        ran = re.findall(r"Running .*?\((?:[^()]+/)?([\w-]+-[a-f0-9]+)\)", log)
-        require(
-            len(set(built)) == 5 and sorted(built) == sorted(ran), "harness mismatch"
-        )
+        validate(log, report)
         counts = cache_counts(log, mode == "cache", baseline=mode != "seed")
         delta = counts[-1] if mode == "seed" else deltas(counts[0], counts[-1])
         guard()

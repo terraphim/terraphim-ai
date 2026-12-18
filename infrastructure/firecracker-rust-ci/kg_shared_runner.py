@@ -1,6 +1,7 @@
 """Dedicated repository runner. Register once on stdin; serve one assignment at a time."""
 
 from contextlib import ExitStack, contextmanager
+import errno
 import fcntl
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import socket
 import sys
 import time
+from urllib.error import HTTPError, URLError
 
 from checkpoint_preflight import admit, check_mount, command, status_lock
 from kg_base import HERE, HOME, LIMIT, require
@@ -133,7 +135,16 @@ def work_lock():
         yield
 
 
-def handle(task, revision, runner, directory, perform):
+def assignment_revision(task, run, baseline, automatic):
+    if not automatic:
+        return authorize(task, run, baseline)
+    ctx = task["context"]
+    # This unprotected pilot accepts only the operator responsible for its baseline.
+    expect(ctx, actor="root")
+    return authorize(task, run, ctx["sha"])
+
+
+def handle(task, baseline, runner, directory, perform, *, automatic=False):
     run = task["context"]["run_id"]
     require(re.fullmatch(r"[1-9][0-9]{0,15}", run), "invalid receipt path")
     receipt = STATE / run
@@ -167,31 +178,63 @@ def handle(task, revision, runner, directory, perform):
         uncertain = False
         return reply
 
+    def accept(t, r):
+        nonlocal revision
+        revision = assignment_revision(t, r, baseline, automatic)
+        return revision
+
+    revision = None
+
     def work(_, rows, steps):
         with work_lock():
-            require(load_pin(runner) == revision, "pin changed before execution")
+            require(
+                load_pin(runner) == baseline and revision,
+                "pin changed before execution",
+            )
+            if automatic:
+                from kg_shared_source import stage
+
+                stage(revision, baseline)
             return perform(revision, rows, steps) is True
 
-    return deliver(
-        task, {run}, send, STATE, lambda t, r: authorize(t, r, revision), work
-    )
+    return deliver(task, {run}, send, STATE, accept, work)
 
 
-def serve(directory):
+@contextmanager
+def restart_on_refusal(method):
+    # FetchTask can claim work. Only a refused connection proves no POST arrived.
+    require(method in ("Declare", "FetchTask"), "not a polling RPC")
+    try:
+        yield
+    except HTTPError:
+        raise  # HTTP responses are never connection failures.
+    except URLError as exc:
+        if not (
+            isinstance(exc.reason, ConnectionRefusedError)
+            and exc.reason.errno == errno.ECONNREFUSED
+        ):
+            raise
+        print(f"{method}: connection refused; exiting for restart", file=sys.stderr)
+        raise SystemExit(os.EX_TEMPFAIL) from None
+
+
+def serve(directory, *, automatic=False):
     from kg_shared_job import perform
 
     runner, _ = private_json(IDENTITY)
     revision = load_pin(runner)
-    info = rpc("Declare", DECLARE, runner)["runner"]
+    with restart_on_refusal("Declare"):
+        info = rpc("Declare", DECLARE, runner)["runner"]
     expect(info, id=runner["id"], uuid=runner["uuid"], name=NAME, labels=[LABEL])
     while True:
         require(load_pin(runner) == revision, "restart required after pin change")
-        response = rpc("FetchTask", {"tasksVersion": 0}, runner)
+        with restart_on_refusal("FetchTask"):
+            response = rpc("FetchTask", {"tasksVersion": 0}, runner)
         task = response.get("task")
         if task is None:
             time.sleep(3)
             continue
-        handle(task, revision, runner, directory, perform)
+        handle(task, revision, runner, directory, perform, automatic=automatic)
 
 
 def main():
@@ -203,7 +246,7 @@ def main():
     )
     private_dir(HERE)
     (mode,) = sys.argv[1:]
-    require(mode in ("register", "serve"), "expected register or serve")
+    require(mode in ("register", "serve", "serve-pilot"), "invalid mode")
     if mode == "register":
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with single_instance() as directory:
@@ -215,7 +258,7 @@ def main():
             command("findmnt", "-n", "-o", "TARGET,FSTYPE", "-T", HOME),
         )
         require(LOCK.is_file(), "missing checkpoint lock")
-        serve(directory)
+        serve(directory, automatic=mode == "serve-pilot")
 
 
 if __name__ == "__main__":

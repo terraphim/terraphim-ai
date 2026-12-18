@@ -1,0 +1,192 @@
+"""Offline KG ancestry and diff tests. No remotes, checkouts or changes to actual refs."""
+
+import hashlib
+import json
+import os
+import subprocess
+from pathlib import Path
+import tempfile
+import unittest
+import zlib
+
+import kg_shared_source
+from kg_shared_source import _Git, _verify, stage
+from kg_workspace import MEMBERS
+
+
+class SharedSourceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        repo = self.root / "revision"
+        self.objects = repo / "objects"
+        self.objects.mkdir(parents=True)
+        self.sandbox = self.root / "git"
+        self.sandbox.mkdir()
+        self.git = _Git(self.sandbox, repo)
+        self.lib = f"crates/{MEMBERS[0]}/src/lib.rs"
+        self.test = f"crates/{MEMBERS[1]}/tests/another.rs"
+        self.files = {self.lib: b"// reviewed", "Cargo.toml": b"[workspace]"}
+        # The reviewed boundary's own parent is deliberately not in the store.
+        self.base = self.history(self.files, "1" * 40)
+        (self.sandbox / "shallow").write_text(self.base + "\n")
+
+    def loose(self, kind, data):
+        # Encode real loose objects in private scratch only, without git commit,
+        # user configuration, hooks or a working tree.
+        raw = f"{kind} {len(data)}\0".encode() + data
+        digest = hashlib.sha1(raw, usedforsecurity=False).hexdigest()
+        path = self.objects / digest[:2] / digest[2:]
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(zlib.compress(raw))
+        return digest
+
+    def tree(self, entries):
+        data = bytearray()
+        for name, value in sorted(entries.items()):
+            if isinstance(value, dict):
+                mode, oid = "40000", self.tree(value)
+            elif isinstance(value, tuple):
+                mode, oid = value
+            else:
+                mode, oid = "100644", self.loose("blob", value)
+            data.extend(f"{mode} {name}\0".encode() + bytes.fromhex(oid))
+        return self.loose("tree", data)
+
+    def history(self, files, *parents):
+        root = {}
+        for path, value in files.items():
+            node = root
+            *parts, name = path.split("/")
+            for part in parts:
+                node = node.setdefault(part, {})
+            node[name] = value
+        headers = [f"tree {self.tree(root)}", *(f"parent {p}" for p in parents)]
+        who = "Test <test@example.invalid> 1700000000 +0000"
+        headers.extend([f"author {who}", f"committer {who}", "", "fixture", ""])
+        return self.loose("commit", "\n".join(headers).encode())
+
+    def test_linear_and_queued_revision(self):
+        files = dict(self.files)
+        for member in MEMBERS:
+            files[f"crates/{member}/src/module/extra.rs"] = b"// added"
+        files[self.lib] = b"// changed"
+        first = self.history(files, self.base)
+        files[self.test] = b"#[test] fn extra() {}"
+        tip = self.history(files, first)
+        for requested in (first, tip):
+            _verify(self.git, tip, requested, self.base)
+
+    def test_forbidden_changes_even_when_reverted(self):
+        for path in (
+            "Cargo.toml",
+            "Cargo.lock",
+            ".cargo/config.toml",
+            ".github/workflows/a.yml",
+            ".gitea/workflows/kg-shared.yml",
+            ".gitmodules",
+            "build.rs",
+            "crates/unknown/src/lib.rs",
+            "crates/terraphim_kg_agents/build.rs",
+            "crates/terraphim_kg_agents/src/build.rs",
+            self.test + "\nmore.rs",
+            self.test + ".toml",
+            self.lib.replace("src/", "examples/"),
+        ):
+            with self.subTest(path=path):
+                bad = self.history({**self.files, path: b"changed"}, self.base)
+                tip = self.history(self.files, bad)
+                with self.assertRaisesRegex(ValueError, "outside KG"):
+                    _verify(self.git, tip, tip, self.base)
+
+    def test_manifest_request_prevents_execution(self):
+        repo = self.objects.parent
+        subprocess.run(
+            ["/usr/bin/git", "init", "--bare", "--quiet", "--template=", repo],
+            check=True,
+            env=self.git.env | {"GIT_DIR": str(repo)},
+        )
+        candidate = self.history(
+            {**self.files, "Cargo.toml": b"[workspace]\n"}, self.base
+        )
+        old = kg_shared_source.HERE
+        self.addCleanup(setattr, kg_shared_source, "HERE", old)
+        kg_shared_source.HERE = self.root
+        with self.assertRaises(kg_shared_source.DependencyChange):
+            kg_shared_source._admit(self.git, candidate, candidate, self.base)
+        path = self.root / "refresh-request.json"
+        report = json.loads(path.read_text())
+        self.assertTrue(report["refresh_required"] and report["blocked_by_history"])
+        self.assertEqual(report["changed_manifests"][0]["path"], "Cargo.toml")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_modes_cannot_smuggle_other_entries(self):
+        for mode in ("120000", "100755", "160000"):
+            with self.subTest(mode=mode):
+                oid = (
+                    self.base
+                    if mode == "160000"
+                    else self.loose("blob", b"../Cargo.toml")
+                )
+                tip = self.history({**self.files, self.test: (mode, oid)}, self.base)
+                with self.assertRaisesRegex(ValueError, "unsafe source entry"):
+                    _verify(self.git, tip, tip, self.base)
+
+    def test_merges_divergence_and_unrelated_roots(self):
+        first = self.history({**self.files, self.test: b"// A"}, self.base)
+        other = self.history({**self.files, self.test: b"// B"}, self.base)
+        merge = self.history(self.files, first, other)
+        unrelated = self.history(self.files)
+        for tip, requested in (
+            (merge, merge),
+            (merge, first),
+            (first, other),
+            (unrelated, unrelated),
+        ):
+            with (
+                self.subTest(tip=tip, requested=requested),
+                self.assertRaises(ValueError),
+            ):
+                _verify(self.git, tip, requested, self.base)
+
+    def test_invalid_revisions_rejected_before_git(self):
+        for invalid in (
+            None,
+            "HEAD",
+            "--upload-pack=other",
+            "a" * 39,
+            "A" * 40,
+            self.base + "\n",
+        ):
+            with self.assertRaises(ValueError):
+                stage(invalid, self.base)
+            with self.assertRaises(ValueError):
+                stage(self.base, invalid)
+
+    def test_only_fetch_sees_user_config_and_never_prompts(self):
+        env = self.git._fetch_env()
+        self.assertEqual(env["HOME"], os.environ["HOME"])
+        self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "https")
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(env["GIT_ASKPASS"], "/usr/bin/false")
+        self.assertNotIn("GIT_CONFIG_GLOBAL", env)
+        # Never read the operator's own config or invoke any helper in tests.
+        env["HOME"] = str(self.root)
+        (self.root / ".gitconfig").write_text(
+            "[pilot]\n  marker = visible\n[http]\n  followRedirects = true\n"
+        )
+        self.assertEqual(
+            self.git._run(env, "config", "--get", "pilot.marker"), b"visible\n"
+        )
+        self.assertEqual(
+            self.git._run(env, "config", "--get", "http.followRedirects"), b"false\n"
+        )
+        with self.assertRaisesRegex(ValueError, "Git operation failed"):
+            self.git("config", "--get", "pilot.marker")
+
+    def test_refuse_external_object_store(self):
+        (self.objects / "info").mkdir()
+        (self.objects / "info/alternates").write_text("/other\n")
+        with self.assertRaisesRegex(ValueError, "external object store"):
+            _Git(self.sandbox, self.objects.parent)

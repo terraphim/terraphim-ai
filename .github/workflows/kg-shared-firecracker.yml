@@ -1,0 +1,35 @@
+name: KG shared Firecracker
+
+on:
+  push:
+    branches: [task/fc-runner-checkpoints]
+    paths: [.github/workflows/kg-shared-firecracker.yml]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: kg-firecracker-linux-laptop-gpu
+  cancel-in-progress: false
+
+jobs:
+  workspace:
+    if: github.repository == 'terraphim/terraphim-ai' && github.ref == 'refs/heads/task/fc-runner-checkpoints'
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
+    timeout-minutes: 15
+    steps:
+      - name: Verify the persistent KG workspace in Firecracker
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = terraphim-ai-laptop-1
+          test "$(/usr/bin/uname -n)" = linux-laptop-gpu
+          test "$HOME" = /home/alex
+          XDG_RUNTIME_DIR="/run/user/$(/usr/bin/id -u)"
+          export XDG_RUNTIME_DIR
+          unit="kg-shared-github-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.service"
+          trap '/usr/bin/systemctl --user stop "$unit" || true; exit 130' INT TERM
+          /usr/bin/systemd-run --user --quiet --collect --wait --pipe --unit="$unit" \
+            -p NoNewPrivileges=yes -p UMask=0077 -p KillMode=control-group \
+            -p RuntimeMaxSec=820 -p MemoryMax=7G -p CPUQuota=400% -p TasksMax=192 -p LimitCORE=0 \
+            /usr/bin/env -i HOME="$HOME" PATH=/usr/bin \
+            /usr/bin/python3 -B -s /home/alex/.local/share/terraphim-kg-shared/kg_shared_github.py
