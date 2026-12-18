@@ -68,7 +68,7 @@ def install(cwd, trial, script, debug):
     )
 
 
-def cache_counts(log, imported):
+def cache_counts(log, imported, *, baseline=False):
     lines = "\n".join(
         line.removeprefix("KG_SERIAL ")
         for line in log.splitlines()
@@ -79,7 +79,7 @@ def cache_counts(log, imported):
         "cache transfer mismatch",
     )
     rows = re.findall(r"^KG_MBX_BEGIN\n(.*?)\nKG_MBX_END$", lines, re.M | re.S)
-    require(len(rows) == 2, "missing mbx statistics")
+    require(len(rows) == 2 + int(baseline), "missing mbx statistics")
     counts = []
     for row in rows:
         data = json.loads(row)

@@ -1,0 +1,19 @@
+[Unit]
+Description=Terraphim pinned KG shared Firecracker runner
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/state/terraphim-kg-shared
+ExecStart=/usr/bin/python3 -B -s %h/.local/share/terraphim-kg-shared/kg_shared_runner.py serve
+UMask=0077
+NoNewPrivileges=yes
+KillMode=control-group
+TimeoutStopSec=35
+Restart=no
+MemoryMax=7G
+CPUQuota=400%
+TasksMax=192
+LimitCORE=0
+
+[Install]
+WantedBy=default.target
