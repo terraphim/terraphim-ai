@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 import acp_trial as a
-from acp_capacity import replay_lock, source_check, usage
+from acp_capacity import check, replay_lock, source_check, usage
 from core_bake import verify
 from core_source import REVISION
 from kg_base import check_disk, disk_identity, require, sha
@@ -28,7 +28,7 @@ DISK = Path("candidate.ext4")
 PROOF = Path("candidate.json")
 
 
-def key():
+def key(script=SCRIPT, revision=REVISION, inputs=INPUTS):
     require(not a.MATCHED, "unexpected profile")
     root = a.base_key()
     require(root["fc"] == a.FC_SHA, "unexpected Firecracker binary")
@@ -36,16 +36,16 @@ def key():
         root=root["root"],
         kernel=root["kernel"],
         fc=root["fc"],
-        guest=sha(SCRIPT),
-        revision=REVISION,
-        inputs=INPUTS,
+        guest=sha(script),
+        revision=revision,
+        inputs=inputs,
     )
 
 
-def seed(tmp):
+def seed(tmp, inputs=INPUTS, size=4096):
     tree = tmp / "seed"
     (tree / "cargo").mkdir(parents=True)
-    for name, expected in INPUTS.items():
+    for name, expected in inputs.items():
         dest = tree / {"src": "project", "tool": "rust"}.get(name, name)
         subprocess.run(
             ["/usr/bin/cp", "--reflink=always", "-a", Path.cwd() / name, dest],
@@ -53,10 +53,9 @@ def seed(tmp):
             timeout=60,
         )
         require(hmac.compare_digest(a.digest(dest), expected), "changed " + name)
-    (tree / "cargo/config.toml").write_text(
-        '[source.crates-io]\nreplace-with = "vendored"\n[source.vendored]\ndirectory = "/work/vendor"\n'
-    )
-    a.w.image(tree, tmp / "live.ext4", 4096)
+    config = '[source.crates-io]\nreplace-with = "vendored"\n[source.vendored]\ndirectory = "/work/vendor"\n'
+    (tree / "cargo/config.toml").write_text(config)
+    a.w.image(tree, tmp / "live.ext4", size)
 
 
 def evidence(text, bake):
@@ -85,28 +84,57 @@ def evidence(text, bake):
     return dict(boot=boots[0], phases=phases, build_events=len(builds))
 
 
-def trial(bake):
-    with replay_lock(source=True), tempfile.TemporaryDirectory(dir=Path.cwd()) as name:
+def trial(bake, *, evidence_dir=None):
+    from core_suite import compare
+
+    return run_candidate(
+        bake, key, SCRIPT, seed, evidence, compare, NATIVE, evidence_dir=evidence_dir
+    )
+
+
+def run_candidate(
+    bake,
+    recipe,
+    script,
+    prepare,
+    inspect,
+    compare,
+    native_sha,
+    *,
+    marker=None,
+    evidence_dir=None,
+):
+    """Bake once or run a fresh clone against a pinned native transcript."""
+    # Small projects have a <=3 GiB disk and reflinked inputs. Use the
+    # existing 4 GiB envelope, retaining the same 128 GiB free-space floor.
+    small = marker in ("catalog", "meta")
+    guard_usage = check if small else source_check
+    with (
+        replay_lock(source=not small),
+        tempfile.TemporaryDirectory(dir=Path.cwd()) as name,
+    ):
         baseline = usage()
 
         def guard():
-            source_check(baseline, usage())
+            guard_usage(baseline, usage())
 
         tmp = Path(name)
         live = tmp / "live.ext4"
         tree = tmp / "input"
         tree.mkdir()
-        binding = key()
-        shutil.copyfile(SCRIPT, tree / "init")
+        binding = recipe()
+        if marker:
+            (tree / marker).touch()
+        shutil.copyfile(script, tree / "init")
         require(sha(tree / "init") == binding["guest"], "script drift")
         if bake:
             require(not DISK.exists() and not PROOF.exists(), "candidate exists")
             require(sha(a.w.KERNEL) == a.w.KERNEL_SHA, "changed kernel")
-            seed(tmp)
+            prepare(tmp)
             (tree / "bake").touch()
         else:
             proof, _ = a.w.private_json(PROOF.absolute())
-            evidence(Path("bake.log").read_text(), True)
+            inspect(Path("bake.log").read_text(), True)
             require(
                 proof["key"] == binding
                 and proof["identity"] == list(disk_identity(DISK)),
@@ -116,13 +144,23 @@ def trial(bake):
                 ["/usr/bin/cp", "--reflink=always", DISK, live], check=True, timeout=15
             )
             live.chmod(0o600)
-        log = Path("bake.log" if bake else "guest.log").resolve()
+        if evidence_dir is not None:
+            from kg_shared_runner import private_dir
+
+            private_dir(evidence_dir)
+            log = evidence_dir / "guest.log"
+            require(not bake and not os.path.lexists(log), "invalid assignment log")
+        else:
+            log = Path("bake.log" if bake else "guest.log").resolve()
         guard()
-        elapsed, text = a.run_vm(tmp, "bake" if bake else "test", log, guard=guard)
-        report = evidence(text, bake)
+        # The small projects have no doctests. Keep rustdoc flags identical
+        # to their bake so that `cargo doc` can reuse its verified output.
+        phase = "bake" if bake else ("replay" if marker else "test")
+        elapsed, text = a.run_vm(tmp, phase, log, guard=guard)
+        report = inspect(text, bake)
         check_disk(live)
         guard()
-        require(key() == binding, "base drift")
+        require(recipe() == binding, "base drift")
         if bake:
             live.chmod(0o400)
             checksum = sha(live)
@@ -136,13 +174,15 @@ def trial(bake):
                 dict(key=binding, identity=list(disk_identity(DISK)), sha256=checksum),
             )
         else:
-            from core_suite import compare
-
             native = Path("native.log")
-            require(hmac.compare_digest(sha(native), NATIVE), "native evidence drift")
-            report.update(compare(native.read_text(), text))
+            require(
+                hmac.compare_digest(sha(native), native_sha), "native evidence drift"
+            )
+            report.update(compare(native.read_bytes().decode(), text))
             require(proof["identity"] == list(disk_identity(DISK)), "candidate changed")
-        return dict(revision=REVISION, bake=bake, seconds=round(elapsed, 3), **report)
+        return dict(
+            revision=binding["revision"], bake=bake, seconds=round(elapsed, 3), **report
+        )
 
 
 if __name__ == "__main__":
