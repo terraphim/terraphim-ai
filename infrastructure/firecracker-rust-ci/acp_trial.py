@@ -89,7 +89,7 @@ def boot(tmp, bake):
     )
 
 
-def launch(tmp, phase, log, *, timeout=600, guard=None):
+def run_vm(tmp, phase, log, *, timeout=600, guard=None):
     """Run a prepared live disk and read-only input tree with the pinned KG root."""
     live = tmp / "live.ext4"
     tree = tmp / "input"
@@ -143,6 +143,12 @@ def launch(tmp, phase, log, *, timeout=600, guard=None):
     duration = time.monotonic() - start
     require(log.stat().st_size < 16 << 20, "oversize log")
     text = log.read_text(errors="replace")
+    return duration, text
+
+
+def launch(tmp, phase, log, *, timeout=600, guard=None):
+    duration, text = run_vm(tmp, phase, log, timeout=timeout, guard=guard)
+    live = tmp / "live.ext4"
     phases = re.findall(r"^ACP_PHASE (\w+) ([\d.]+)", text, re.M)
     require(
         [p for p, _ in phases] == ["train", "fmt", "clippy", phase, "done"]

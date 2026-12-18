@@ -672,3 +672,23 @@ Runner #38 logged 36 dedicated status-writer HTTP 403s across 11 revisions of on
 - With that primed shared compiler store and separate targets, two independent experiments each ran two concurrent pairs. All eight inventories matched (16 and 17), including doctests. First pair overlap 2.009 and 1.906 seconds; each store reported six hits. The second pairs had zero builds. These are test-command trials, not proof of a fleet-wide environment or complete CI.
 
 Share verified dependencies and compiler objects, not a mutable target across revisions. Qualify per-job reflinks or immutable exact-input generations with both providers before withdrawing any production overrides. Keep the current routes until then.
+
+### R24: Core offline pilot, 2026-12-18
+
+**Scope.** Operator replay only. No new listener, workflow, provider permission, host quota or production route. The existing KG kernel and immutable root remain unchanged. Core pins Rust 1.99.0, so the private work disk carries the laptop's matching toolchain, including rustdoc, plus offline vendor sources, release train checker and actual Core workspace. The two `--all-targets` commands do not include a separate doctest phase.
+
+Main fc1bca4f22 passed native 57664 but did not qualify offline. The first replay rejected seven localhost HTTP failures and a throughput benchmark which fetched a staging URL. No cases were filtered. The guest now enables only `lo` (no virtio NIC), and Core branch `task/fc-core-offline` changes both benchmark loads to the tracked full `term_to_id.json` via `local_example_full()`. This changes the benchmark dataset; do not compare scores across the change. Native 57706/job 104266 on #31 and both VM replays used the same pilot SHA `adc65e679d62120e7b50a27764cce532ec9ad996`.
+
+**Reproduce.** On a trusted operator machine run `python3 -B -s core_native.py PRIVATE/native.log` from `infrastructure/firecracker-rust-ci` with the read-only provider environment. Transfer only the verified log to a fresh 0700 pilot directory on linux-laptop-gpu. Do not send provider credentials to the VM. Set `CI` below to the installed runtime directory with the matching Core, ACP and KG helper modules. `CORE_REPO` is a local Git checkout containing the pinned object. `TRAIN_TREE` contains `train-check/` and `release-train.toml` from 9b1b567d395db82beba84fc71d254e99b37c5d86 (same sealed inputs as ACP). Keep the command working directory private and distinct from the runtime.
+
+```bash
+umask 077
+export PYTHONPATH="$CI"
+bash "$CI/core-stage.sh" "$CORE_REPO" "$TRAIN_TREE"
+python3 -B -s "$CI/core_trial.py" --bake >bake.json
+python3 -B -s "$CI/core_trial.py" >warm.json
+```
+
+Staging runs both workflow provenance gates in a private detached export and vendors both lockfiles offline. Fresh Linux staging reproduced all five input digests. The 4 GiB sparse work image uses the optimized dev/test profile. Under the existing JSON lock the bake checks train, fmt, Clippy with warnings denied, workspace build and both test compilations with `--no-run`. Validate 48 workspace and 11 feature-lane executables. The candidate is not a result. Keep `bake.log` with its private receipt. Replays check identity and run on a disposable reflink; only a clean boot matching the native target-qualified cases, ignored outcomes and Criterion IDs qualifies. The first bake was validated against the final executable inventory checker before replay. No complete image hash on warm runs. Refuse unexpected inputs, leftover candidates or missing evidence; provision a fresh directory instead of overwriting anything.
+
+**Result.** Optimized preparation took 255.596 s guest time. Two distinct boots took 37.341 and 36.904 s with no compilation or checking events. Both passed 848 tests, matched two ignored tests and 217 Criterion test-mode successes (151 workspace, 66 feature-enabled automata). Digest `853668e9418ec87932715c929b33af162d6929cd836ab65855a95d169373a3e1`. The first boot reached workspace tests at 2.09 s and automata at 31.81 s. Native provider elapsed time was 199 s including compilation, so this is not a warm-to-warm speed comparison. No RAM snapshot. To withdraw, stop invoking the pilot; all native routes remain unchanged. A provider shadow job and a warm native comparison are still outstanding.
