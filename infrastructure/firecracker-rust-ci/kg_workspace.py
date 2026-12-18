@@ -420,6 +420,21 @@ def provision_layer(name, key, mb, build):
     return disk, proof, hit
 
 
+def receipt_inputs(project, manifests, full):
+    return fingerprint(
+        [
+            dependency_key("", manifests),
+            [
+                (project / "crates" / member / "src/main.rs").is_file()
+                for member in MEMBERS
+            ],
+            sha(HERE / "kg-session.sh"),
+            sha(HERE / ("kg-full.sh" if full else "kg-workspace.sh")),
+            sha(HERE / "kg_workspace"),
+        ]
+    )
+
+
 def execute(
     revision,
     warm,
@@ -485,18 +500,7 @@ def execute(
             str(p.relative_to(project)): sha(p) for p in project.rglob("Cargo.toml")
         }
         started = time.monotonic()
-        inputs = fingerprint(
-            [
-                dependency_key("", manifests),
-                [
-                    (project / "crates" / member / "src/main.rs").is_file()
-                    for member in MEMBERS
-                ],
-                sha(HERE / "kg-session.sh"),
-                sha(HERE / ("kg-full.sh" if full else "kg-workspace.sh")),
-                sha(HERE / "kg_workspace"),
-            ]
-        )
+        inputs = receipt_inputs(project, manifests, full)
         path = CACHE / f"verified-{inputs}.json"
         if warm:
             # Host compiler/headers are provisioning inputs, not runtime dependencies.

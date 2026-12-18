@@ -349,3 +349,36 @@ Three measured groups with ordered, non-overlapping windows (excluding the first
 | Pre-test binary replay | 254.84 | 217.77 | 13.84 | 23.23 |
 
 The API's test interval exceeded the Cargo window by 4 KiB at the median. Rustdoc windows accounted for 85.45% of replay Cargo reads, not 85.45% of elapsed time. Keep rustdoc and the entire doctest suite. Next measure whether preparing toolchain pages before the job helps after charging preparation and restore costs. Keep memory state optional: the baked root and dependency disks must remain sufficient for disconnected cold boot and recovery even if no performance cache exists. Neither provider's production routing changed.
+
+### R11: pre-source memory restore (operator diagnostic only)
+
+**Question.** Can the same source-free, toolchain-warm guest accept two different real revisions, and is it worth the cost? R10 measured reads during **binary retries**. This trial starts from the verified **dependency** disk, not a pre-test binary disk. It measures a different workload: the three members compile on every leg. It does not claim to eliminate R10's 217.77 MiB or replace the binary-retry path.
+
+**Procedure.** After confirming no queued or running KG jobs and matching the native inventories of pushes 57561 and 57583, run from the private R10-compatible helper directory on `linux-laptop-gpu`:
+
+```sh
+systemd-run --user --same-dir --wait --pipe --collect -p KillMode=control-group \
+  -p CPUQuota=400% -p MemoryMax=7G -p TasksMax=256 -p RuntimeMaxSec=300 \
+  -p UMask=0077 /usr/bin/python3 -B -s kg_ram_trial.py --jobs
+```
+
+Omit `--jobs` for just the two independent restore-and-echo checks. Alternate with `--jobs --reverse` to reverse the order within each pair. Keep reports owner-only. The transient service owns the VMM processes. Hold the existing local JSON inode lock throughout, without writing provider status. No listener, workflow, credentials or shared image changes. No network device. Keep the original admission thresholds: 2,048 MiB RAM file + 1,536 MiB diagnostic root + 4,096 MiB work + 32 MiB source + 256 MiB allowance = 7,968 MiB. Only one work/source pair exists at a time. Storage admission is also sampled throughout VM execution. Normal guests use 4 GiB RAM; both diagnostic arms use 2 GiB and four vCPUs.
+
+1. Require the existing root/dependency receipt, kernel identity and R10 baked audit for both pinned inputs. Add the serial gate and R10 read wrappers only to an ephemeral root reflink. Capture no job data: fixed-geometry work and source devices are empty sparse placeholders, not mounted. Read rustdoc, librustc_driver and LLVM from the read-only root into the guest page cache. No Cargo invocation before capture.
+2. On pinned Firecracker 1.7.0, pause and confirm state, `PUT /snapshot/create` (Full), resume, challenge and stop the seed. Remove its private drive directory. In fresh API-only VMMs use `PUT /snapshot/load` with a file memory backend, still paused. Confirm `GET /` state and the VMM's actual open paths for all three drives before resuming. Relative work/source paths must resolve inside each new private directory. Require a unique host challenge echoed in an exact guest response, then clean stop and reap for both empty restores. The console can echo LF as literal `^J`; frame acknowledgements on a fresh line rather than accepting substring matches.
+3. Only after both checks pass, compare fresh boots and restores with independent dependency reflinks and pinned source images. Each leg runs fmt, Clippy, build, quiesce/remount, full Cargo tests including doctests, unmount, clean shutdown and offline disk check. Require the native case-list digest, not just totals. This diagnostic does not create the normal recovery checkpoint at quiesce. A fresh challenge proves live transport, **not** unique guest entropy, boot identity or time. Restrict to public, secret-free fixtures. Never import/export the memory pair or retry an ambiguous command. On a failed pre-job gate, abort the experiment; the ordinary disk-only path remains independent. Do not count fallback as a restore.
+
+**Result: keep RAM off by default.** Four alternating groups on `linux-laptop-gpu` (exclude the development group) produced eight empty restore checks and eight cold/restored job pairs. Every job passed the exact native 16 or 17 cases, with only workspace compilation, zero dependency builds and no cached test outcomes. `bigbox` and `linux-small-box` reproduced the numeric medians. Cold means a new guest, not a flushed host page cache.
+
+| Median per job | Fresh boot | Memory restore |
+|---|---:|---:|
+| Launch to serial acknowledgement | 349.51 ms | 32.24 ms |
+| Build phase | 4.688 s | 4.709 s |
+| Test phase | 2.377 s | 2.426 s |
+| Cargo test virtual reads | 413.55 MiB | 405.08 MiB |
+| Within rustdoc windows | 10.43 MiB | 2.05 MiB |
+| Disk preparation through cleanup | 7.963 s | 7.908 s |
+
+Median load API + paused confirmation was 5.22 ms, **not** time to usable guest. Median prewarm to readiness was 681 ms, pause/create/confirmation 1.236 s, seed including teardown 2.070 s. The full RAM/state pair occupied 2,147,532,800 bytes by allocated blocks. Diagnostic root preparation, seed and two smoke checks together cost 2.434 s per group outside the per-leg interval. Per-leg time excludes common checkout and receipt verification. Restores won only 4/8 pairs; paired savings ranged from -299 to +1,458 ms. A roughly 55 ms difference of arm medians before setup is not reliable evidence for amortization, provider speedup or cutover. Do not persist the template. Prioritize the verified dependency disk and measure exact-input pre-test binaries separately before revisiting memory. No routing changes.
+
+After removing the templates, the ordinary 4 GiB offline disk driver independently passed 57561 and 57583 (16/17 respective cases, 7.732/7.783 s VM intervals) with the same baked audit, only three members compiled and no retry. This verifies independence from RAM, not a new fault-injection test.
