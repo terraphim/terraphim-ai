@@ -1,0 +1,145 @@
+"""Pinned ACP pre-test benchmark. No provider registration or network in the VM."""
+
+import argparse
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+
+import acp_trial as a
+from acp_suite import compare
+from kg_base import disk_identity, require, sha
+
+RUN = a.BASE / "r18"
+SCRIPT = a.HERE / "acp-pretest.sh"
+DISK = RUN / "pretest.ext4"
+PROOF = RUN / "pretest.json"
+DELTA = "b18fcfa1ee4e334112f7c2c0df2b7d5fc6777af8da85c243d192cd38aced064d"
+CHANGED = "4bb55430a118d61585dbc3a21fcc6dcd21700a388e42b4d14bef0c1af4f1e34f"
+SUITES = {
+    "same": "981dd00155e1ced06624f086a8a6abc7ca021128a48f545401c12d8a409e1602",
+    "changed": "31b06f70c26b633fc2fe01cf65720a97e5aa0e9f82daccff1b6023efedcd7bc9",
+}
+MODES = {
+    "prepare": a.MEMBERS,
+    "same": set(),
+    "changed": a.MEMBERS - {"protocol-decision-trace"},
+    "control": a.MEMBERS,
+}
+
+
+def check_builds(text, mode):
+    expected = MODES[mode]
+    split = "prepare" if mode == "prepare" else "test"
+    clippy, tests = text.split("ACP_PHASE clippy ", 1)[1].split(
+        f"ACP_PHASE {split} ", 1
+    )
+    for phase, verb in ((clippy, "Checking"), (tests, "Compiling")):
+        rows = re.findall(r"^\s*(Checking|Compiling) (\S+) (.*)$", phase, re.M)
+        require(
+            len(rows) == len(expected)
+            and {name for _, name, _ in rows} == expected
+            and all(
+                action == verb and "(/work/project/crates/" in detail
+                for action, _, detail in rows
+            ),
+            f"unexpected {verb} inventory: {rows}",
+        )
+    if mode == "prepare":
+        require(
+            len(re.findall(r"^\s*Executable ", tests, re.M)) == 15
+            and "test result:" not in text,
+            "not a pre-test checkpoint",
+        )
+    return tests.split("ACP_PHASE done ")[0]
+
+
+def inputs(tree, mode):
+    tree.mkdir()
+    shutil.copyfile(SCRIPT, tree / "init")
+    (tree / "mode").write_text(mode + "\n")
+    if mode == "same":
+        return
+    if mode == "changed":
+        origin, dest, pin = RUN / "delta", tree / "delta", DELTA
+    elif mode == "control":
+        origin, dest, pin = RUN / "control", tree / "src", CHANGED
+    else:
+        origin, dest, pin = a.BASE / "src", tree / "src", a.SOURCE
+    shutil.copytree(origin, dest, symlinks=True)
+    require(hmac.compare_digest(a.digest(dest), pin), "source mismatch")
+
+
+def select(mode, key):
+    if mode == "prepare":
+        require(not DISK.exists() and not PROOF.exists(), "checkpoint already exists")
+    if mode in ("control", "prepare"):
+        return a.DISK
+    doc, _ = a.w.private_json(PROOF)
+    require(
+        doc["key"] == key and doc["identity"] == list(disk_identity(DISK)),
+        "checkpoint changed",
+    )
+    return DISK
+
+
+def run(mode):
+    start = time.monotonic()
+    require(
+        RUN.is_dir()
+        and not RUN.is_symlink()
+        and RUN.stat().st_uid == os.getuid()
+        and RUN.stat().st_mode & 0o777 == 0o700,
+        "unsafe pilot directory",
+    )
+    parent = a.verified_disk(a.base_key())
+    key = dict(schema="acp-pretest-v1", parent=parent, script=sha(SCRIPT))
+    source = select(mode, key)
+    validation_ms = round((time.monotonic() - start) * 1000, 3)
+    with tempfile.TemporaryDirectory(dir=RUN) as folder:
+        tmp = Path(folder)
+        live = tmp / "live.ext4"
+        subprocess.run(["/usr/bin/cp", "--reflink=always", source, live], check=True)
+        live.chmod(0o600)
+        inputs(tmp / "input", mode)
+        phase = "prepare" if mode == "prepare" else "test"
+        result, text = a.launch(tmp, phase, RUN / f"{mode}.log")
+        tests = check_builds(text, mode)
+        if mode == "prepare":
+            live.chmod(0o400)
+            live.rename(DISK)
+            with PROOF.open("x") as out:
+                json.dump(
+                    dict(key=key, identity=disk_identity(DISK), sha256=sha(DISK)), out
+                )
+        else:
+            label = "same" if mode == "same" else "changed"
+            native = (RUN / f"{label}-4.log").read_text()
+            suite = compare(native, tests, dedup=label == "changed")
+            require(
+                hmac.compare_digest(suite["digest"], SUITES[label]),
+                "native inventory drift",
+            )
+            result.update(suite)
+    return dict(
+        mode=mode,
+        validation_ms=validation_ms,
+        workspace_builds=len(MODES[mode]),
+        dependency_builds=0,
+        total_s=round(time.monotonic() - start, 3),
+        **result,
+    )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=MODES)
+    args = parser.parse_args()
+    os.umask(0o077)
+    with a.w.status_lock(Path.home() / ".terraphim-checkpoint-probe.json"):
+        print(json.dumps(run(args.mode)))

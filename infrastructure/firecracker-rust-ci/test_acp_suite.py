@@ -76,6 +76,17 @@ class SuiteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compare(self.log, log)
 
+    def test_dedup_inventory_is_explicit_and_required(self):
+        changed = self.log + section(
+            "Running tests/dedup_conflict.rs (target/debug/deps/dedup_conflict-1ea)",
+            "dedup_conflict",
+        )
+        self.assertEqual(compare(changed, changed, dedup=True)["tests"], 23)
+        with self.assertRaises(ValueError):
+            compare(changed, changed)
+        with self.assertRaises(ValueError):
+            compare(self.log, self.log, dedup=True)
+
     def test_comparison_is_target_qualified(self):
         swapped = (
             self.log.replace("test protocol_adapters ...", "test MOVED ...")

@@ -517,3 +517,42 @@ The VM uses the existing verified full Rust root read-only. Its release gate sub
 * The successful 3 GiB bake used 1.1 GiB allocated, 86.631 s VM time, 104.974 s total service time. Two fresh warm boots took 9.683 and 9.831 s (10.075 and 10.297 s service time, each 1.6G peak). Both checked and compiled all eight local members, no registry builds. All 137 tests across 22 targets matched the native case inventory, zero ignored, SHA-256 `981dd00155e1ced06624f086a8a6abc7ca021128a48f545401c12d8a409e1602`. The second VM spent 0.39 s in train, 0.11 s in fmt, 2.16 s in Clippy and 6.56 s in the test phase including compilation.
 * The same native commands with the complete existing target took 2.198 s, no crate rebuilds. This is a stronger cache than the guest dependency-only disk. Keep native CI authoritative. Next compare a pre-test artifact layer against this warm control and measure changed-source runs before proposing a shadow lane.
 * Linux `python3 -B -s -m unittest discover` passed 289 with four skips. Four mutations of the real transcript (registry rebuild, missing member check, failed case, wrong doctest target) were rejected. Local focused tests passed; full macOS discovery encountered ENOSPC. No provider registrations, workflows or KG caches changed.
+
+### R18: ACP pre-test disk and changed-source replay, 2026-12-18
+
+Retain R17 as the dependency-only control. The new private Btrfs layer includes the exact release sources and 15 test executables after `cargo test --workspace --locked --no-run`, before any tests. Preparation took 18.239 s including one full disk hash. The 3 GiB logical disk used only 62.41 MiB exclusive space (`btrfs filesystem du`); 1.04 GiB was shared with the parent. Never publish a writable clone or treat preparation as a test result. The same local JSON lock covers each invocation. Require the original verified dependency receipt, root, kernel, guest script, exact pre-test recipe and read-only disk identity. The fixed `same` command means replay the sealed revision, not check an incoming arbitrary ref.
+
+**Real delta.** On the R17 release replay the five Rust files under `crates/protocol-core` from Gitea task #41 (`9c1be81f72330ce549f3f648edc058d88e85a339`), changing only the integration test import to the released crate name. This is a pinned overlay, not the historical branch build. It adds 13 tests including `dedup_conflict`. The full native tree and guest delta are independently pinned. No manifest or dependency changes. Explicitly clean `terraphim-protocol-core` before applying the additive/modifying overlay; this does not implement general deletion handling or automatic change classification.
+
+From an ACP checkout containing that object, after staging the updated ACP scripts alongside the R17 installation (including `acp-guest.sh` unchanged), run once in a fresh R18 directory:
+
+```bash
+set -eo pipefail
+git archive 9c1be81f72330ce549f3f648edc058d88e85a339 crates/protocol-core/src/{dedup,envelope,error,lib}.rs crates/protocol-core/tests/dedup_conflict.rs | ssh linux-laptop-gpu 'set -e; umask 077; cd ~/.local/share/acp-r17; mkdir r18; mkdir r18/delta; tar xf - -C r18/delta; sed -i "s/^use protocol_core::/use terraphim_protocol_core::/" r18/delta/crates/protocol-core/tests/dedup_conflict.rs'
+```
+
+Then on the laptop:
+
+```bash
+set -e
+cd ~/.local/share/acp-r17
+export PYTHONPATH="$HOME/.local/share/terraphim-kg-shared"
+python3 -B -s acp_native.py
+for mode in prepare same changed control; do
+  systemd-run --user --same-dir --wait --pipe --collect -p UMask=0077 -p MemoryMax=7G -p RuntimeMaxSec=180 \
+    /usr/bin/env PYTHONPATH="$PYTHONPATH" /usr/bin/python3 -B -s acp_pretest.py "$mode"
+done
+ACP_R18_LOGS="$PWD/r18" python3 -B -s -m unittest test_acp_pretest
+```
+
+Repeat only `same`, `changed` and `control`; archive each JSON and log separately, away from native numbered logs. Eleven distinct VM boots passed. Times below are harness wall seconds, including disk setup and cleanup but excluding service startup. Median receipt validation was 7.495 ms. No external crate rebuilds. All Cargo tests and executable doctests ran on every replay.
+
+| Guest input | Runs | Median | Range | Member builds | Matching native cases |
+|---|---:|---:|---:|---:|---:|
+| Exact release, pre-test | 5 | 5.650 | 5.594–34.307 | 0 | 137 |
+| #41 overlay, pre-test | 3 | 9.802 | 9.781–10.142 | 7 | 150 |
+| #41 overlay, dependency-only | 3 | 10.385 | 10.362–10.839 | 8 | 150 |
+
+First exact replay coincided with elevated host I/O pressure and remains in the results. Native warm command totals were 1.911/2.049 s unchanged and 14.651/14.362 s changed; the host uses an optimized profile and mbx, the guest an unoptimized profile. Do not infer a provider speedup. The release dependency-only regression took 9.882 s in the VM (10.239 s service). The changed suite digest was `31b06f70c26b633fc2fe01cf65720a97e5aa0e9f82daccff1b6023efedcd7bc9` in both guest modes and native runs. The retained layer saves limited time on a core change because seven of eight members rebuild. Keep native CI authoritative. Compare matched compiler profiles before considering provider cutover.
+
+Local discovery passed 284 tests with 13 skips; Linux discovery with real R18 logs passed 293 with four skips. Negative checks rejected incorrect build inventories, a missing test, an old suite, stale recipe and repeated preparation. No change to ACP upstream or the KG listeners.

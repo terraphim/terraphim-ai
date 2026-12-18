@@ -51,7 +51,7 @@ def _target(line):
     raise ValueError("unexpected Cargo test source")
 
 
-def _suite(log):
+def _suite(log, required):
     if not isinstance(log, str):
         raise ValueError("expected Cargo output text")
     completed = set()
@@ -64,7 +64,7 @@ def _suite(log):
             if target is not None:
                 raise ValueError(f"incomplete target: {target}")
             target = _target(line)
-            if target not in _REQUIRED or target in completed:
+            if target not in required or target in completed:
                 raise ValueError(f"unexpected or duplicate target: {target}")
             passed = ignored = 0
         elif line.startswith("running "):
@@ -99,16 +99,23 @@ def _suite(log):
                 ignored += 1
         elif line.startswith(("error:", "error[", "failures:", "FAILED")):
             raise ValueError("Cargo reported failure")
-    if target is not None or completed != _REQUIRED or not any(cases.values()):
+    if target is not None or completed != required or not any(cases.values()):
         raise ValueError("incomplete or empty ACP suite")
     return cases
 
 
-def compare(native: str, guest: str) -> dict:
+def inventory(native: str, *, dedup: bool = False, guest: str | None = None) -> dict:
     """Return passed/ignored counts and a SHA-256 over sorted target/name/outcome pairs."""
-    cases = _suite(native)
-    if cases != _suite(guest):
+    required = _REQUIRED | {"integration:dedup_conflict"} if dedup else _REQUIRED
+    cases = _suite(native, required)
+    if guest is not None and cases != _suite(guest, required):
         raise ValueError("ACP test identities or outcomes differ")
     digest = hashlib.sha256(json.dumps(sorted(cases.items())).encode()).hexdigest()
     passed = sum(cases.values())
     return dict(tests=passed, digest=digest, ignored=len(cases) - passed)
+
+
+def compare(native: str, guest: str, *, dedup: bool = False) -> dict:
+    if not isinstance(guest, str):
+        raise ValueError("missing guest transcript")
+    return inventory(native, dedup=dedup, guest=guest)

@@ -73,6 +73,15 @@ def boot(tmp, bake):
     shutil.copyfile(HERE / "acp-guest.sh", tree / "init")
     if bake:
         (tree / "bake").touch()
+    return launch(
+        tmp, "bake" if bake else "test", BASE / ("bake.log" if bake else "guest.log")
+    )
+
+
+def launch(tmp, phase, log):
+    """Run a prepared live disk and read-only input tree with the pinned KG root."""
+    live = tmp / "live.ext4"
+    tree = tmp / "input"
     source = tmp / "source.ext4"
     w.image(tree, source, 32)
     root = w.CACHE / f"root-{ROOT}/disk.ext4"
@@ -80,7 +89,7 @@ def boot(tmp, bake):
     data = json.loads(cfg.read_text())
     # Rustdoc links executable doctests separately and does not inherit RUSTFLAGS.
     # Pass an init environment variable only for the test boot, not the bake.
-    if not bake:
+    if phase == "test":
         data["boot-source"]["boot_args"] += (
             " RUSTDOCFLAGS=-Clink-arg=-fno-use-linker-plugin"
         )
@@ -90,7 +99,6 @@ def boot(tmp, bake):
     data["machine-config"].update(w.machine_config())
     require(not data.get("network-interfaces"), "network not allowed")
     cfg.write_text(json.dumps(data))
-    log = BASE / ("bake.log" if bake else "guest.log")
     start = time.monotonic()
     with log.open("wb") as out:
         subprocess.run(
@@ -108,8 +116,7 @@ def boot(tmp, bake):
     text = log.read_text(errors="replace")
     phases = re.findall(r"^ACP_PHASE (\w+) ([\d.]+)", text, re.M)
     require(
-        [p for p, _ in phases]
-        == ["train", "fmt", "clippy", "bake" if bake else "test", "done"]
+        [p for p, _ in phases] == ["train", "fmt", "clippy", phase, "done"]
         and text.splitlines().count("ACP_CLEAN") == 1
         and "ACP_ABORT" not in text
         and "train-check: agent-communication-protocol OK: 2 crates at 3.0.0" in text,
@@ -160,7 +167,7 @@ def warm_evidence(native, text):
     return dict(**result, workspace_builds=len(MEMBERS), dependency_builds=0)
 
 
-def trial():
+def base_key():
     require(
         BASE.stat().st_mode & 0o777 == 0o700 and BASE.stat().st_uid == os.getuid(),
         "private staging required",
@@ -181,6 +188,20 @@ def trial():
         config=CONFIG,
         fc=sha(FC),
     )
+    return key
+
+
+def verified_disk(key):
+    proof, _ = w.private_json(PROOF)
+    require(
+        proof["key"] == key and proof["identity"] == list(disk_identity(DISK)),
+        "stale ACP disk",
+    )
+    return proof
+
+
+def trial():
+    key = base_key()
     bake = not PROOF.exists()
     if bake:
         require(not DISK.exists(), "check staged inputs")
@@ -188,11 +209,7 @@ def trial():
             key["fc"] == FC_SHA and sha(w.KERNEL) == w.KERNEL_SHA, "runtime changed"
         )
     else:
-        proof, _ = w.private_json(PROOF)
-        require(
-            proof["key"] == key and proof["identity"] == list(disk_identity(DISK)),
-            "stale ACP disk",
-        )
+        verified_disk(key)
     with tempfile.TemporaryDirectory(dir=BASE) as name:
         tmp = Path(name)
         result, text = boot(tmp, bake)
