@@ -1,0 +1,9 @@
+name: ACP local verification
+on:
+  push:
+    branches: [task/fc-runner-checkpoints]
+    paths: [.github/workflows/acp-firecracker-controller.yml]
+permissions: {}
+jobs:
+  verify:
+    uses: terraphim/terraphim-ai/.github/workflows/acp-firecracker-worker.yml@349bcd0edcd98538fd63c2c9b7015c0cecd285c7
