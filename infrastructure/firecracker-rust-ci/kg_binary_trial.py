@@ -9,7 +9,6 @@ import json
 import os
 import re
 import socket
-import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -17,63 +16,9 @@ from kg_full_verify import ROOT_KEY, DEPS_KEY
 import kg_workspace as w
 from kg_base import require, check_disk, disk_identity, sha
 from kg_full import SHA
+from kg_baked import debug
 from kg_suite import suite
 from checkpoint_preflight import status_lock, check_mount, command
-
-
-def debug(cwd, disk, cmd, write=False):
-    return subprocess.run(
-        ["/usr/bin/debugfs", *(["-w"] if write else []), "-R", cmd, disk],
-        cwd=cwd,
-        check=True,
-        capture_output=True,
-        timeout=10,
-        text=True,
-    ).stdout
-
-
-def inventory(cwd, disk):
-    base = "/project/target/debug/build"
-    dirs = re.findall(
-        r"^/\d+/04\d+/\d+/\d+/([a-zA-Z0-9_-]+)//$",
-        debug(cwd, disk, "ls -p " + base),
-        re.M,
-    )
-
-    def batch(paths):
-        cmds = "".join("ls -p " + path + "\n" for path in paths)
-        return subprocess.run(
-            ["/usr/bin/debugfs", "-f", "-", disk],
-            input=cmds,
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        ).stdout
-
-    parent = None
-    paths = []
-    for line in batch([base + "/" + d for d in dirs]).splitlines():
-        if line.startswith("debugfs: ls -p "):
-            parent = line.split()[-1]
-        m = re.fullmatch(r"/\d+/04\d+/\d+/\d+/([a-f0-9]{16})//", line)
-        if m:
-            require(parent is not None, "missing artifact parent")
-            paths.append(parent + "/" + m[1] + "/out")
-    listing = batch(paths)
-    names = [r.split("/")[5] for r in listing.splitlines() if r.startswith("/")]
-    counts = {
-        ext: sum(n.endswith(ext) for n in names) for ext in (".rlib", ".rmeta", ".so")
-    }
-    counts["vendor_entries"] = (
-        sum(r.startswith("/") for r in debug(cwd, disk, "ls -p /vendor").splitlines())
-        - 2
-    )
-    require(
-        counts[".rlib"] and counts[".rmeta"] and counts["vendor_entries"] > 0,
-        "missing dependency artifacts",
-    )
-    return counts
 
 
 def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, **kw):
@@ -86,7 +31,7 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, 
     )
     from kg_guest_cache import install, drive_metrics, cache_counts
 
-    require(mode in ("binary", "metrics", "mbx"), "unknown trial mode")
+    require(mode in ("binary", "metrics", "mbx", "reads"), "unknown trial mode")
     metrics = mode != "binary"
     mbx = mode == "mbx"
     report["mode"] = mode
@@ -104,6 +49,10 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, 
     ).replace(marker, "cargo test --workspace --no-run\n            " + marker)
     if mbx:
         script = install(cwd, trial, script, debug)
+    if mode == "reads":
+        import kg_test_reads
+
+        script = kg_test_reads.install(cwd, trial, script, debug)
     (cwd / "trial.sh").write_text(script)
     debug(cwd, trial, "rm /kg-workspace", True)
     debug(cwd, trial, "write trial.sh /kg-workspace", True)
@@ -111,7 +60,7 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, 
     require((cwd / "after.sh").read_text() == script, "trial mismatch")
     check_disk(trial)
     trial.chmod(0o400)
-    report["artifacts"] = inventory(cwd, cwd / "live.ext4")
+    report["artifacts"] = report["baked"]["artifacts"]
     report["script"] = sha(cwd / "trial.sh")
     report["legs"] = []
     saved = cwd / "checkpoint.ext4"
@@ -202,6 +151,8 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, 
             records = w.profile_records(log)
             require("driver_read_bytes" in records, "missing R8 counters")
             records["arm"] = arm
+            if mode == "reads":
+                records["test_reads"] = kg_test_reads.measure(log, executables)
             if metrics:
                 records["block"] = drive_metrics(folder, log, arm == "cache")
             if mbx:
@@ -216,7 +167,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile-sha256", required=True)
     parser.add_argument(
-        "--mode", choices=("binary", "metrics", "mbx"), default="binary"
+        "--mode", choices=("binary", "metrics", "mbx", "reads"), default="binary"
     )
     args = parser.parse_args()
     os.umask(0o077)

@@ -431,7 +431,17 @@ def execute(
     profile_sha=None,
     binary_trial=False,
     trial_mode="binary",
+    audit=False,
 ):
+    if audit:
+        require(
+            full
+            and not warm
+            and prepare is None
+            and profile_sha is None
+            and not binary_trial,
+            "invalid audit mode",
+        )
     if binary_trial:
         require(profile_sha is not None, "binary trial requires a pinned profile")
     if profile_sha is not None:
@@ -515,12 +525,24 @@ def execute(
         key = dependency_key(root_proof["sha256"], manifests)
         if not warm:
             require(receipt["deps"]["key"] == key, "dependency key changed")
+        if full:
+            from kg_baked import baked_proof
+
+            if not warm:
+                report["baked"] = baked_proof(CACHE, receipt, provision=audit)
         report.update(
             dependency_key=key,
             root_key=root_key,
             validation_ms=round((time.monotonic() - started) * 1000, 3),
         )
         guard()
+        if audit:
+            require(
+                load_receipt(path, inputs) == receipt and kernel_identity() == kernel,
+                "cache changed during audit",
+            )
+            report.update(status="verified")
+            return
         source = cwd / "source.ext4"
         image(project, source, 32)
 
@@ -597,6 +619,8 @@ def execute(
         report.update(cleanup=True, status="failed")
         raise failed
     if warm:
+        if full:
+            report["baked"] = baked_proof(CACHE, receipt, provision=True)
         # Only the operator path may publish. A job must never adopt changed bytes.
         with tempfile.TemporaryDirectory(dir=CACHE) as temp:
             pending = Path(temp) / "verified.json"
@@ -620,9 +644,9 @@ def main():
     )
     _, mode, revision = sys.argv
     require(
-        mode in ("warm", "run", "warm-full", "run-full")
+        mode in ("warm", "run", "warm-full", "run-full", "audit-full")
         and re.fullmatch("[a-f0-9]{40}", revision),
-        "usage: warm|run|warm-full|run-full SHA",
+        "usage: warm|run|warm-full|run-full|audit-full SHA",
     )
     with status_lock(HOME / ".terraphim-checkpoint-probe.json") as lock:
         t = time.monotonic()
@@ -633,6 +657,10 @@ def main():
             status="running",
             started_unix=int(time.time()),
         )
+        if mode == "audit-full":
+            execute(revision, False, result, full=True, audit=True)
+            print(json.dumps(result))
+            return
         write_status(lock, result)
         try:
             execute(
