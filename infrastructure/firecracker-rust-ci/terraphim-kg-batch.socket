@@ -1,0 +1,13 @@
+[Unit]
+Description=Opt-in KG direct/controller pairing socket
+
+[Socket]
+ListenStream=%h/.local/share/terraphim-kg-shared/kg-batch.sock
+SocketMode=0600
+DirectoryMode=0700
+Accept=no
+Backlog=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

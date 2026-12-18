@@ -186,14 +186,13 @@ def _changes(git, parent, commit, *, workflow_oid=None, allow_manifest=False):
         # Only the initial addition of the reviewed tip blob is exceptional.
         if path == MAIN_WORKFLOW and change == b"A" and oid == workflow_oid:
             continue
-        # Exact one-way removal of native push in the reviewed manual fallback.
-        # Never accept a different command, label, reverse edit or pilot change.
+        # The merged tree must preserve native topic pushes and manual dispatch.
         if (
             workflow_oid is not None
             and path == ".gitea/workflows/native-ci.yml"
             and change == b"M"
             and previous_oid == b"fd4aa528892121120e2add2b48db5778c4c7e31b"
-            and oid == b"130d70a16c89f730d08dcbd755bcd491fe959ab7"
+            and oid == b"5c69e3cd9a3a44e4376c1145d8e18c626fc8b47d"
         ):
             continue
         if allow_manifest and change == b"M" and path in MANIFESTS:

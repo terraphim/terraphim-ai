@@ -264,12 +264,25 @@ jobs:
         original = manual.replace(b"on:\n", b"on:\n  push:\n", 1)
         files = {**self.files, WORKFLOW: REVIEWED}
         base = self.history({**files, path: original}, self.base)
-        tip = self.history({**files, path: manual}, base)
+        filtered = original.replace(
+            b"  push:\n", b"  push:\n    branches-ignore: [main]\n"
+        )
+        draft = self.history({**files, path: manual}, base)
+        topic = self.history({**files, path: filtered}, draft)
+        tip = self.history({**files, path: filtered}, base, topic)
         _verify(self.git, tip, tip, base, main=True)
+        for unapproved in (draft, topic, self.history({**files, path: original}, tip)):
+            with self.assertRaises(ValueError):
+                _verify(self.git, unapproved, unapproved, base, main=True)
+        direct = self.history({**files, path: filtered}, base)
         with self.assertRaises(ValueError):
-            _verify(self.git, tip, tip, base)
-        for parent, content in ((tip, original), (base, manual + b"# drift")):
-            bad = self.history({**files, path: content}, parent)
+            _verify(self.git, direct, direct, base)
+        for changed in (
+            filtered + b"# drift",
+            filtered.replace(b"[main]", b"[other]"),
+            filtered.replace(b"  workflow_dispatch:\n", b""),
+        ):
+            bad = self.history({**files, path: changed}, base)
             with self.assertRaises(ValueError):
                 _verify(self.git, bad, bad, base, main=True)
 

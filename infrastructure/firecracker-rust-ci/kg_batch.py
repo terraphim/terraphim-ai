@@ -1,7 +1,7 @@
-"""One operator-armed direct/controller pair. Invoke in a private 11G sibling service.
+"""One direct/controller pair in a private 11G sibling service.
 
-Adapters call join(role, sha) BEFORE taking work_lock. Only an absent socket
-permits ordinary execution; no fallback after any other outcome.
+Adapters call join(role, sha) BEFORE taking work_lock. Only an absent socket or
+an authenticated pre-launch serial-only response permits ordinary execution.
 """
 
 from contextlib import ExitStack, contextmanager
@@ -16,17 +16,21 @@ import socket
 import stat
 import struct
 import sys
+import tempfile
 import threading
 import time
 
 import kg_parallel
+import kg_shared_job as shared
+import kg_workspace as w
 import kg_shared_direct as direct
 import kg_shared_github as controller
 from kg_base import HERE, HOME, require
-from kg_shared_runner import private_dir
+from kg_shared_runner import private_dir, work_lock
 
 SOCKET = HERE / "kg-batch.sock"
 TTL = 240
+PAIR_SECONDS = 5
 ROLES = ("direct", "controller")
 PREFIX = {"direct": "kg-direct-github", "controller": "kg-shared-github"}
 MAX_FRAME = 65536
@@ -135,7 +139,7 @@ def _report(row, role, sha):
 
 
 def join(role, sha):
-    """Return None only on initial absence. Any post-observation error is terminal."""
+    """None authorizes serial execution; ambiguous transport/admission errors raise."""
     return _join(SOCKET, role, sha)
 
 
@@ -158,7 +162,48 @@ def _join(path, role, sha):
         conn.connect(str(path))
         _credentials(conn)
         _send(conn, dict(role=role, sha=sha), end)
-        return _report(_recv(conn, end), role, sha)
+        return _response(_recv(conn, end), role, sha)
+
+
+def _response(row, role, sha):
+    if row.get("mode") == "serial-only":
+        require(
+            row.get("reason") in ("unpaired", "retained-miss")
+            and row
+            == dict(mode="serial-only", reason=row["reason"], role=role, sha=sha),
+            "wrong serial-only response",
+        )
+        return None
+    return _report(row, role, sha)
+
+
+def _activated(env, path, fd=3):
+    require(
+        env.get("LISTEN_PID") == str(os.getpid()) and env.get("LISTEN_FDS") == "1",
+        "expected one systemd activation fd",
+    )
+    private_dir(path.parent)
+    st = path.lstat()
+    require(
+        stat.S_ISSOCK(st.st_mode)
+        and st.st_uid == os.getuid()
+        and stat.S_IMODE(st.st_mode) == 0o600,
+        "unsafe activation socket",
+    )
+    sock = socket.socket(fileno=fd)
+    try:
+        require(
+            sock.family == socket.AF_UNIX
+            and sock.type == socket.SOCK_STREAM
+            and sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN) == 1
+            and sock.getsockname() == str(path),
+            "wrong activation listener",
+        )
+        sock.set_inheritable(False)
+        return sock  # systemd owns the path; close only our descriptor.
+    except BaseException:
+        sock.close()
+        raise
 
 
 @contextmanager
@@ -218,18 +263,62 @@ def _ticket(ticket, pins, clients):
     return role
 
 
-def _serve():
+def _has_binary(store, binding, revision):
+    disk, mode = shared.select(store, binding, revision)
+    require(
+        (mode == "seed" and disk is None)
+        or (mode in ("cache", "binary") and disk is not None),
+        "unknown retention result",
+    )
+    return mode == "binary"
+
+
+def _retained(pins):
+    # Only an explicit clean miss from the checked selector permits serial work.
+    # Release this read-side preflight lock before parallel.run; it independently
+    # revalidates both receipts under its execution lock. Drift there is terminal.
+    matches = []
+    with work_lock():
+        private_dir(w.CACHE)
+        private_dir(shared.STORE)
+        with tempfile.TemporaryDirectory(dir=shared.STORE) as tmp:
+            for role in ROLES:
+                revision = pins[role]
+                src = Path(tmp) / role
+                w.checkout(revision, src)
+                binding = shared.verify_root(shared.binding(shared.inputs(src)))
+                matches.append(_has_binary(shared.STORE, binding, revision))
+    return all(matches)
+
+
+def _accept_peer(listener, end):
+    listener.settimeout(_left(end))
+    try:
+        return listener.accept()[0]
+    except socket.timeout:
+        return None  # Only the accept wait, never credentials/framing/VM errors.
+
+
+def _serve(activated=None):
     _service()
     pins = _pins()
     end = time.monotonic() + TTL
     clients, units = {}, {}
-    with _listen(SOCKET) as listener, ExitStack() as stack:
+    with ExitStack() as stack:
+        listener = stack.enter_context(
+            _listen(SOCKET) if activated is None else activated
+        )
         for _ in ROLES:
-            listener.settimeout(_left(end))
-            conn, _ = listener.accept()
+            optional = activated is not None and bool(clients)
+            peer_end = min(end, time.monotonic() + PAIR_SECONDS) if optional else end
+            conn = _accept_peer(listener, peer_end)
+            if conn is None:
+                if optional:
+                    break
+                raise TimeoutError("KG batch expired without partner")
             stack.enter_context(conn)
             pid = _credentials(conn)
-            ticket = _recv(conn, min(end, time.monotonic() + 5))
+            ticket = _recv(conn, min(peer_end, time.monotonic() + 5))
             role = _ticket(ticket, pins, clients)
             units[role] = _unit(role, _cgroup(pid))
             clients[role] = conn
@@ -241,6 +330,29 @@ def _serve():
                 "provider moved",
             )
         require(_pins() == pins, "batch pins changed")
+        if activated is not None:
+            reason = (
+                "unpaired"
+                if len(clients) == 1
+                else (None if _retained(pins) else "retained-miss")
+            )
+            require(_pins() == pins, "batch pins changed")
+            _live(clients.values())
+            for role, conn in clients.items():
+                require(
+                    _unit(role, _cgroup(_credentials(conn))) == units[role],
+                    "provider moved",
+                )
+            if reason is not None:
+                for role, conn in clients.items():
+                    _send(
+                        conn,
+                        dict(
+                            mode="serial-only", reason=reason, role=role, sha=pins[role]
+                        ),
+                        end,
+                    )
+                return dict(mode="serial-only", reason=reason, provider_units=units)
         _left(end)
         batch = secrets.token_hex(16)
         evidence = kg_parallel.run(*(pins[role] for role in ROLES))
@@ -254,10 +366,18 @@ def _serve():
 
 def main():
     require(
-        len(sys.argv) == 1 and sys.platform == "linux" and os.getuid() != 0,
-        "operator Linux CLI; no arguments",
+        sys.argv[1:] in ([], ["--activated"])
+        and sys.platform == "linux"
+        and os.getuid() != 0,
+        "expected Linux operator CLI or --activated",
     )
     os.umask(0o077)
+    activated = _activated(os.environ, SOCKET) if sys.argv[1:] else None
+    require(
+        activated is not None
+        or not any(k in os.environ for k in ("LISTEN_PID", "LISTEN_FDS")),
+        "activation requires --activated",
+    )
     os.environ.clear()
     os.environ.update(HOME=str(HOME), PATH="/usr/bin", LC_ALL="C")
 
@@ -272,7 +392,7 @@ def main():
     timer.daemon = True
     timer.start()
     try:
-        print(json.dumps(_serve(), allow_nan=False), flush=True)
+        print(json.dumps(_serve(activated), allow_nan=False), flush=True)
     finally:
         timer.cancel()
 

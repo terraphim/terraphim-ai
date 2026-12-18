@@ -1,4 +1,4 @@
-"""Offline checks for the shared runner's only automatic restart path."""
+"""Separate idle connection refusal from verified active-job recovery."""
 
 from configparser import ConfigParser
 from contextlib import redirect_stderr
@@ -51,7 +51,7 @@ class SharedRestartTests(unittest.TestCase):
                 with restart_on_refusal(method):
                     self.fail("entered non-polling RPC")
 
-    def test_service_restarts_only_for_exit_75(self):
+    def test_direct_restart_only_for_exit_75(self):
         unit = ConfigParser(interpolation=None)
         unit.read(Path(__file__).with_name("terraphim-kg-shared.service"))
         self.assertEqual(unit["Service"]["Restart"], "no")
@@ -59,3 +59,21 @@ class SharedRestartTests(unittest.TestCase):
         self.assertEqual(unit["Service"]["RestartSec"], "35")
         self.assertEqual(unit["Unit"]["StartLimitIntervalSec"], "600")
         self.assertEqual(unit["Unit"]["StartLimitBurst"], "10")
+
+    def test_recovery_requires_handoff_gate_and_limits_restarts(self):
+        shared = ConfigParser(interpolation=None)
+        shared.read(Path(__file__).with_name("terraphim-kg-shared.service"))
+        name = shared["Unit"]["OnFailure"]
+        self.assertEqual(name, "terraphim-kg-recover.service")
+        recovery = ConfigParser(interpolation=None)
+        recovery.read(Path(__file__).with_name(name))
+        self.assertEqual(recovery["Unit"]["StartLimitBurst"], "1")
+        self.assertEqual(recovery["Service"]["Type"], "oneshot")
+        self.assertEqual(
+            recovery["Service"]["ExecCondition"],
+            "/usr/bin/python3 -B -s -E %h/.local/share/terraphim-kg-shared/kg_shared_runner.py recovery-ready",
+        )
+        self.assertEqual(
+            recovery["Service"]["ExecStart"],
+            "/usr/bin/systemctl --user --no-block start terraphim-kg-shared.service",
+        )

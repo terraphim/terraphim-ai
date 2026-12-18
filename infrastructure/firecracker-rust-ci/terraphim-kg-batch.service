@@ -1,0 +1,19 @@
+[Unit]
+Description=Admit one opportunistic KG provider pair
+Requires=terraphim-kg-batch.socket
+After=terraphim-kg-batch.socket
+
+[Service]
+Type=exec
+WorkingDirectory=%h/.local/share/terraphim-kg-shared
+ExecStart=/usr/bin/python3 -B -s -E %h/.local/share/terraphim-kg-shared/kg_batch.py --activated
+UMask=0077
+NoNewPrivileges=yes
+KillMode=control-group
+RuntimeMaxSec=250
+TimeoutStopSec=35
+Restart=no
+MemoryMax=11G
+CPUQuota=800%
+TasksMax=384
+LimitCORE=0

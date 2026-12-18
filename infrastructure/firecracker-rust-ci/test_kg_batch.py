@@ -1,14 +1,17 @@
 """Bounded real Unix socket and admission tests. No provider or VM simulation."""
 
+import json
 import os
 from pathlib import Path, PurePosixPath
 import socket
 import struct
+import sys
 import tempfile
 import time
 import unittest
 
 import kg_batch as b
+import kg_shared_cache as cache
 
 A = "a" * 40
 B = "b" * 40
@@ -17,6 +20,74 @@ PINS = {"direct": A, "controller": B}
 
 
 class BatchTests(unittest.TestCase):
+    def test_explicit_serial_only_is_bound_to_ticket(self):
+        for reason in ("unpaired", "retained-miss"):
+            row = dict(mode="serial-only", role="direct", sha=A, reason=reason)
+            self.assertIsNone(b._response(row, "direct", A))
+            for bad in [
+                dict(row, role="controller"),
+                dict(row, sha=B),
+                dict(row, reason="vm-error"),
+                dict(row, extra=True),
+                {},
+            ]:
+                with self.assertRaises(ValueError):
+                    b._response(bad, "direct", A)
+
+    def test_inherited_listener_accept_wait_and_manager_ownership(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "sock"
+            env = dict(LISTEN_FDS="1", LISTEN_PID=str(os.getpid()))
+            with b._listen(path) as manager:
+                for wrong in [dict(env, LISTEN_PID="0"), dict(env, LISTEN_FDS="2"), {}]:
+                    with self.assertRaises(ValueError):
+                        b._activated(wrong, path, manager.fileno())
+                with manager.dup() as listener:
+                    self.assertIsNone(
+                        b._accept_peer(listener, time.monotonic() + 0.015)
+                    )
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.connect(str(path))
+                        with b._accept_peer(listener, time.monotonic() + 1) as peer:
+                            client.close()
+                            with self.assertRaises(EOFError):
+                                b._recv(peer, time.monotonic() + 1)
+                self.assertTrue(path.is_socket())
+                with socket.socket(socket.AF_UNIX) as client:
+                    client.connect(str(path))
+                    manager.accept()[0].close()
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux AF_UNIX SO_ACCEPTCONN")
+    def test_kernel_activation_listener_and_wrong_fd(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "sock"
+            env = dict(LISTEN_FDS="1", LISTEN_PID=str(os.getpid()))
+            with b._listen(path) as manager:
+                with b._activated(env, path, os.dup(manager.fileno())) as listener:
+                    self.assertFalse(listener.get_inheritable())
+                self.assertTrue(path.is_socket())
+                with socket.socket(socket.AF_UNIX) as not_listening:
+                    with self.assertRaises(ValueError):
+                        b._activated(env, path, os.dup(not_listening.fileno()))
+
+    def test_selector_clean_miss_not_drift(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp).resolve()
+            binding = "c" * 64
+            self.assertFalse(b._has_binary(store, binding, A))
+            disk = store / cache.SLOTS[0]
+            with disk.open("xb") as stream:
+                stream.truncate(4096 << 20)
+            disk.chmod(0o400)
+            pointer = store / "current.json"
+            pointer.write_text(json.dumps(cache._record(binding, A, disk)))
+            pointer.chmod(0o600)
+            self.assertTrue(b._has_binary(store, binding, A))
+            self.assertFalse(b._has_binary(store, binding, B))
+            disk.chmod(0o600)
+            with self.assertRaises(ValueError):
+                b._has_binary(store, binding, B)
+
     def test_role_unit_binding(self):
         for role, prefix in b.PREFIX.items():
             unit = f"{prefix}-123-1.service"

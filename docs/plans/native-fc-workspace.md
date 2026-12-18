@@ -444,3 +444,37 @@ The initial push ran a redundant replay. The hardened path releases the parent l
 Supersedes the R15 pre-merge state. Workflow-only KG PR #11 merged as `0f42255985bd41f519b4e078d014a1412b68bbba` with branch protection unchanged. `python3 -B kg_shared_verify.py 57652 0f42255985bd41f519b4e078d014a1412b68bbba 51 --main` verified job 104209, all four commands, 16 cases, 14 compiler hits and zero misses in 12 s. Native 57653/104210 passed in 27 s but used `--lib`; do not claim matched speedup.
 
 KG draft PR #12 (`c9676f0`) removes only native `push`. Runner admission recognises only the exact original-to-manual blob transition on main, never an arbitrary workflow edit. The proposed manual fallback passed on #31 in dispatch 57654/104211 with all four command exits. Keep #12 unmerged: removing the trigger also drops native topic-branch checks; Firecracker currently covers reviewed main history and operator pushes, not every change. Coordinate with #5 before cutover. Do not stop the shared listener.
+
+### R16: native main cutover, automatic pairing and job handoff, 2026-12-18
+
+**Supersedes the R15.1 draft.** KG PR #12 landed as `315c006b9d43df4bd692e5cd5aa35a39a33a2d49`. Only `branches-ignore: [main]` was added to the native trigger. The intermediate proposal dropping all native pushes was never merged and is not admitted. Verify the landed tree delta against its first parent; no fast-forward through the intermediate draft. No branch protection changes. The shared native fleet, topic checks, PR #5 and manual fallback remain intact.
+
+* Topic push 57657/104214 ran on native #31. The only automatic merge push was 57660/104217 on Firecracker #51: 11 s, 14 compiler hits, zero misses, four checks and 16 tests. Verify with `python3 -B kg_shared_verify.py 57660 315c006b9d43df4bd692e5cd5aa35a39a33a2d49 51 --main`.
+* Native manual dispatch 57661/104218 on the same main commit passed four checks and 14 library tests. Dispatch `native-ci.yml` manually on the required ref for unsupported changes. It does not replace the full-suite result. Main still requires the operator actor, exact current tip and admitted history; a new workflow, lock, layout or manifest must be reviewed before advancing the anchor. No blanket permission for arbitrary public source.
+
+**Gitea handoff.** `terraphim-kg-shared.service` has an `OnFailure` gate, not unconditional retry. For ordinary source and binary jobs, after running acknowledgement and source admission, persist `.handoff-executing` and launch one independently bounded `terraphim-kg-active-RUN.service`. It owns the work lock and writes `active-RUN/complete.json` after verified cleanup. Recovery checks the same receipt, attempt, pin and revision before reserving the first delivery via a durable rename. Never replay an uncertain log or terminal RPC. A missing worker outcome, damaged record or `.handoff-delivering` requires reconciliation; do not remove receipts to force a retry. A lost worker, host power loss, or a generation bake is not covered by this listener handoff.
+
+On controlled main dispatch 57659/104216 the listener was killed after the worker started. The worker continued; `terraphim-kg-recover.service` restarted the listener and the same task (40816) completed with 16 cases, one worker, zero recompilations. `python3 -B -s kg_active.py recover RUN SHA` reads evidence only. Preserve the original state directory when rolling back; the previous helper set is `~/.local/share/kg-r15-rollback`.
+
+**Automatic GitHub scheduling.** Install the matching user service and socket, then `systemctl --user enable --now terraphim-kg-batch.socket`. It activates on demand and waits up to five seconds for the second eligible client. Only a verified prelaunch miss or no peer authorizes serial execution with the socket present. Ambiguous errors are terminal. For rollback disable the socket when idle. GitHub direct job 155103674223 and controller job 155103698307 returned matching batch IDs, distinct boots, 16 cases each and 3,596,839 microseconds of overlap. This schedules the two reviewed GitHub workloads, not arbitrary jobs. The single-job wait trades latency for pairing; Btrfs is still the execution path.
+
+**Generation retention.** `kg_generation.py --adopt-previous PRIVATE_POINTER_JSON` verified the original R15 evidence before attaching `gen-yvkhr0hs` behind active `gen-uxiid5rc`. New bakes can now stage a candidate without deleting rollback first. A single durable index publishes the new pair and records the precise retirement intent. Refuse unexplained files or partially removed generations. `--finish-retirement` only reconciles intact or already removed inventory. `--rollback ACTIVE_SHA PREVIOUS_SHA` swaps the verified pair and blocks new promotion until `--resume ACTIVE_SHA PREVIOUS_SHA` with the resulting pair. No live rollback was needed. Never infer an eviction candidate from timestamps.
+
+**Durable local SeaweedFS recovery.** From the private installation with pinned Weed 3.97, run each command separately on first publication and qualification. Do not repeat publication or retained restores over existing data. The Filer starts in a private namespace per operation; only its local disk state persists. Never copy validation receipts or replace an active generation with a restored disk.
+
+```sh
+run_kg() {
+  systemd-run --user --same-dir --wait --pipe --collect -p NoNewPrivileges=yes \
+    -p UMask=0077 -p CPUQuota=400% -p MemoryMax=7G -p TasksMax=256 \
+    -p RuntimeMaxSec=360 /usr/bin/python3 -B -s "$@"
+}
+run_kg kg_mirror.py publish root
+run_kg kg_mirror.py publish deps
+run_kg kg_mirror.py restore root --retain
+run_kg kg_mirror.py restore deps --retain
+run_kg kg_mirror_replay.py
+```
+
+Both restored SHA-256 values matched publication. Transfer time excluding startup was 5.65 s for the 1.5 GiB root and 19.96 s for the 4 GiB dependency disk. Stores plus retained disks accounted for 4,916,563,968 bytes. Independent replay on qualified main `0f42255` (before the workflow-only cutover) hit both restored layers, verified the baked audit and passed 16 cases including integration and rustdoc. VM time 26.089 s, service runtime 59.302 s, memory peak 2.4G, cleanup verified. This is recovery qualification, not warm CI latency. Btrfs remains primary; no remote replica or always-running Filer.
+
+**Verification.** `python3 -B -m unittest discover`: 278 passed, 10 skipped locally. `KG_ROTATION_LINUX=1 KG_SUPERVISE_SYSTEMD=1 python3 -B -s -m unittest discover`: 167 passed, two skipped in Linux staging. All nine runtime modules and four installed units matched the checkout by SHA-256. Live previous-generation adoption was verified; rollback and retirement were tested without rotating production data.

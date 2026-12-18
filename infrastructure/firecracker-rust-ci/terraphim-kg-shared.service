@@ -2,6 +2,7 @@
 Description=Terraphim source-tracking KG shared Firecracker runner
 StartLimitIntervalSec=600
 StartLimitBurst=10
+OnFailure=terraphim-kg-recover.service
 
 [Service]
 Type=simple

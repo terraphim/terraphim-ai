@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 
 from checkpoint_preflight import admit, check_mount, command, status_lock
 from kg_base import HERE, HOME, LIMIT, require
-from kg_compare import deliver, rpc, usage, validate_plan
+from kg_compare import deliver, now, rpc, usage, validate_plan
 from kg_full import COMMANDS, REF
 from kg_shadow import REPO, expect
 from kg_workspace import private_json
@@ -195,6 +195,50 @@ def generation_evidence(report, pointer, revision):
     return expected, steps
 
 
+def recover_pending(runner):
+    """Complete a known active job only before its first log post. Never relaunch."""
+    import kg_active
+    import kg_handoff
+
+    job = kg_handoff.pending(STATE)
+    if job is None:
+        return
+    run, revision, tid = job
+    rows, steps = [], []
+    try:
+        report = kg_active.recover(run, revision)
+    except kg_active.WorkerFailed:
+        rows.append("Runner policy, execution or cleanup failed: WorkerFailed")
+        code, expected = 2, "RESULT_FAILURE"
+    else:
+        require(report["sha"] == revision, "wrong active revision")
+        kg_active.append(report, rows, steps)
+        code, expected = 1, "RESULT_SUCCESS"
+    kg_handoff.claim_delivery(STATE, *job)
+    ack = rpc(
+        "UpdateLog",
+        dict(
+            taskId=tid,
+            index=0,
+            rows=[dict(time=now(), content=line) for line in rows],
+            noMore=True,
+        ),
+        runner,
+    )
+    require(int(ack["ackIndex"]) == len(rows), "short recovered log")
+    result = rpc(
+        "UpdateTask",
+        dict(state=dict(id=tid, result=code, stoppedAt=now(), steps=steps)),
+        runner,
+    )["state"]
+    require(
+        int(result["id"]) == tid and result.get("result") in (code, expected),
+        "unverified recovery acknowledgement",
+    )
+    kg_handoff.finish(STATE, *job)
+    print("recovered", run, flush=True)
+
+
 def handle(
     task, baseline, runner, directory, perform, *, automatic=False, main_enabled=False
 ):
@@ -202,7 +246,10 @@ def handle(
     require(re.fullmatch(r"[1-9][0-9]{0,15}", run), "invalid receipt path")
     receipt = STATE / run
     require(not os.path.lexists(receipt), "already claimed; reconcile before restart")
+    import kg_handoff
+
     uncertain = False
+    active = None
 
     def send(method, body):
         nonlocal uncertain
@@ -216,6 +263,8 @@ def handle(
             with receipt.open("rb") as file:
                 os.fsync(file.fileno())
             os.fsync(directory)
+        if active is not None and method == "UpdateLog":
+            kg_handoff.claim_delivery(STATE, *active)
         reply = rpc(method, body, runner)
         if method == "UpdateLog":
             require(int(reply["ackIndex"]) == len(body["rows"]), "short log")
@@ -228,6 +277,8 @@ def handle(
                 and state.get("result", 0) in (code, enum),
                 "unverified state",
             )
+            if active is not None and code != 0:
+                kg_handoff.finish(STATE, *active)
         uncertain = False
         return reply
 
@@ -241,6 +292,7 @@ def handle(
     revision = None
 
     def work(_, rows, steps):
+        nonlocal active
         with work_lock():
             require(
                 load_pin(runner) == baseline and revision,
@@ -256,13 +308,26 @@ def handle(
                     main=main,
                     allow_manifest=main_enabled and not main,
                 )
-            if not automatic or not changed:
+            if not automatic:
                 return perform(revision, rows, steps) is True
-            from kg_generation import current, run_promoted
-            from kg_workspace import CACHE
+            if changed:
+                from kg_generation import current, run_promoted
+                from kg_workspace import CACHE
 
-            if not needs_generation(baseline, revision):
-                return run_promoted(revision, rows, steps)
+                if not needs_generation(baseline, revision):
+                    return run_promoted(revision, rows, steps)
+
+        if not changed:
+            import kg_active
+
+            active = (run, revision, int(task["id"]))
+            kg_handoff.start(STATE, *active)
+            report = kg_active.supervise(run, revision)
+            require(
+                load_pin(runner) == baseline and report["sha"] == revision,
+                "active pin drift",
+            )
+            return kg_active.append(report, rows, steps)
 
         # The bounded sibling service owns the JSON lock for the whole bake.
         # Do not replay if completion is lost or the pointer changes during handoff.
@@ -304,6 +369,7 @@ def serve(directory, *, automatic=False, main_enabled=False):
 
     runner, _ = private_json(IDENTITY)
     revision = load_pin(runner)
+    recover_pending(runner)
     with restart_on_refusal("Declare"):
         info = rpc("Declare", DECLARE, runner)["runner"]
     expect(info, id=runner["id"], uuid=runner["uuid"], name=NAME, labels=[LABEL])
@@ -335,6 +401,17 @@ def main():
     )
     private_dir(HERE)
     (mode,) = sys.argv[1:]
+    if mode == "recovery-ready":
+        import kg_handoff
+
+        with single_instance():
+            job = kg_handoff.pending(STATE)
+            if (
+                job is None
+                or not (STATE / f"active-{job[0]}" / "request.json").is_file()
+            ):
+                sys.exit(1)
+        return
     require(mode in ("register", "serve", "serve-pilot", "serve-both"), "invalid mode")
     if mode == "register":
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)

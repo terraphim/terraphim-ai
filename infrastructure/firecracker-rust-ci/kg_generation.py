@@ -5,29 +5,18 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import socket
 import tempfile
 
+import kg_retention as retention
 import kg_vendor
 import kg_workspace as w
-from kg_baked import baked_proof
 from kg_base import require
 from kg_shared_refresh import refresh_request
 from kg_shared_suite import validate_cases
 
-SCHEMA = "kg-generation-v1"
-
-
-def _private(path):
-    info = path.lstat()
-    require(
-        path.resolve() == path
-        and info.st_mode == 0o40700
-        and info.st_uid == os.getuid(),
-        "unsafe generation directory",
-    )
+SCHEMA = retention.SCHEMA
 
 
 def _compatible(request):
@@ -64,14 +53,6 @@ def _isolated(folder):
         w.CACHE, kg_vendor._download = live, download
 
 
-def _capacity(store):
-    # Count interrupted attempts too. Only an operator may retire a generation.
-    require(
-        sum(p.name.startswith("gen-") for p in store.iterdir()) < 2,
-        "generation capacity",
-    )
-
-
 def _usage():
     return w.parse_usage(w.command("btrfs", "filesystem", "usage", "-b", "/home"))
 
@@ -98,10 +79,16 @@ def _budget(start):
 @contextmanager
 def _stage(store):
     folder = Path(tempfile.mkdtemp(prefix="gen-", dir=store))
+    original = folder.lstat()
     try:
         yield folder
+        require(
+            os.path.samestat(original, folder.lstat()), "candidate directory changed"
+        )
     except BaseException:
-        shutil.rmtree(folder)
+        # Only discard scratch created by this invocation, never a replacement.
+        if os.path.samestat(original, folder.lstat()):
+            shutil.rmtree(folder)
         raise
 
 
@@ -129,66 +116,15 @@ def _check_reports(warm, audit, run):
     require(run["tests"] == len(run["cases"]), "test count mismatch")
 
 
-def _sync(path):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def _publish(store, pointer):
-    # Keep the old generation available even if a reader already opened its pointer.
-    with tempfile.TemporaryDirectory(dir=store) as tmp:
-        pending = Path(tmp) / "current.json"
-        pending.write_text(json.dumps(pointer, sort_keys=True))
-        pending.chmod(0o600)
-        _sync(pending)
-        pending.replace(store / "current.json")
-        _sync(store)
-
-
-def _verify(folder, pointer):
-    _private(folder)
-    inputs = pointer["inputs"]
-    path = folder / f"verified-{inputs}.json"
-    receipt = w.load_receipt(path, inputs)
-    require(
-        w.fingerprint(receipt) == pointer["receipt_sha256"]
-        and receipt["kernel"] == w.kernel_identity()
-        and receipt["root"]["key"] == pointer["root_key"]
-        and receipt["deps"]["key"] == pointer["dependency_key"],
-        "generation receipt drift",
-    )
-    return baked_proof(folder, receipt)
-
-
 def current(cache):
-    """Return (generation directory, verified pointer), or None before first promotion."""
-    _private(cache)
+    """Return the verified active v1 pointer without its retention journal."""
+    retention.private(cache)
     store = cache / "generations"
-    if not os.path.lexists(store):
+    pointer = retention.read(store).active
+    if pointer is None:
         return None
-    _private(store)
-    path = store / "current.json"
-    if not os.path.lexists(path):
-        return None
-    pointer, _ = w.private_json(path)
-    checksum = pointer.pop("checksum", None)
-    require(
-        checksum == w.fingerprint(pointer)
-        and pointer.get("schema") == SCHEMA
-        and pointer.get("lock") == w.LOCK,
-        "invalid generation pointer",
-    )
-    pointer["checksum"] = checksum
-    require(
-        re.fullmatch(r"gen-[a-z0-9_]+", pointer["generation"])
-        and re.fullmatch("[0-9a-f]{64}", pointer["inputs"]),
-        "invalid generation name or input key",
-    )
     folder = store / pointer["generation"]
-    _verify(folder, pointer)
+    retention.verify(folder, pointer)
     return folder, pointer
 
 
@@ -246,7 +182,8 @@ def run_promoted(candidate, rows, steps):
     with _isolated(folder):
         w.execute(candidate, False, report, full=True, prepare=check_inputs)
     require(
-        current(cache) == selected and _verify(folder, pointer) == report["baked"],
+        current(cache) == selected
+        and retention.verify(folder, pointer) == report["baked"],
         "promoted generation changed during replay",
     )
     return _record_run(candidate, pointer, report, rows, steps)
@@ -276,7 +213,7 @@ def _build(folder, baseline, candidate):
     )
     require(
         path.name == f"verified-{pointer['inputs']}.json"
-        and _verify(folder, pointer) == run["baked"],
+        and retention.verify(folder, pointer) == run["baked"],
         "unverified candidate",
     )
     pointer["checksum"] = w.fingerprint(pointer)
@@ -295,29 +232,25 @@ def rebuild(baseline, candidate, rows=None, steps=None):
         "provide distinct rows and steps lists together",
     )
     cache = w.CACHE
-    previous = current(cache)
+    retention.private(cache)
     request = refresh_request(w.HERE / "revision", baseline, candidate)
     _compatible(request)
     require(w.sha(w.HERE / "Cargo.lock") == w.LOCK, "operator lock drift")
     store = cache / "generations"
     store.mkdir(mode=0o700, exist_ok=True)
-    _private(store)
-    _capacity(store)
+    prior = retention.admission(store)
     with _budget(_usage()), _stage(store) as folder:
         pointer, run = _build(folder, baseline, candidate)
-        require(
-            current(cache) == previous and w.sha(w.HERE / "Cargo.lock") == w.LOCK,
-            "live generation or lock changed",
-        )
+        require(w.sha(w.HERE / "Cargo.lock") == w.LOCK, "operator lock changed")
         # The pointer must not reach disk before the files and directory entries.
         for root, dirs, files in os.walk(folder, topdown=False):
             for name in files:
-                _sync(Path(root) / name)
-            _sync(root)
-        _sync(store)
+                retention.sync(Path(root) / name)
+            retention.sync(root)
+        retention.sync(store)
         w.admit(_usage(), w.LIMIT)
     # Never clean up the candidate after rename: a failed directory fsync is ambiguous.
-    _publish(store, pointer)
+    retention.promote(store, prior, pointer)
     if rows is not None:
         require(current(cache) == (folder, pointer), "promotion readback failed")
         _record_run(candidate, pointer, run, rows, steps)
@@ -327,14 +260,29 @@ def rebuild(baseline, candidate, rows=None, steps=None):
 def main():
     """Promote a compatible revision under the runner's exclusive checkpoint lock."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--provider",
-        action="store_true",
-        help="include the fresh replay rows and steps in the JSON response",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--provider", action="store_true", help="include fresh replay rows and steps"
     )
-    parser.add_argument("baseline")
-    parser.add_argument("candidate")
+    modes.add_argument("--adopt-previous", type=Path, metavar="PRIVATE_POINTER_JSON")
+    modes.add_argument("--rollback", nargs=2, metavar=("ACTIVE_SHA", "PREVIOUS_SHA"))
+    modes.add_argument(
+        "--resume",
+        nargs=2,
+        metavar=("ACTIVE_SHA", "PREVIOUS_SHA"),
+        help="release rollback hold",
+    )
+    modes.add_argument("--finish-retirement", action="store_true")
+    parser.add_argument("baseline", nargs="?")
+    parser.add_argument("candidate", nargs="?")
     args = parser.parse_args()
+    maintenance = (
+        args.adopt_previous or args.rollback or args.resume or args.finish_retirement
+    )
+    if maintenance and args.baseline is not None:
+        parser.error("retention commands do not take rebuild arguments")
+    if not maintenance and args.candidate is None:
+        parser.error("rebuild requires baseline and candidate SHAs")
     os.umask(0o077)
     os.environ.clear()
     os.environ.update(
@@ -352,7 +300,20 @@ def main():
     lock = w.HOME / ".terraphim-checkpoint-probe.json"
     require(lock.is_file(), "missing checkpoint lock")
     with w.status_lock(lock):
-        if args.provider:
+        if maintenance:
+            retention.private(w.CACHE)
+            store = w.CACHE / "generations"
+            require(w.sha(w.HERE / "Cargo.lock") == w.LOCK, "operator lock drift")
+            if args.adopt_previous:
+                pointer = retention.adopt(store, args.adopt_previous)
+            elif args.rollback:
+                pointer = retention.rollback(store, *args.rollback)
+            elif args.resume:
+                pointer = retention.resume(store, *args.resume)
+            else:
+                pointer = retention.finish(store)
+            print(json.dumps(pointer, sort_keys=True))
+        elif args.provider:
             # Reserve stdout for the single JSON response, including when tools
             # launched by the workspace inherit the standard file descriptors.
             with os.fdopen(os.dup(1), "w") as output:

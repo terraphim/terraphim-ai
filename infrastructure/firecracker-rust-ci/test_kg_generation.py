@@ -54,10 +54,11 @@ class GenerationTests(unittest.TestCase):
         store = self.cache / "generations"
         store.mkdir(mode=0o700)
         (store / "gen-first").mkdir(mode=0o700)
-        g._capacity(store)
+        with self.assertRaisesRegex(ValueError, "untracked"):
+            g.retention.admission(store)
         (store / "gen-orphan").mkdir(mode=0o700)
-        with self.assertRaisesRegex(ValueError, "generation capacity"):
-            g._capacity(store)
+        with self.assertRaisesRegex(ValueError, "untracked"):
+            g.retention.admission(store)
         self.assertEqual(
             sorted(p.name for p in store.iterdir()), ["gen-first", "gen-orphan"]
         )
@@ -202,7 +203,7 @@ class GenerationTests(unittest.TestCase):
         store = self.cache / "generations"
         store.mkdir(mode=0o700)
         pointer = store / "current.json"
-        g._publish(store, {"generation": "previous"})
+        g.retention.publish(store, {"generation": "previous"})
         before = pointer.read_bytes()
         with self.assertRaisesRegex(ValueError, "aborted"):
             with g._stage(store) as folder:
@@ -212,7 +213,7 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(receipt.read_bytes(), b"live")
         self.assertEqual(pointer.read_bytes(), before)
         with pointer.open() as prior:
-            g._publish(store, {"generation": "next"})
+            g.retention.publish(store, {"generation": "next"})
             self.assertEqual(json.load(prior), {"generation": "previous"})
         self.assertEqual(w.private_json(pointer)[0], {"generation": "next"})
 
@@ -221,7 +222,7 @@ class GenerationTests(unittest.TestCase):
         store = self.cache / "generations"
         store.mkdir(mode=0o700)
         self.assertIsNone(g.current(self.cache))
-        g._publish(store, {"generation": "../escape"})
+        g.retention.publish(store, {"generation": "../escape"})
         with self.assertRaises(ValueError):
             g.current(self.cache)
         (store / "current.json").unlink()

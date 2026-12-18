@@ -1,0 +1,14 @@
+[Unit]
+Description=Resume a KG assignment only before the first delivery attempt
+After=terraphim-kg-shared.service
+StartLimitIntervalSec=600
+StartLimitBurst=1
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/state/terraphim-kg-shared
+UMask=0077
+NoNewPrivileges=yes
+ExecCondition=/usr/bin/python3 -B -s -E %h/.local/share/terraphim-kg-shared/kg_shared_runner.py recovery-ready
+ExecStart=/usr/bin/systemctl --user --no-block start terraphim-kg-shared.service
+TimeoutStartSec=15
