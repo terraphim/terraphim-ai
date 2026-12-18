@@ -261,3 +261,36 @@ Use the R5 bounded systemd command with `kg_cpu_trial.py fc4 --profile-sha256 "$
 | Final filesystem check | 111 | 111 | 111 |
 
 Live disk fsync took 1–2 microseconds. API pause and unpause each took under 1 ms; remount took 4–23 ms. The slowest guest had the fastest build but longest shutdown. Median process-tree reads/writes were 928.64/69.54 MiB for guests versus 0.09/9.12 MiB native; the counters include filesystem helpers and cannot identify the responsible phase. Do not extrapolate this small offline sample to a provider speedup or the earlier 47.78 s outlier. Keep native routing. Next isolate guest shutdown sync/unmount versus VMM exit and attribute repeated reads to the driver, filesystem checks or guest before changing disk settings. Preserve all integrity checks.
+
+### R7–R8: native compiler cache and separate guest binary layer (2026-12-18)
+
+**Decision:** qualify neither provider yet. Keep the existing native listeners, immutable root and dependency receipts and the persistent local JSON lock. For a genuinely changed SHA compare warm native `mbx` against Firecracker with unchanged dependencies; account for creating any new binary layer. For a retry of the *same* inputs compare warm `mbx` against a pre-test snapshot. Do not mix retries into first-build statistics or trade fresh tests for cached success.
+
+**Production evidence.** Checking systemd definitions alone missed the Cargo shim. All three ordinary Gitea listener processes on `linux-laptop-gpu` resolved Cargo through mbx 1.32.0, with hardlink restores disabled; two also had distinct per-runner targets. Host-mode shell steps inherit that environment unless overridden; RCH is available and can route selected commands. The LLM proxy and skills GitHub listeners resolved the shim; AI and clients resolved rustup. None of these facts proves per-job hits. No KG workload appeared in the sampled main listener's seven-day journal. GitHub hosted KG run 27200113301 took 161 s (Clippy 59 s, build 56 s, test 18 s); the 16 s AI laptop pilot for pinned KG was not the same workflow. Neither is a matched provider baseline.
+
+**Reproduction.** Offline only, Gitea 57561 (`704564d`), fixed lock and toolchain, the same 16 named cases including integration and rustdoc, four Cargo jobs. Use a private staging directory with the verified full workspace helpers and read-only inputs, R6 unit limits (400% CPU, 7 GiB, 256 tasks, 300 s, umask 0077), idle queue and one unit at a time. Build the independent profile driver from `firecracker-rust` `c2f7cd2`, approve its SHA separately from the receipt-bound normal driver. Never replace that driver. In `infrastructure/firecracker-rust-ci` the operator entry points are:
+
+```sh
+python3 -B -s kg_cpu_trial.py native
+python3 -B -s kg_cpu_trial.py fc4 --profile-sha256 "$PROFILE_SHA" --require-reads
+python3 -B -s kg_mbx_trial.py
+python3 -B -s kg_binary_trial.py --profile-sha256 "$PROFILE_SHA"
+```
+
+**Read attribution.** Six alternating offline legs (FC/N/N/FC/FC/N) passed. Median elapsed was 4.451 s native and 7.743 s guest. The guest driver recorded 890.44 MiB median at VMM reap (95.24–95.29% of the process tree per trial), 30.79 MiB at saved-disk e2fsck, 13.30 MiB at live e2fsck, zero driver residual and 0.09 MiB outside the driver interval. Shutdown median was 214 ms. Linux credits waited-for children on reap: this is lifetime storage accounting plus driver activity in the bracket, **not** shutdown traffic, physical device traffic, or proof of a page-cache cause. Restores invalidate the split. R6 timing-only profiles remain readable without `--require-reads`.
+
+**Artifact check.** The existing dependency disk contains 371 vendor entries and, in Cargo's per-package `target/debug/build/<package>/<hash>/out` layout, 299 rlibs, 520 metadata files and 18 shared objects. These are file counts, not unique crates. The trial modifies only a private root reflink. It runs the normal checks plus `cargo test --workspace --no-run` before quiescing and checkpointing the workspace. Each new VM gets a writable Btrfs clone of that same read-only pre-test disk, never the post-test disk. Within this single locked trial only, it preserves the identical source and timestamps. Require distinct boots, the same five harness names, no Cargo compile/check lines on replay, all four command confirmations and identical test inventories. Doctests still run. Discard every trial disk. This is a source-specific workspace snapshot, not a portable binary-only cache or a RAM snapshot.
+
+**Results.** Four stats-confirmed native/cold/warm blocks, each with a new sandbox home shared only by its two mbx legs and a fresh dependency clone per leg. The three earlier pilot blocks passed tests but their stats command ran in shim mode (exit 101); excluded from the table. Invoke mbx directly in shim mode for Cargo commands only. Cold means empty mbx store, **not** cold dependencies. The isolated store reported 0 hits after cold and 14 cumulative compiler hits after warm in every block. Cargo still printed `Compiling` for all three members in build and test: text alone does not prove compiler execution. Fixed order, one revision, no production hit-rate inference.
+
+| Offline arm | Legs | Median Cargo commands | Median measured leg |
+|---|---:|---:|---:|
+| Native dependency clone | 4 | 4.197 s | 4.748 s |
+| Native cold mbx | 4 | 4.910 s | 5.465 s |
+| Native warm mbx | 4 | 2.986 s | 3.549 s |
+| Guest binary seed including tests | 3 | — | 8.128 s |
+| Guest same-input binary replay | 9 | — | 4.241 s |
+
+Three independent seed groups (one prototype, two packaged) used the identical diagnostic script SHA and fixed inputs. All 12 boots passed the original named suite. VMM reap median fell from 1267.08 MiB on seed to 240.35 MiB on replay. Replays include cloning, boot, all checks, checkpoint and shutdown; exclude common source preparation, root instrumentation, inventory, seed creation and outer cleanup. Native elapsed includes checkout, clone, sandbox steps, optional stats and cleanup. These windows are not interchangeable with each other or provider end-to-end time. `bigbox` and `linux-small-box` independently reduced the numeric samples. No CI dispatch, shared cache writes, listener changes or RAM snapshots.
+
+**Next gate.** Preserve a separate binary-layer arm alongside warm mbx. Before any persistence bind provenance to repository/trust scope, exact source tree, lock, manifests, toolchain/root, flags/features, architecture, command plan and dependencies. Verify once on creation, check identity cheaply on reuse, reject mismatches, never reuse completed job state. Count real same-input retries before budgeting storage. On the next real change, measure matched outer timings including cold misses and investigate guest per-drive reads plus compiler-cache reuse across revisions. Keep production native until the provider-specific parity, failure, recovery and p95 gates pass.

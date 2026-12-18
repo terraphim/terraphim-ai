@@ -38,6 +38,37 @@ class WorkspaceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 evidence(bad, False)
 
+    def test_replay_57561_profile(self):
+        from kg_workspace import profile_records
+
+        # First R8 replay; the earlier R6 binary emitted only the timing prefix.
+        timings = """KG_DONE stop 0
+KG_TIMING boot 440753
+KG_TIMING build 4382935
+KG_TIMING quiesce 89579
+KG_TIMING pause 450
+KG_TIMING live_fsync 2
+KG_TIMING clone 7530
+KG_TIMING saved_fsync 5817
+KG_TIMING unpause 328
+KG_TIMING saved_check 231547
+KG_TIMING resume 5850
+KG_TIMING test 2276721
+KG_TIMING shutdown 503335
+KG_TIMING live_check 121097
+"""
+        counters = """KG_READ_BYTES saved_check 32288768
+KG_READ_BYTES vmm_reap 937549824
+KG_READ_BYTES live_check 13938688
+KG_READ_BYTES driver_residual 0
+"""
+        self.assertNotIn("driver_read_bytes", profile_records(timings))
+        reads = profile_records(timings + counters)["driver_read_bytes"]
+        self.assertEqual(reads["vmm_reap"], 937549824)
+        self.assertEqual(sum(reads.values()), 983871488 - 94208)
+        with self.assertRaises(ValueError):
+            profile_records(timings + counters.split("KG_READ_BYTES live_check")[0])
+
     def test_offline_vcpu_profile(self):
         from kg_workspace import execute, machine_config
 

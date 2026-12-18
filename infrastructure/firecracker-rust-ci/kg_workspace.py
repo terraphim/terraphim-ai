@@ -237,6 +237,30 @@ def phase_times(log):
     return result
 
 
+def profile_records(log):
+    phases = phase_times(log)
+    result = {"phase_us": phases}
+    lines = log.splitlines()
+    rows = [line for line in lines if line.startswith("KG_READ_BYTES")]
+    if not rows:  # Timing-only R6 driver.
+        return result
+    names = ("saved_check", "vmm_reap", "live_check", "driver_residual")
+    require(
+        len(rows) == len(names)
+        and lines.index(rows[0])
+        > max(i for i, line in enumerate(lines) if line.startswith("KG_TIMING"))
+        and not any(line.startswith("KG_RESTORE") for line in lines),
+        "invalid read attribution",
+    )
+    reads = {}
+    for name, row in zip(names, rows, strict=True):
+        match = re.fullmatch(rf"KG_READ_BYTES {name} ([0-9]{{1,20}})", row)
+        require(match and int(match[1]) < 2**64, "invalid read counter")
+        reads[name] = int(match[1])
+    result["driver_read_bytes"] = reads
+    return result
+
+
 def evidence(log, warm, *, full=False):
     # The driver prefixes guest output with KG_SERIAL. Only unprefixed driver
     # records can attest a successful transition or a stopped-disk restore.
@@ -376,8 +400,18 @@ def provision_layer(name, key, mb, build):
 
 
 def execute(
-    revision, warm, report, *, full=False, prepare=None, vcpus=4, profile_sha=None
+    revision,
+    warm,
+    report,
+    *,
+    full=False,
+    prepare=None,
+    vcpus=4,
+    profile_sha=None,
+    binary_trial=False,
 ):
+    if binary_trial:
+        require(profile_sha is not None, "binary trial requires a pinned profile")
     if profile_sha is not None:
         require(
             full
@@ -500,7 +534,13 @@ def execute(
             before_vm = time.monotonic()
             if full:
                 try:
-                    log = serial_run(
+                    driver = serial_run
+                    if binary_trial:
+                        from functools import partial
+                        from kg_binary_trial import run
+
+                        driver = partial(run, report=report, revision=revision)
+                    log = driver(
                         cwd,
                         root,
                         source,
@@ -514,7 +554,7 @@ def execute(
                     report.update(evidence(log, False, full=True))
                     if profile_sha is not None:
                         report.update(
-                            profile_driver_sha256=profile_sha, phase_us=phase_times(log)
+                            profile_driver_sha256=profile_sha, **profile_records(log)
                         )
                 except GuestFailure as exc:
                     failed = exc

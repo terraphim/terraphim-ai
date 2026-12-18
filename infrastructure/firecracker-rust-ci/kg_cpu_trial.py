@@ -62,7 +62,12 @@ def main():
     parser.add_argument(
         "--profile-sha256", help="operator-approved diagnostic driver digest (fc4 only)"
     )
+    parser.add_argument(
+        "--require-reads", action="store_true", help="require R8 child read attribution"
+    )
     args = parser.parse_args()
+    if args.require_reads and not args.profile_sha256:
+        parser.error("read attribution requires a pinned profile driver")
     arm = args.arm
     if args.profile_sha256 is not None and arm != "fc4":
         parser.error("diagnostic driver requires fc4")
@@ -92,6 +97,14 @@ def main():
                 sum(result["phase_us"].values()) <= metrics["elapsed_us"],
                 "phase times exceed replay",
             )
+            if args.require_reads:
+                require("driver_read_bytes" in result, "missing read attribution")
+            if "driver_read_bytes" in result:
+                outside = metrics["process_tree_bytes"]["read_bytes"] - sum(
+                    result["driver_read_bytes"].values()
+                )
+                require(outside >= 0, "driver reads exceed process tree")
+                metrics["outside_driver_read_bytes"] = outside
     print(
         json.dumps(
             dict(arm=arm, sha=SHA, lock=LOCK, result=result, metrics=metrics),
