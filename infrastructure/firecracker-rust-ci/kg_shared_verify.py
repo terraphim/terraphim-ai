@@ -68,11 +68,16 @@ def check_log(log, sha):
     require(len(lines) > len(EXITS), "missing shared summary")
     require(lines[: len(EXITS)] == EXITS, "unexpected command exits")
     header = re.fullmatch(
-        rf"KG shared sha={re.escape(sha)} mode=(seed|cache|binary) tests=([1-9][0-9]{{0,8}}) restores=0 "
+        rf"KG shared sha={re.escape(sha)} mode=(seed|cache|binary|generation) tests=([1-9][0-9]{{0,8}}) restores=([01]) "
         r"hits=(0|[1-9][0-9]{0,15}) misses=(0|[1-9][0-9]{0,15})",
         lines[len(EXITS)],
     )
     require(header, "invalid shared evidence")
+    if header[1] == "generation":
+        require(
+            header[3] == header[4] == header[5] == "0",
+            "generation cannot report cache activity",
+        )
     cases = []
     for line in lines[len(EXITS) + 1 :]:
         require(line.startswith("PASS "), "unexpected test result")
@@ -82,15 +87,15 @@ def check_log(log, sha):
     return dict(
         mode=header[1],
         tests=len(cases),
-        restores=0,
-        hits=int(header[3]),
-        misses=int(header[4]),
+        restores=int(header[3]),
+        hits=int(header[4]),
+        misses=int(header[5]),
         cases=cases,
         case_digest=fingerprint(cases),
     )
 
 
-def _observe(get, run_id, sha, runner_id, *, native=False):
+def _observe(get, run_id, sha, runner_id, *, native=False, main=False):
     for value in (run_id, runner_id):
         require(type(value) is int and 0 < value < 10**16, "invalid ID")
     require(re.fullmatch("[0-9a-f]{40}", sha), "expected full SHA")
@@ -103,13 +108,14 @@ def _observe(get, run_id, sha, runner_id, *, native=False):
         "unexpected event",
     )
     workflow = "native-ci" if native else "kg-shared"
+    ref = "refs/heads/main" if main else REF
     expect(
         run,
         id=run_id,
         run_attempt=1,
         head_sha=sha,
-        head_branch=REF.removeprefix("refs/heads/"),
-        path=f"{workflow}.yml@{REF}",
+        head_branch=ref.removeprefix("refs/heads/"),
+        path=f"{workflow}.yml@{ref}",
         status="completed",
         conclusion="success",
     )
@@ -142,9 +148,19 @@ def _observe(get, run_id, sha, runner_id, *, native=False):
     if event == "push":
         statuses = get(f"commits/{sha}/statuses")
         context = NATIVE_CONTEXT if native else CONTEXT
-        current = next((s for s in statuses if s["context"] == context), {})
         target = f"/{REPO}/actions/runs/{run_id}/jobs/{job_id}"
-        expect(current, target_url=target, status="success")
+        # Newest first: runner 31 can post duplicate successes without a URL.
+        # Never look past a conflicting result to find an older green job.
+        for current in statuses:
+            if current["context"] != context:
+                continue
+            expect(current, status="success")
+            if native and current.get("target_url") == "":
+                continue
+            expect(current, target_url=target)
+            break
+        else:
+            raise ValueError("missing exact push status")
         evidence["status_target"] = target
     return dict(
         run=run_id,
@@ -157,8 +173,11 @@ def _observe(get, run_id, sha, runner_id, *, native=False):
     )
 
 
-def observe(get, run_id, sha, runner_id, native_run=None):
-    result = _observe(get, run_id, sha, runner_id)
+def observe(get, run_id, sha, runner_id, native_run=None, *, main=False):
+    if main:
+        require(native_run is None, "main native runs only library tests")
+        require(runner_id == 51, "wrong main runner")
+    result = _observe(get, run_id, sha, runner_id, main=main)
     if native_run is not None:
         require(native_run != run_id, "duplicate run")
         native = _observe(get, native_run, sha, 31, native=True)
@@ -173,12 +192,23 @@ def main():
     parser.add_argument("run", type=int)
     parser.add_argument("sha")
     parser.add_argument("runner_id", type=int)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--main", action="store_true", help="verify full smoke on main using runner 51"
+    )
+    mode.add_argument(
         "--native-run", type=int, help="compare a same-SHA native push on runner 31"
     )
     args = parser.parse_args()
     try:
-        result = observe(reader(), args.run, args.sha, args.runner_id, args.native_run)
+        result = observe(
+            reader(),
+            args.run,
+            args.sha,
+            args.runner_id,
+            args.native_run,
+            main=args.main,
+        )
     except (
         OSError,
         HTTPException,

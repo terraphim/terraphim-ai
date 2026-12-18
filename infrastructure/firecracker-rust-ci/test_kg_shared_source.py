@@ -14,6 +14,24 @@ from kg_shared_source import _Git, _verify, stage
 from kg_workspace import MEMBERS
 
 
+WORKFLOW = ".gitea/workflows/kg-shared.yml"
+REVIEWED = b"""name: kg-shared
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  verify:
+    runs-on: terraphim-kg-shared
+    timeout-minutes: 15
+    steps:
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo build --workspace
+      - run: cargo test --workspace --no-fail-fast
+"""
+
+
 class SharedSourceTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -100,6 +118,68 @@ class SharedSourceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "outside KG"):
                     _verify(self.git, tip, tip, self.base)
 
+    def test_pilot_stage_reports_manifest_history_including_reverts(self):
+        self.addCleanup(setattr, kg_shared_source, "HERE", kg_shared_source.HERE)
+        kg_shared_source.HERE = self.root
+        ref = self.objects.parent / kg_shared_source.REF
+        ref.parent.mkdir(parents=True)
+        paths = ["Cargo.toml", *(f"crates/{member}/Cargo.toml" for member in MEMBERS)]
+        files = {**self.files, **dict.fromkeys(paths, b"# baseline")}
+        baseline = self.history(files, self.base)
+        source = self.history({**files, self.test: b"// test"}, baseline)
+        self.assertIs(stage(baseline, baseline, allow_manifest=True), False)
+        ref.write_text(source + "\n")
+        self.assertIs(stage(source, baseline, allow_manifest=True), False)
+        for path in paths:
+            with self.subTest(path=path):
+                edited = self.history({**files, path: b"# changed"}, source)
+                reverted = self.history(files, edited)
+                for revision in (edited, reverted):
+                    ref.write_text(revision + "\n")
+                    self.assertIs(stage(revision, baseline, allow_manifest=True), True)
+                self.assertIs(
+                    _verify(self.git, edited, source, baseline, allow_manifest=True),
+                    False,
+                )
+                with self.assertRaises(kg_shared_source.DependencyChange):
+                    _verify(self.git, reverted, reverted, baseline)
+        self.assertFalse((self.root / "refresh-request.json").exists())
+
+    def test_manifest_opt_in_never_skips_other_deltas(self):
+        edited = {**self.files, "Cargo.toml": b"# changed"}
+        for path in (
+            "Cargo.lock",
+            ".cargo/config",
+            ".cargo/config.toml",
+            "crates/other/Cargo.toml",
+            f"crates/{MEMBERS[0]}/Cargo.toml",
+            f"crates/{MEMBERS[0]}/src/main.rs",
+            f"crates/{MEMBERS[0]}/build.rs",
+            WORKFLOW,
+        ):
+            with self.subTest(path=path):
+                bad = self.history({**edited, path: b"added"}, self.base)
+                # Only the manifest changes at the tip; the forbidden addition
+                # must still be caught one commit earlier.
+                tip = self.history({**self.files, path: b"added"}, bad)
+                with self.assertRaises(ValueError):
+                    _verify(self.git, tip, tip, self.base, allow_manifest=True)
+        for tree in (
+            {self.lib: b"// reviewed"},
+            {
+                **self.files,
+                "Cargo.toml": ("100755", self.loose("blob", b"# executable")),
+            },
+        ):
+            tip = self.history(tree, self.base)
+            with self.assertRaises(ValueError):
+                _verify(self.git, tip, tip, self.base, allow_manifest=True)
+
+    def test_manifest_opt_in_is_explicit_and_pilot_only(self):
+        for options in ({"allow_manifest": 1}, {"main": True, "allow_manifest": True}):
+            with self.assertRaises(ValueError):
+                stage(self.base, self.base, **options)
+
     def test_manifest_request_prevents_execution(self):
         repo = self.objects.parent
         subprocess.run(
@@ -149,6 +229,58 @@ class SharedSourceTests(unittest.TestCase):
                 self.assertRaises(ValueError),
             ):
                 _verify(self.git, tip, requested, self.base)
+
+    def test_main_accepts_only_current_tip_on_baseline_first_parent_chain(self):
+        files = {**self.files, WORKFLOW: REVIEWED}
+        first = self.history({**self.files, self.lib: b"// first"}, self.base)
+        side = self.history(files, self.base)
+        merge = self.history(files, first, side)
+        tip = self.history({**files, self.test: b"// tip"}, merge)
+        for current in (self.base, side, merge, tip):
+            _verify(self.git, current, current, self.base, main=True)
+        for requested in (self.base, first, side, merge):
+            with self.subTest(requested=requested), self.assertRaises(ValueError):
+                _verify(self.git, tip, requested, self.base, main=True)
+        # Merely reaching the pin through the second parent is not enough.
+        with self.assertRaises(ValueError):
+            _verify(self.git, tip, tip, side, main=True)
+        with self.assertRaises(ValueError):
+            _verify(self.git, side, side, self.base)  # Not a pilot exception.
+
+    def test_main_checks_cumulative_merge_even_if_later_reverted(self):
+        files = {**self.files, WORKFLOW: REVIEWED}
+        first = self.history(files, self.base)
+        for path in (
+            WORKFLOW,
+            ".gitea/workflows/native-ci.yml",
+            "Cargo.toml",
+            ".cargo/config.toml",
+            f"crates/{MEMBERS[0]}/build.rs",
+        ):
+            with self.subTest(path=path):
+                unsafe = {**files, path: b"changed"}
+                side = self.history(unsafe, self.base)
+                # Combined merge diffs miss the change relative to main.
+                merge = self.history(unsafe, first, side)
+                reverted = self.history(files, merge)
+                for current in (merge, reverted):
+                    with self.assertRaises(ValueError):
+                        _verify(self.git, current, current, self.base, main=True)
+
+    def test_main_requires_exact_reviewed_workflow_after_baseline(self):
+        for files in (
+            self.files,
+            {**self.files, WORKFLOW: REVIEWED + b"# drift"},
+            {**self.files, WORKFLOW: ("100755", self.loose("blob", REVIEWED))},
+        ):
+            current = self.history(files, self.base)
+            with self.assertRaises(ValueError):
+                _verify(self.git, current, current, self.base, main=True)
+        reviewed = self.history({**self.files, WORKFLOW: REVIEWED}, self.base)
+        deleted = self.history(self.files, reviewed)
+        restored = self.history({**self.files, WORKFLOW: REVIEWED}, deleted)
+        with self.assertRaises(ValueError):
+            _verify(self.git, restored, restored, self.base, main=True)
 
     def test_invalid_revisions_rejected_before_git(self):
         for invalid in (

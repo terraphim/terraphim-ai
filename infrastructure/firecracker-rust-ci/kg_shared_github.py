@@ -56,7 +56,15 @@ def main():
         os.getuid(),
         command("findmnt", "-n", "-o", "TARGET,FSTYPE", "-T", HOME),
     )
-    print(json.dumps(run(PIN, work_lock, execute), allow_nan=False))
+    from functools import partial
+    from kg_batch import join
+
+    revision = load_pin(PIN)
+    result = join("controller", revision)
+    if result is None:
+        result = run(PIN, partial(work_lock, wait_seconds=420), execute)
+    require(result["sha"] == revision == load_pin(PIN), "workload pin changed")
+    print(json.dumps(result, allow_nan=False))
     return 0
 
 

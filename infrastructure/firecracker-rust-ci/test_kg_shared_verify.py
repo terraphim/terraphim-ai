@@ -111,12 +111,80 @@ class Verification(unittest.TestCase):
         self.assertEqual(result["native"]["case_digest"], result["case_digest"])
         self.assertEqual(result["native"]["tests"], len(CASES))
 
+    def test_main_requires_opt_in_exact_branch_and_path(self):
+        run = self.data["actions/runs/57638"]
+        for field, value in (
+            ("head_branch", "main"),
+            ("path", "kg-shared.yml@refs/heads/main"),
+        ):
+            with self.assertRaises(ValueError):
+                observe(self.get, 57638, SHA, 51, main=True)
+            run[field] = value
+            with self.assertRaises(ValueError):
+                observe(self.get, 57638, SHA, 51)
+        for event in ("push", "workflow_dispatch"):
+            run["event"] = event
+            result = observe(self.get, 57638, SHA, 51, main=True)
+            self.assertEqual("status_target" in result, event == "push")
+            self.assertEqual(result["cases"], CASES)
+
+    def test_main_rejects_native_comparison_and_wrong_runner_before_get(self):
+        with self.assertRaises(ValueError):
+            observe(self.fail, 57638, SHA, 51, native_run=57637, main=True)
+        with self.assertRaises(ValueError):
+            observe(self.fail, 57638, SHA, 50, main=True)
+
+    def test_exact_restore_counts(self):
+        for count in (0, 1):
+            result = check_log(shared().replace("restores=0", f"restores={count}"), SHA)
+            self.assertEqual(
+                (result["restores"], result["hits"], result["misses"]), (count, 12, 2)
+            )
+
     def test_dispatch_without_comparison(self):
         self.data["actions/runs/57638"]["event"] = "workflow_dispatch"
         del self.data[f"commits/{SHA}/statuses"]
         result = observe(self.get, 57638, SHA, 51)
         self.assertNotIn("native", result)
         self.assertNotIn("status_target", result)
+
+    def test_native_empty_successes_before_exact_target(self):
+        statuses = self.data[f"commits/{SHA}/statuses"]
+        shared_status, exact = statuses
+        empty = dict(exact, target_url="")
+        for count in (1, 2):
+            statuses[:] = [empty] * count + [
+                shared_status,
+                exact,
+                dict(exact, status="pending"),
+            ]
+            self.assertEqual(
+                self.verify()["native"]["status_target"], exact["target_url"]
+            )
+
+    def test_native_cannot_skip_conflicts_or_omit_exact_target(self):
+        statuses = self.data[f"commits/{SHA}/statuses"]
+        shared_status, exact = statuses
+        empty = dict(exact, target_url="")
+        for history in (
+            [empty],
+            [empty, dict(empty, status="failure"), exact],
+            [empty, dict(empty, status="pending"), exact],
+            [empty, dict(exact, status="failure"), exact],
+            [empty, dict(exact, status="pending"), exact],
+            [empty, dict(exact, target_url="/stale"), exact],
+            [dict(exact, target_url=None), exact],
+            [dict(context=exact["context"], status="success"), exact],
+        ):
+            statuses[:] = [shared_status, *history]
+            with self.subTest(history=history), self.assertRaises(ValueError):
+                self.verify()
+
+    def test_shared_empty_success_is_not_skipped(self):
+        statuses = self.data[f"commits/{SHA}/statuses"]
+        statuses.insert(0, dict(statuses[0], target_url=""))
+        with self.assertRaises(ValueError):
+            self.verify()
 
     def test_native_identity_and_current_status_required(self):
         run = self.data["actions/runs/57637"]
@@ -166,6 +234,15 @@ class Verification(unittest.TestCase):
             with self.subTest(before=before), self.assertRaises(ValueError):
                 self.verify()
 
+    def test_generation_has_no_mbx_counters(self):
+        log = shared().replace("mode=cache", "mode=generation")
+        with self.assertRaises(ValueError):
+            check_log(log, SHA)
+        self.assertEqual(
+            check_log(log.replace("hits=12 misses=2", "hits=0 misses=0"), SHA)["mode"],
+            "generation",
+        )
+
     def test_dynamic_inventory(self):
         for cases in (CASES, sorted([*CASES, "lib:terraphim_kg_agents::tests::added"])):
             result = check_log(shared(cases), SHA)
@@ -184,7 +261,9 @@ class Verification(unittest.TestCase):
             shared([*CASES, CASES[-1]]),
             shared(["bad", *CASES]),
             log.replace(SHA, "b" * 40),
-            log.replace("restores=0", "restores=1"),
+            log.replace("restores=0", "restores=2"),
+            log.replace("restores=0", "restores=01"),
+            log.replace("restores=0", "restores=-1"),
             log.replace("[Success]", "[Failure]", 1),
             log.replace("PASS ", "FAIL ", 1),
         ):

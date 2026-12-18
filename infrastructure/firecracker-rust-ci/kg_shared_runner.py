@@ -24,6 +24,8 @@ DECLARE = dict(version="kg-shared-1", labels=[LABEL])
 STATE = HOME / ".local/state/terraphim-kg-shared"
 IDENTITY = STATE / ".runner"
 PIN = HERE / "pin.json"
+MAIN_REF = "refs/heads/main"
+MAIN_BASE = "b8adbe08842e0e936c23618b239326d1a8408ac7"
 LOCK = HOME / ".terraphim-checkpoint-probe.json"
 
 
@@ -87,7 +89,7 @@ def load_pin(runner):
     return pin["sha"]
 
 
-def authorize(task, run, revision):
+def authorize(task, run, revision, *, main=False):
     ctx = task["context"]
     require(
         re.fullmatch(r"[1-9][0-9]{0,15}", run)
@@ -97,7 +99,7 @@ def authorize(task, run, revision):
     expect(
         ctx,
         repository=REPO,
-        ref=REF,
+        ref=MAIN_REF if main else REF,
         sha=revision,
         workflow="kg-shared.yml",
         job="verify",
@@ -117,9 +119,10 @@ def authorize(task, run, revision):
 
 
 @contextmanager
-def work_lock():
+def work_lock(*, wait_seconds=30):
     # Retry only acquisition, never an exception raised by the workload.
-    end = time.monotonic() + 30
+    require(0 < wait_seconds <= 420, "invalid lock budget")
+    end = time.monotonic() + wait_seconds
     with ExitStack() as stack:
         while True:
             require(LOCK.is_file(), "missing checkpoint lock")
@@ -135,16 +138,66 @@ def work_lock():
         yield
 
 
-def assignment_revision(task, run, baseline, automatic):
+def assignment_revision(task, run, baseline, automatic, *, main_enabled=False):
     if not automatic:
         return authorize(task, run, baseline)
     ctx = task["context"]
     # This unprotected pilot accepts only the operator responsible for its baseline.
     expect(ctx, actor="root")
-    return authorize(task, run, ctx["sha"])
+    return authorize(
+        task, run, ctx["sha"], main=main_enabled and ctx["ref"] == MAIN_REF
+    )
 
 
-def handle(task, baseline, runner, directory, perform, *, automatic=False):
+def needs_generation(baseline, revision):
+    """Check manifest identity only after admission, while holding work_lock."""
+    from kg_generation import current
+    from kg_shared_refresh import refresh_request
+    from kg_workspace import CACHE
+
+    request = refresh_request(HERE / "revision", baseline, revision)
+    require(request["refresh_required"], "manifest change reverted; re-anchor pilot")
+    selected = current(CACHE)
+    return (
+        selected is None
+        or refresh_request(HERE / "revision", selected[1]["revision"], revision)[
+            "refresh_required"
+        ]
+    )
+
+
+def generation_evidence(report, pointer, revision):
+    from kg_full import guest_steps
+    from kg_shared_suite import validate_cases
+    from kg_workspace import fingerprint
+
+    require(
+        report["pointer"] == pointer and pointer["revision"] == revision,
+        "generation changed before acknowledgement",
+    )
+    expected, steps = [], []
+    guest_steps(expected, steps, len(COMMANDS))
+    count = pointer["tests"]
+    expected.append(
+        f"KG shared sha={revision} mode=generation tests={count} restores=0 hits=0 misses=0"
+    )
+    cases = [line.removeprefix("PASS ") for line in report["rows"][len(expected) :]]
+    validate_cases(cases)
+    require(
+        len(cases) == count and fingerprint(cases) == pointer["cases_sha256"],
+        "wrong generation suite",
+    )
+    expected.extend("PASS " + case for case in cases)
+    require(
+        report["rows"] == expected and report["steps"] == steps,
+        "wrong generation steps",
+    )
+    return expected, steps
+
+
+def handle(
+    task, baseline, runner, directory, perform, *, automatic=False, main_enabled=False
+):
     run = task["context"]["run_id"]
     require(re.fullmatch(r"[1-9][0-9]{0,15}", run), "invalid receipt path")
     receipt = STATE / run
@@ -180,7 +233,9 @@ def handle(task, baseline, runner, directory, perform, *, automatic=False):
 
     def accept(t, r):
         nonlocal revision
-        revision = assignment_revision(t, r, baseline, automatic)
+        revision = assignment_revision(
+            t, r, baseline, automatic, main_enabled=main_enabled
+        )
         return revision
 
     revision = None
@@ -194,8 +249,34 @@ def handle(task, baseline, runner, directory, perform, *, automatic=False):
             if automatic:
                 from kg_shared_source import stage
 
-                stage(revision, baseline)
-            return perform(revision, rows, steps) is True
+                main = main_enabled and task["context"]["ref"] == MAIN_REF
+                changed = stage(
+                    revision,
+                    MAIN_BASE if main else baseline,
+                    main=main,
+                    allow_manifest=main_enabled and not main,
+                )
+            if not automatic or not changed:
+                return perform(revision, rows, steps) is True
+            from kg_generation import current, run_promoted
+            from kg_workspace import CACHE
+
+            if not needs_generation(baseline, revision):
+                return run_promoted(revision, rows, steps)
+
+        # The bounded sibling service owns the JSON lock for the whole bake.
+        # Do not replay if completion is lost or the pointer changes during handoff.
+        from kg_supervise import supervise
+
+        report = supervise(baseline, revision)
+        with work_lock():
+            require(load_pin(runner) == baseline, "pin changed during refresh")
+            selected = current(CACHE)
+            require(selected is not None, "missing promoted generation")
+            verified, exits = generation_evidence(report, selected[1], revision)
+            rows.extend(verified)
+            steps.extend(exits)
+            return True
 
     return deliver(task, {run}, send, STATE, accept, work)
 
@@ -218,7 +299,7 @@ def restart_on_refusal(method):
         raise SystemExit(os.EX_TEMPFAIL) from None
 
 
-def serve(directory, *, automatic=False):
+def serve(directory, *, automatic=False, main_enabled=False):
     from kg_shared_job import perform
 
     runner, _ = private_json(IDENTITY)
@@ -234,7 +315,15 @@ def serve(directory, *, automatic=False):
         if task is None:
             time.sleep(3)
             continue
-        handle(task, revision, runner, directory, perform, automatic=automatic)
+        handle(
+            task,
+            revision,
+            runner,
+            directory,
+            perform,
+            automatic=automatic,
+            main_enabled=main_enabled,
+        )
 
 
 def main():
@@ -246,7 +335,7 @@ def main():
     )
     private_dir(HERE)
     (mode,) = sys.argv[1:]
-    require(mode in ("register", "serve", "serve-pilot"), "invalid mode")
+    require(mode in ("register", "serve", "serve-pilot", "serve-both"), "invalid mode")
     if mode == "register":
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with single_instance() as directory:
@@ -258,7 +347,7 @@ def main():
             command("findmnt", "-n", "-o", "TARGET,FSTYPE", "-T", HOME),
         )
         require(LOCK.is_file(), "missing checkpoint lock")
-        serve(directory, automatic=mode == "serve-pilot")
+        serve(directory, automatic=mode != "serve", main_enabled=mode == "serve-both")
 
 
 if __name__ == "__main__":
