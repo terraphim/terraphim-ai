@@ -124,6 +124,7 @@ def run(mode, *, evidence=None, revision=None, main=False):
         require(time.monotonic() - start < 480, "ACP cumulative deadline")
         check(baseline, usage())
 
+    replay_guard = guard
     plan = None
     generation = workspace = None
     builds = 0
@@ -148,7 +149,7 @@ def run(mode, *, evidence=None, revision=None, main=False):
                     import acp_workspace as ws
 
                     checkpoint, _ = a.w.private_json(PROOF)
-                    source, workspace, builds = layers.enter_context(
+                    source, workspace, builds, replay_guard = layers.enter_context(
                         ws.ensure(
                             src, source, checkpoint, evidence / "prime.log", guard
                         )
@@ -178,7 +179,7 @@ def run(mode, *, evidence=None, revision=None, main=False):
                 phase,
                 evidence / "guest.log",
                 timeout=120,
-                guard=guard,
+                guard=replay_guard,
             )
             require(
                 "Finished `dev` profile [optimized]" in text

@@ -66,7 +66,7 @@ live=root/'candidate';live.touch();os.truncate(live,ws.store.SIZE);live.chmod(0o
 disk=ws.store._publish(store,[],key,live,'f'*64)
 before=ws.proof(key)
 with ws.ensure(src,parent,receipt,None,lambda:None) as hit:
-    assert hit==(disk,key,0)
+    assert hit[:3]==(disk,key,0)
 assert ws.proof(key)==before
 try:ws.proof('0'*64)
 except ValueError:pass
@@ -87,3 +87,56 @@ else:raise AssertionError('accepted different parent')
                 timeout=15,
                 check=True,
             )
+
+
+@unittest.skipUnless(Path("/usr/bin/sha256sum").is_file(), "Linux coreutils required")
+class SealTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.disk = Path(folder.name) / "pretest.ext4"
+        self.disk.write_bytes(b"pre-test layer")
+        self.disk.chmod(0o400)
+        self.identity = ws.disk_identity(self.disk)
+
+    def test_digest_only_available_after_qualification(self):
+        with ws.seal(self.disk, self.identity, lambda: None) as (check, receipt):
+            self.assertEqual(receipt, {})
+            check()
+        self.assertEqual(receipt, {"sha256": ws.sha(self.disk)})
+
+    def test_replacement_refused_after_hash_started(self):
+        with self.assertRaisesRegex(ValueError, "identity"):
+            with ws.seal(self.disk, self.identity, lambda: None) as (_, receipt):
+                self.disk.rename(self.disk.with_suffix(".old"))
+                self.disk.write_bytes(b"pre-test layer")
+                self.disk.chmod(0o400)
+        self.assertFalse(receipt)
+
+    def test_abort_and_deadline_reap_real_child(self):
+        children = Path("/proc/thread-self/children")
+        before = children.read_text()
+        self.disk.chmod(0o600)
+        os.truncate(self.disk, ws.store.SIZE)
+        self.disk.chmod(0o400)
+        identity = ws.disk_identity(self.disk)
+
+        def refuse():
+            raise ValueError("pressure")
+
+        for reason in ("pressure", "deadline", "test failure"):
+            with (
+                self.subTest(reason=reason),
+                self.assertRaisesRegex(ValueError, reason),
+            ):
+                with ws.seal(
+                    self.disk,
+                    identity,
+                    refuse if reason == "pressure" else lambda: None,
+                    timeout=0.000001 if reason == "deadline" else 90,
+                ) as (check, receipt):
+                    if reason == "test failure":
+                        raise ValueError(reason)
+                    check()
+            self.assertFalse(receipt)
+            self.assertEqual(children.read_text(), before)

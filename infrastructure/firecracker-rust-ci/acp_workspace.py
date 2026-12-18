@@ -1,7 +1,10 @@
 """Exact-tree ACP pre-test layers. Caller holds the source lock through replay."""
 
 from contextlib import contextmanager
+import os
 from pathlib import Path
+import re
+import time
 import shutil
 import subprocess
 import tempfile
@@ -59,6 +62,63 @@ def _prime(tmp, src, source, log, guard):
 
 
 @contextmanager
+def seal(live, identity, guard, *, timeout=90):
+    """Hash the pre-test disk while its disposable clone runs. Fail closed."""
+
+    def verify(fd):
+        info = os.fstat(fd)
+        require(
+            (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns) == identity
+            and disk_identity(live) == identity,
+            "ACP seal identity changed",
+        )
+
+    with os.fdopen(
+        os.open(live, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as stream:
+        verify(stream.fileno())
+        require(0 < timeout <= 90, "invalid workspace hash timeout")
+        deadline = time.monotonic() + timeout
+        with subprocess.Popen(
+            ["/usr/bin/sha256sum"],
+            stdin=stream,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={"LC_ALL": "C"},
+        ) as proc:
+
+            def check():
+                guard()
+                status = proc.poll()
+                require(status in (None, 0), "workspace hash failed")
+                require(
+                    status is not None or time.monotonic() < deadline,
+                    "workspace hash deadline",
+                )
+
+            receipt = {}
+            try:
+                yield check, receipt
+                check()
+                while proc.poll() is None:
+                    try:
+                        proc.wait(timeout=0.25)
+                    except subprocess.TimeoutExpired:
+                        check()
+                check()
+                row = proc.stdout.read(69)
+                require(
+                    re.fullmatch(rb"[0-9a-f]{64}  -\n", row), "invalid workspace hash"
+                )
+                verify(stream.fileno())
+                receipt["sha256"] = row[:64].decode("ascii")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+
+
+@contextmanager
 def ensure(src: Path, source: Path, parent, log, guard):
     """Expose only a sealed disk to the caller, never the post-test writable clone."""
     guard()
@@ -70,7 +130,7 @@ def ensure(src: Path, source: Path, parent, log, guard):
     cached = store._reuse(root, key)
     if cached is not None:
         before = proof(key)
-        yield cached, key, 0
+        yield cached, key, 0, guard
         guard()
         require(proof(key) == before, "ACP workspace changed during replay")
         return
@@ -85,9 +145,8 @@ def ensure(src: Path, source: Path, parent, log, guard):
         )
         guard()
         # Test only a reflink. A failure exits without touching the prior index.
-        yield live, key, builds
-        guard()
-        digest = sha(live)
+        with seal(live, identity, guard) as (check, receipt):
+            yield live, key, builds, check
         guard()
         require(
             disk_identity(live) == identity
@@ -95,4 +154,4 @@ def ensure(src: Path, source: Path, parent, log, guard):
             and key_for(files, parent) == key,
             "ACP workspace changed during qualification",
         )
-        store._publish(root, history, key, live, digest)
+        store._publish(root, history, key, live, receipt["sha256"])
