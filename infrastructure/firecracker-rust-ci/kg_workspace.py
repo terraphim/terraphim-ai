@@ -166,12 +166,33 @@ def serial_run(
     timeout=760,
     vcpus=4,
     profile_sha=None,
+    metrics=False,
+    cache_source=None,
 ):
     cfg = guest_config(cwd, root, cwd / "live.ext4", source, "/kg-init")
     data = json.loads(cfg.read_text())
     require(not data.get("network-interfaces"), "guest must be offline")
     data["machine-config"].update(machine_config(vcpus))
     data["drives"][1].update(cache_type="Writeback", io_engine="Sync")
+    if metrics:
+        require(profile_sha is not None and not warm, "metrics require pinned driver")
+        path = cwd / "metrics.jsonl"
+        path.touch(mode=0o600, exist_ok=False)
+        data["metrics"] = {"metrics_path": str(path)}
+    if cache_source is not None:
+        require(
+            metrics and cache_source == cwd.parent / "checkpoint.ext4",
+            "unexpected cache source",
+        )
+        disk_identity(cache_source)
+        data["drives"].append(
+            dict(
+                drive_id="d3",
+                path_on_host=str(cache_source),
+                is_root_device=False,
+                is_read_only=True,
+            )
+        )
     cfg.write_text(json.dumps(data))
     args = [HERE / "kg_workspace", *(["warm"] if warm else [])]
     if profile_sha is not None:
@@ -187,7 +208,7 @@ def serial_run(
             and sha(binary) == profile_sha,
             "unverified diagnostic driver",
         )
-        args = [binary, "profile"]
+        args = [binary, "metrics" if metrics else "profile"]
     deadline = time.monotonic() + (1050 if warm else timeout)
     with (cwd / "serial.log").open("xb") as log:
         proc = subprocess.Popen(
@@ -409,6 +430,7 @@ def execute(
     vcpus=4,
     profile_sha=None,
     binary_trial=False,
+    trial_mode="binary",
 ):
     if binary_trial:
         require(profile_sha is not None, "binary trial requires a pinned profile")
@@ -539,7 +561,9 @@ def execute(
                         from functools import partial
                         from kg_binary_trial import run
 
-                        driver = partial(run, report=report, revision=revision)
+                        driver = partial(
+                            run, report=report, revision=revision, mode=trial_mode
+                        )
                     log = driver(
                         cwd,
                         root,

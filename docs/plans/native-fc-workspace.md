@@ -294,3 +294,32 @@ python3 -B -s kg_binary_trial.py --profile-sha256 "$PROFILE_SHA"
 Three independent seed groups (one prototype, two packaged) used the identical diagnostic script SHA and fixed inputs. All 12 boots passed the original named suite. VMM reap median fell from 1267.08 MiB on seed to 240.35 MiB on replay. Replays include cloning, boot, all checks, checkpoint and shutdown; exclude common source preparation, root instrumentation, inventory, seed creation and outer cleanup. Native elapsed includes checkout, clone, sandbox steps, optional stats and cleanup. These windows are not interchangeable with each other or provider end-to-end time. `bigbox` and `linux-small-box` independently reduced the numeric samples. No CI dispatch, shared cache writes, listener changes or RAM snapshots.
 
 **Next gate.** Preserve a separate binary-layer arm alongside warm mbx. Before any persistence bind provenance to repository/trust scope, exact source tree, lock, manifests, toolchain/root, flags/features, architecture, command plan and dependencies. Verify once on creation, check identity cheaply on reuse, reject mismatches, never reuse completed job state. Count real same-input retries before budgeting storage. On the next real change, measure matched outer timings including cold misses and investigate guest per-drive reads plus compiler-cache reuse across revisions. Keep production native until the provider-specific parity, failure, recovery and p95 gates pass.
+
+### R9: interactive API measurements and guest compiler cache (2026-12-18)
+
+Operator-only extension of the 57561 replay, no live provider assignment. Use the R7–R8 private staging, pinned input receipts, JSON lock, idle queue and unit limits. The separately approved `kg_workspace_profile` is built from `firecracker-rust` `cb0f66c` (this Linux build SHA-256 `50ddc573746ec7cdef6437d1b868b0440792ff9693dbe074e725c6759ec8a1ba`). Do not replace the receipt-bound normal driver. `--mode binary` remains the R8 default.
+
+```sh
+python3 -B -s kg_binary_trial.py --profile-sha256 "$PROFILE_SHA" --mode metrics
+python3 -B -s kg_binary_trial.py --profile-sha256 "$PROFILE_SHA" --mode mbx
+```
+
+Firecracker 1.7.0: keep one interactive, nonce-framed serial session per boot. The driver sends bounded `PUT /actions` `FlushMetrics` over the private Unix socket at ready, build complete, remounted and test complete. Require HTTP 204 and advancing file offsets. Between build and remount the guest quiesces, unmounts, the host pauses via `PATCH /vm`, confirms state, reflinks, resumes and confirms again. Never flush during pause. No arbitrary shell, TCP API or guest networking. Reject restores for these measurements. Sum all records between offsets including automatic flushes, reconcile per-drive totals against `block`, never add aggregate twice. These are **guest virtual block bytes** through test completion, not host disk traffic or R8 process counters. The resume interval includes quiesce/writeback; shutdown and host filesystem checks are outside these windows.
+
+- `metrics`: dependency-only seed followed by three independent pre-test binary reflinks.
+- `mbx`: SHA-checked mbx 1.32.0, shim and missing libutil added only to a throwaway root clone. Cold seed, cache-only, combined, cache-only. Each cache-only boot uses a new dependency clone and fresh source. Attach the seed's immutable pre-test checkpoint as read-only d3, mount `ro,noload`, copy only the private mbx home, then unmount before Cargo. No old project target or test outcome copied. Combined reuses the whole pre-test workspace. All arms still run fmt, Clippy, build, test compilation and all 16 named tests including rustdoc. No reuse outside this locked experiment.
+- The first mbx attempt adopted the existing target (1 GiB logical); the dependency compilation gate rejected it. Pin `CARGO_TARGET_DIR=/work/project/target` and reject managed targets. With that fix, automatic free-space GC still evicted two action results: both cache-only boots showed 12 hits and 2 misses. Set `MBX_GC_AUTO=false` **only** on the disposable 4 GiB guest work disk and reject pruning; no change to host storage policy or admission. Counters are cumulative from the copied home, so compare to the seed's pre-test counts. Hits are not test results.
+
+**Measured results.** Three groups per mode, 24 distinct boots across six trials, all passed the 57561 inventory. Exclude the failed adoption attempt and the four-boot pruning investigation above. Include the busy first metrics group (23.592 s seed, 11.485/9.735/6.664 s replays); concurrent unrelated host compilation makes small differences inconclusive. Numeric samples reduced independently on `bigbox` and `linux-small-box`. Medians below; virtual read totals include every drive from boot through the final test flush, excluding shutdown. Per-phase medians need not sum to the median total.
+
+| Arm | Boots | Leg seconds | Virtual reads MiB | Build interval MiB | Test interval MiB |
+|---|---:|---:|---:|---:|---:|
+| Dependency seed | 3 | 9.735 | 940.8 | 793.7 | 141.2 |
+| Pre-test binaries | 9 | 4.747 | 372.6 | 111.9 | 254.8 |
+| Cold mbx seed | 3 | 10.586 | 983.3 | 835.6 | 141.8 |
+| Imported mbx only | 6 | 7.250 | 779.3 | 600.3 | 173.0 |
+| Binaries plus mbx | 3 | 4.999 | 385.3 | 123.3 | 256.1 |
+
+All six imports recorded 14 hits and zero misses above the cold seed's zero hits, unchanged after testing. The read-only import drive contributed 38.2 MiB median. Combined boots recorded no new hits because Cargo already had the binaries. One contemporaneous native control block took 4.865 s plain, 5.610 s cold mbx, 3.653 s warm mbx (14 hits); use R8 timing caveats. These are neither provider end-to-end measurements nor a balanced speed comparison. No claim of faster replacement.
+
+**Decision.** Prefer the pre-test disk alone for exact-input retry experiments; skip the extra mbx invocation when Cargo has fresh binaries. The remaining binary replay read volume is concentrated in the test interval. Investigate executable and rustdoc/toolchain reads there before adding RAM snapshots. For changed inputs, measure compiler reuse on the next genuine source change, not just repeated A. A future cross-job cache must expose only validated cache artifacts, not the entire read-only pre-test volume used here within one locked trust scope. No production deployment, persistent cross-job binary store, or routing change.

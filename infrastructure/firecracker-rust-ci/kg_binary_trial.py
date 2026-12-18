@@ -76,7 +76,7 @@ def inventory(cwd, disk):
     return counts
 
 
-def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, **kw):
+def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, **kw):
     require(
         revision == SHA == "704564dcc55a27fc0bd717aae8c4d35fcd69173e"
         and not warm
@@ -84,6 +84,12 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, **kw):
         and report["root_key"] == ROOT_KEY,
         "pin drift",
     )
+    from kg_guest_cache import install, drive_metrics, cache_counts
+
+    require(mode in ("binary", "metrics", "mbx"), "unknown trial mode")
+    metrics = mode != "binary"
+    mbx = mode == "mbx"
+    report["mode"] = mode
     guard()
     trial = cwd / "template.ext4"
     w.clone(root, trial)
@@ -96,6 +102,8 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, **kw):
     script = script.replace(
         copy, "if [[ ! -f /work/marker ]]; then " + copy + "; fi"
     ).replace(marker, "cargo test --workspace --no-run\n            " + marker)
+    if mbx:
+        script = install(cwd, trial, script, debug)
     (cwd / "trial.sh").write_text(script)
     debug(cwd, trial, "rm /kg-workspace", True)
     debug(cwd, trial, "write trial.sh /kg-workspace", True)
@@ -111,15 +119,35 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, **kw):
     identity = None
     # The seed is captured after --no-run and before any tests. Never clone
     # the post-test live disk, or accept a layer supplied by a previous job.
-    for i in range(4):
+    arms = (
+        ("seed", "cache", "combined", "cache")
+        if mbx
+        else ("seed", "binary", "binary", "binary")
+    )
+    for i, arm in enumerate(arms):
         guard()
         start = time.monotonic()
         with tempfile.TemporaryDirectory(dir=cwd) as tmp:
             folder = Path(tmp) if i else cwd
             if i:
                 require(disk_identity(saved) == identity, "snapshot drift")
-                w.clone(saved, folder / "live.ext4")
-            log = w.serial_run(folder, trial, source, False, guard, diagnostics, **kw)
+                if arm == "cache":
+                    w.clone(
+                        w.CACHE / f"deps-{DEPS_KEY}/disk.ext4", folder / "live.ext4"
+                    )
+                else:
+                    w.clone(saved, folder / "live.ext4")
+            log = w.serial_run(
+                folder,
+                trial,
+                source,
+                False,
+                guard,
+                diagnostics,
+                metrics=metrics,
+                cache_source=saved if arm == "cache" else None,
+                **kw,
+            )
             elapsed = time.monotonic() - start
             if not i:
                 seed = log
@@ -138,10 +166,13 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, **kw):
                 )
                 report["harnesses"] = executables
             else:
-                require(
-                    not re.search(r"\b(?:Compiling|Checking) ", log),
-                    "unexpected recompilation",
-                )
+                if arm == "cache":
+                    w.evidence(log, False, full=True)
+                else:
+                    require(
+                        not re.search(r"\b(?:Compiling|Checking) ", log),
+                        "unexpected recompilation",
+                    )
                 require(
                     re.findall(r"^KG_DONE (\w+) (\d+)$", log, re.M)
                     == [(x, "0") for x in reference["phases"]]
@@ -170,6 +201,11 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, **kw):
             boots.update(ids)
             records = w.profile_records(log)
             require("driver_read_bytes" in records, "missing R8 counters")
+            records["arm"] = arm
+            if metrics:
+                records["block"] = drive_metrics(folder, log, arm == "cache")
+            if mbx:
+                records["mbx"] = cache_counts(log, arm == "cache")
             report["legs"].append(
                 dict(seconds=elapsed, tests=suite(log)["tests"], **records)
             )
@@ -179,6 +215,9 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, **kw):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile-sha256", required=True)
+    parser.add_argument(
+        "--mode", choices=("binary", "metrics", "mbx"), default="binary"
+    )
     args = parser.parse_args()
     os.umask(0o077)
     os.environ.clear()
@@ -203,6 +242,7 @@ def main():
             full=True,
             profile_sha=args.profile_sha256,
             binary_trial=True,
+            trial_mode=args.mode,
         )
         require(report["cleanup"] and report["status"] == "passed", "cleanup")
     print(json.dumps(dict(sha=SHA, lock=w.LOCK, result=report)))
