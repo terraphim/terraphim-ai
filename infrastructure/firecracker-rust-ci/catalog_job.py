@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 
+import small_auto
+import small_inventory
 import small_layer
 import small_trial
 import small_suite
@@ -60,11 +62,15 @@ def _layer(revision):
     return revision != REVISION
 
 
+def _automatic(revision):
+    return revision not in (REVISION, LAYER["workflow"])
+
+
 def _folder(run, revision):
     require(
         isinstance(run, str)
         and re.fullmatch("[1-9][0-9]{0,15}", run)
-        and revision in (REVISION, LAYER["workflow"]),
+        and small_auto.valid(revision),
         "unapproved shadow assignment",
     )
     return STATE / f"active-{run}" / "started"
@@ -131,11 +137,16 @@ def _log(folder, *, durable=False):
     return data
 
 
-def _check(report, run, revision, receipt, raw, native):
+def _check(report, run, revision, receipt, raw, native, *, extra=None):
+    auto = _automatic(revision)
+    require(auto == (extra is not None), "wrong automatic evidence")
+    extra = extra or {}
     require(
         isinstance(report, dict)
         and set(report)
-        == set(PUBLIC) | {"revision", "bake", "phases", "binding", "log_sha256"},
+        == set(PUBLIC)
+        | set(extra)
+        | {"revision", "bake", "phases", "binding", "log_sha256"},
         "unexpected shadow report",
     )
     seconds = report["seconds"]
@@ -151,7 +162,7 @@ def _check(report, run, revision, receipt, raw, native):
         ),
         "invalid shadow boot",
     )
-    layer = _layer(revision)
+    layer = auto or _layer(revision)
     expected_native = LAYER["native"] if layer else small_suite.PINS[PROJECT]
     require(
         hmac.compare_digest(hashlib.sha256(native).hexdigest(), expected_native),
@@ -166,7 +177,9 @@ def _check(report, run, revision, receipt, raw, native):
         stamps == sorted(stamps) and 0 <= stamps[0] and stamps[-1] <= seconds,
         "invalid shadow phases",
     )
-    if layer:
+    if auto:
+        inventory = small_inventory.check(PROJECT, text, native.decode())
+    elif layer:
         inventory = small_layer.compare(PROJECT, native.decode(), text)
     else:
         inventory = compare(PROJECT, native.decode(), text)
@@ -174,7 +187,10 @@ def _check(report, run, revision, receipt, raw, native):
     expected = dict(
         guest,
         **inventory,
-        revision=LAYER["revision"] if layer else small_trial.REVISIONS[PROJECT],
+        **extra,
+        revision=revision
+        if auto
+        else (LAYER["revision"] if layer else small_trial.REVISIONS[PROJECT]),
         bake=False,
         seconds=seconds,
         run=run,
@@ -193,13 +209,25 @@ def _check(report, run, revision, receipt, raw, native):
 def validate(report, run, revision):
     """Recheck a completed assignment against the original private evidence."""
     folder = _folder(run, revision)
+    auto = _automatic(revision)
+    if auto:
+        require(
+            isinstance(report, dict) and set(small_auto.EXTRA) <= report.keys(),
+            "missing automatic report",
+        )
+        receipt, extra = small_auto.proof(PROJECT, revision, run)
+    else:
+        receipt, extra = binding(revision), None
     _check(
         report,
         run,
         revision,
-        binding(revision),
+        receipt,
         _log(folder),
-        ((LAYER_DIR if _layer(revision) else Path.cwd()) / "native.log").read_bytes(),
+        (
+            (LAYER_DIR if auto or _layer(revision) else Path.cwd()) / "native.log"
+        ).read_bytes(),
+        extra=extra,
     )
 
 
@@ -210,13 +238,16 @@ def execute(run, revision, folder: Path):
     )
     _private_attempt(folder)
     require(not any(folder.iterdir()), "shadow attempt already used")
-    receipt = binding(revision)
-    if _layer(revision):
+    if _automatic(revision):
+        trial, receipt = small_auto.trial(PROJECT, revision, run, folder)
+    elif _layer(revision):
+        receipt = binding(revision)
         # The isolated worker runs only one assignment. Keep the listener and
         # all recovery checks in their original installation directory.
         with chdir(LAYER_DIR):
             trial = small_layer.trial(PROJECT, False, evidence_dir=folder)
     else:
+        receipt = binding(revision)
         trial = small_trial.trial(PROJECT, False, evidence_dir=folder)
     report = dict(
         trial,
@@ -231,4 +262,5 @@ def execute(run, revision, folder: Path):
 
 def public(report):
     """Expose only the fixed provider fields of a validated report."""
-    return {name: report[name] for name in PUBLIC}
+    fields = PUBLIC + small_auto.EXTRA if _automatic(report["sha"]) else PUBLIC
+    return {name: report[name] for name in fields}

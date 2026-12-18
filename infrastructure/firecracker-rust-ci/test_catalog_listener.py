@@ -129,6 +129,41 @@ class CatalogListener(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     listener.check_pin(pin, runner, "a" * 40)
 
+                listener.reserve(
+                    state / "auto.json",
+                    dict(runner_id=53, ref=listener.AUTO_REF),
+                    directory,
+                )
+                listener.check_pin(pin, runner, "a" * 40)
+                for invalid in ("0" * 40, "HEAD", "../rev"):
+                    with self.assertRaises(ValueError):
+                        listener.check_pin(pin, runner, invalid)
+
+    def test_automatic_ref_is_not_a_wildcard(self):
+        rev = "33240e99c86a55b579da84b8465887b2446ac200"
+        plan = WORKFLOW.replace("fc-shadow", "fc-auto").replace(
+            "small_trial.py", "small_auto.py"
+        )
+        ctx = dict(
+            sha=rev,
+            ref=listener.AUTO_REF,
+            event={"after": rev, "ref": listener.AUTO_REF},
+        )
+        self.assertEqual(listener.authorize(task(plan, **ctx)), (JOB[0], rev, JOB[2]))
+        for mutation in (
+            dict(sha=SHA),
+            dict(sha=listener.LAYER_SHA),
+            dict(sha="0" * 40),
+            dict(ref=listener.REF),
+            dict(ref="refs/heads/main"),
+            dict(event={"after": SHA}),
+            dict(actor="other"),
+        ):
+            with self.assertRaises(ValueError):
+                listener.authorize(task(plan, **(ctx | mutation)))
+        with self.assertRaises(ValueError):
+            listener.authorize(task(WORKFLOW, **ctx))
+
     def test_exact_plan(self):
         for old, new in (
             ("small_trial.py catalog", "small_trial.py catalog --bake"),

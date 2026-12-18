@@ -103,11 +103,13 @@ def run_candidate(
     *,
     marker=None,
     evidence_dir=None,
+    fetch_source=False,
 ):
     """Bake once or run a fresh clone against a pinned native transcript."""
     # Small projects have a <=3 GiB disk and reflinked inputs. Use the
     # existing 4 GiB envelope, retaining the same 128 GiB free-space floor.
-    small = marker in ("catalog", "meta")
+    # A cold automatic intake also stages Git objects, so use the source guard.
+    small = marker in ("catalog", "meta") and not fetch_source
     guard_usage = check if small else source_check
     with (
         replay_lock(source=not small),

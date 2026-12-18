@@ -33,6 +33,27 @@ PASSED = dict(status="completed", conclusion="success")
 PUBLIC = {"sha", "run", "boot", "tests", "ignored", "digest", "seconds", "build_events"}
 
 
+AUTO_FIELDS = {"prepared", "prepare_seconds", "local_builds"}
+
+
+def check_preparation(result):
+    prepared, seconds, builds = (
+        result[k] for k in ("prepared", "prepare_seconds", "local_builds")
+    )
+    require(
+        type(prepared) is bool
+        and type(seconds) is float
+        and math.isfinite(seconds)
+        and type(builds) is int,
+        "invalid auto preparation types",
+    )
+    require(
+        (seconds > 0 and builds >= 1) if prepared else (seconds == 0 and builds == 0),
+        "inconsistent auto preparation evidence",
+    )
+    expect(result, build_events=0)
+
+
 def positive(n):
     return type(n) is int and 0 < n < 10**16
 
@@ -76,9 +97,33 @@ class Pair:
     tests: int
     inventory: str
     layer: bool = False
+    auto: bool = False
+
+    def select(self, layer, auto_sha):
+        if auto_sha is None:
+            return self.for_layer(layer)
+        require(
+            layer is False and not self.layer and not self.auto,
+            "conflicting pair modes",
+        )
+        require(
+            isinstance(auto_sha, str)
+            and re.fullmatch(r"[0-9a-fA-F]{40}", auto_sha)
+            and int(auto_sha, 16) != 0,
+            "expected full nonzero Git SHA",
+        )
+        return replace(
+            self,
+            revision=auto_sha.lower(),
+            ref=f"refs/heads/task/{self.project}-fc-auto",
+            step=f"python3 -B -s small_auto.py {self.project}",
+            tests={"catalog": 22, "meta": 29}[self.project],
+            auto=True,
+        )
 
     def for_layer(self, enabled):
         require(type(enabled) is bool, "invalid layer selection")
+        require(not (self.auto and enabled), "conflicting pair modes")
         if not enabled or self.layer:
             return self
         from small_layer import PINS
@@ -94,8 +139,8 @@ class Pair:
             layer=True,
         )
 
-    def assignment(self, run, jobs, rid, runner, *, shadow, layer=False):
-        route = self.for_layer(layer)
+    def assignment(self, run, jobs, rid, runner, *, shadow, layer=False, auto_sha=None):
+        route = self.select(layer, auto_sha)
         workflow = self.project + "-shadow" if shadow else "native-ci"
         expect(run["repository"], full_name=self.repo)
         expect(
@@ -143,11 +188,13 @@ class Pair:
             **timing(run, job, None),
         )
 
-    def verify_logs(self, native_log, shadow_log, guest_log, shadow, *, layer=False):
-        route = self.for_layer(layer)
+    def verify_logs(
+        self, native_log, shadow_log, guest_log, shadow, *, layer=False, auto_sha=None
+    ):
+        route = self.select(layer, auto_sha)
         rows = list(messages(native_log))
         guest_log = guest_log.replace("\r\n", "\n")
-        if route.layer:
+        if route.layer or route.auto:
             from small_layer import inspect
 
             proof = inspect(self.project, guest_log, False)
@@ -157,12 +204,11 @@ class Pair:
         inv = small_suite.compare(
             self.project, native_log, guest_log, expected_sha256=digest
         )
-        expect(
-            inv,
-            tests=route.tests,
-            ignored=0,
-            digest=route.inventory,
-        )
+        if route.auto:
+            expect(inv, ignored=0)
+            require(inv["tests"] >= route.tests, "incomplete auto inventory")
+        else:
+            expect(inv, tests=route.tests, ignored=0, digest=route.inventory)
         result = route.shadow_result(shadow_log, shadow, proof, inv)
         return dict(
             guest=result,
@@ -173,8 +219,10 @@ class Pair:
             ),
         )
 
-    def shadow_result(self, shadow_log, shadow, proof, inv, *, layer=False):
-        route = self.for_layer(layer)
+    def shadow_result(
+        self, shadow_log, shadow, proof, inv, *, layer=False, auto_sha=None
+    ):
+        route = self.select(layer, auto_sha)
         marker = self.project.upper() + "_RESULT "
         lines = list(messages(shadow_log))
         require(
@@ -185,7 +233,8 @@ class Pair:
         )
         result = json.loads(lines[1].removeprefix(marker), object_pairs_hook=unique)
         require(
-            isinstance(result, dict) and set(result) == PUBLIC,
+            isinstance(result, dict)
+            and set(result) == (PUBLIC | AUTO_FIELDS if route.auto else PUBLIC),
             "invalid shadow result schema",
         )
         expect(
@@ -196,6 +245,8 @@ class Pair:
             build_events=proof["build_events"],
             **{k: inv[k] for k in ("tests", "ignored", "digest")},
         )
+        if route.auto:
+            check_preparation(result)
         boot = UUID(proof["boot"])
         require(boot.version == 4 and str(boot) == proof["boot"], "invalid guest boot")
         secs = result["seconds"]
@@ -221,8 +272,9 @@ class Pair:
         *,
         native_runner=31,
         layer=False,
+        auto_sha=None,
     ):
-        route = self.for_layer(layer)
+        route = self.select(layer, auto_sha)
         require(
             all(
                 positive(i)
@@ -285,7 +337,13 @@ def run_cli(pair, description):
         default=31,
         help="expected terraphim-native runner ID (default 31)",
     )
-    p.add_argument(
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--auto-sha",
+        metavar="SHA",
+        help="verify the automatic branch at this exact Git commit",
+    )
+    mode.add_argument(
         "--layer",
         action="store_true",
         help="verify the second pinned workflow on the layer branch",
@@ -303,6 +361,7 @@ def run_cli(pair, description):
             data.decode(),
             native_runner=a.native_runner,
             layer=a.layer,
+            auto_sha=a.auto_sha,
         )
     except Exception:
         print(

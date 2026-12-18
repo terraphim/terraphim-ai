@@ -13,6 +13,7 @@ from acp_listener import CLAIM, clear_claim, exclusive, positive, reserve, updat
 from checkpoint_preflight import check_mount, command
 import catalog_active as worker
 import small_layer
+import small_auto
 import kg_handoff as handoff
 from kg_base import HOME, require
 from kg_compare import now, rpc, validate_plan
@@ -56,16 +57,40 @@ def load_pin(path, runner):
     return pin["sha"]
 
 
+AUTO_REF = f"refs/heads/task/{PROJECT}-fc-auto"
+LAYER_SHA = small_layer.PINS[PROJECT]["workflow"]
+
+
+def route(revision):
+    if revision == REVISION:
+        return REF, STEP
+    if revision == LAYER_SHA:
+        return (
+            f"refs/heads/task/{PROJECT}-fc-layer",
+            f"python3 -B -s small_layer.py {PROJECT}",
+        )
+    require(small_auto.valid(revision), "invalid automatic revision")
+    return AUTO_REF, f"python3 -B -s small_auto.py {PROJECT}"
+
+
 def check_pin(pin, runner, revision):
     base = load_pin(pin, runner)
     if revision != base:
         doc, _ = private_json(pin.with_name("layer.json"))
         require(
-            revision == small_layer.PINS[PROJECT]["workflow"]
-            and set(doc) == {"runner_id", "sha"},
+            set(doc) == {"runner_id", "sha"},
             "unapproved layer pin",
         )
-        expect(doc, runner_id=identity(runner), sha=revision)
+        expect(doc, runner_id=identity(runner), sha=LAYER_SHA)
+        if revision != LAYER_SHA:
+            policy = pin.with_name("auto.json")
+            require(
+                small_auto.valid(revision) and policy.is_file(),
+                "unapproved automatic revision",
+            )
+            auto, _ = private_json(policy)
+            require(set(auto) == {"runner_id", "ref"}, "unexpected automatic policy")
+            expect(auto, runner_id=identity(runner), ref=AUTO_REF)
 
 
 def authorize(task):
@@ -78,10 +103,8 @@ def authorize(task):
         and event in ("push", "workflow_dispatch"),
         "invalid shadow assignment",
     )
-    layer = ctx.get("sha") == small_layer.PINS[PROJECT]["workflow"]
-    revision = small_layer.PINS[PROJECT]["workflow"] if layer else REVISION
-    ref = f"refs/heads/task/{PROJECT}-fc-layer" if layer else REF
-    step = f"python3 -B -s small_layer.py {PROJECT}" if layer else STEP
+    revision = ctx.get("sha")
+    ref, step = route(revision)
     expect(
         ctx,
         repository=REPO,
@@ -135,7 +158,7 @@ def register(directory):
 
 
 def result_rows(report, revision=REVISION):
-    step = STEP if revision == REVISION else f"python3 -B -s small_layer.py {PROJECT}"
+    _, step = route(revision)
     if report is None:
         return (
             2,

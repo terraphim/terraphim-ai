@@ -807,3 +807,51 @@ Original dispatches 57733/57734 and layer dispatches 57735/57736 all passed
 with distinct boots and zero builds. The new layer dispatches took 0.967s
 and 1.618s in the guest. No main routing changes. These are reviewed pins,
 not automatic admission for new merge trees or arbitrary changes.
+
+### R28: automatic source checkpoints on two Gitea topic branches
+
+The existing #53 and #54 listeners now accept `task/PROJECT-fc-auto` in
+addition to the R25/R26 and R27 pins. No per-commit operator pin is needed.
+Native #31 still runs independently. Both mains remain unprotected and
+unchanged. Do not route main through either pilot: actual merge trees are
+not qualified, and neither workflow nor source policy admits main.
+
+| Project / revision | Native push | Cold shadow | Bake VM | Hit dispatch | Hit VM | Exclusive Btrfs | Cases |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Catalog `33240e9` | 57739 2s | 57738 9s | 2.622s | 57742 2s | 0.966s | 6.95 MiB | 23 plus docs |
+| Meta `40780ef` | 57741 3s | 57740 19s | 8.641s | 57743 3s | 1.668s | 36.11 MiB | 30 plus 5/5 eval |
+
+Provider seconds exclude queueing. Each hit reused the same receipt in a
+fresh VM and matched its native push case by case. The pushes exercised
+GLM 5.3 versus Flash context windows and partial skill ID rejection. Both
+preparations built only their own package. All four test VMs rebuilt nothing.
+Hit job times matched the native pushes, not a native warm rerun. Cold jobs
+were slower. Meta removed 42.8 MiB in the local test/dev clean and spent
+4.59s rebuilding the dev binary. About 7.5s elapsed from the bake log's last
+write to the disk receipt. A disposable same-SHA trial skipping that clean
+took 2.764s bake VM (10.130s host preparation), 1.718s test VM, same 30
+cases. Not deployed: prove stale-mtime invalidation for every changed target
+first. Consider overlapping the seal with the disposable VM as in R23.
+
+Install `small_auto.py`, `small_intake.py`, `small_inventory.py` and the
+updated `catalog_listener.py`, `catalog_job.py`, `core_trial.py` in each
+R27 installation after draining. Create private directories under
+`~/.local/share/fc-r28/{catalog,meta}` and a mode-0600 `auto.json` beside
+`layer.json` with only `runner_id` (53 or 54) and `ref` (full auto branch
+ref). Leave the parent receipts and JSON lock in place. Disable by draining,
+checking claims and handoffs and withdrawing only that policy. Preserve
+completed evidence and cached disks for recovery. No new registration.
+
+On miss fetch only the fixed HTTPS branch into private bare storage. Require
+exact tip, R27 ancestry within the 128-commit fetch, reviewed workflow bytes,
+unchanged modes and file set, and a nonempty overlay. Only existing top-level
+Rust integration tests and, for Catalog, `src/lib.rs` and `data/catalog.json`
+may change. Manifests, lockfile, toolchain and other inputs stay frozen. A
+Btrfs reflink of the R27 layer supplies the offline compilation environment.
+Seal before testing a fresh clone; publish only after the original inventory
+and all additional cases pass. Three entries per project maximum, no automatic
+eviction. Full stores reject new misses. Hits and completion recovery validate
+local identities and receipts without a fetch or disk rehash. Verify exact
+native parity separately with `python3 -B catalog_pair.py --auto-sha SHA 57739 57738 53 GUEST_LOG`
+or `python3 -B meta_pair.py --auto-sha SHA 57741 57740 54 GUEST_LOG`.
+Private `SMALL_PAIR_FIXTURES` holds `PROJECT/{live,hit}` captures, not Git.
