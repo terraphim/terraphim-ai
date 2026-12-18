@@ -1,4 +1,4 @@
-"""GET-only comparison of same-revision ACP native push and shadow dispatch."""
+"""GET-only comparison of same-revision ACP native push and shadow dispatch or push."""
 
 import argparse
 from http.client import HTTPException
@@ -9,7 +9,7 @@ import sys
 
 from acp_native import STEPS as COMMANDS
 from acp_pretest import SUITES
-from acp_suite import inventory
+from acp_suite import inventory, source_inventory
 from kg_base import require
 from kg_pair import timestamp
 import kg_shadow
@@ -17,6 +17,7 @@ from kg_shadow import expect
 
 REPO = "terraphim/agent-communication-protocol"
 BRANCH = "task/acp-fc-shadow"
+PUSH_BRANCH = "task/acp-fc-auto"
 DIGEST = SUITES["same"]
 NAMES = (
     "Release-train check",
@@ -41,7 +42,7 @@ def _exits(names):
     return [f"[Success] {name} (exit Some(0))" for name in names]
 
 
-def native_log(log):
+def native_log(log, *, push=False):
     lines = [re.sub(r"\x1b\[[0-9;:]*m", "", s).strip() for s in _messages(log)]
     exits = [s for s in lines if s.startswith(("[Success]", "[Failure]"))]
     require(exits == _exits(NAMES), "native command mismatch")
@@ -62,7 +63,8 @@ def native_log(log):
             ordered.append(next(targets))
         ordered.append(row)
     ordered.extend(rows[start + len(headers) :])
-    return inventory("\n".join(ordered))
+    transcript = "\n".join(ordered)
+    return source_inventory(transcript) if push else inventory(transcript)
 
 
 def _unique(pairs):
@@ -71,7 +73,7 @@ def _unique(pairs):
     return result
 
 
-def shadow_log(log, run, sha):
+def shadow_log(log, run, sha, *, source=None):
     lines = list(_messages(log))
     require(lines[:-1] == _exits(COMMANDS), "shadow command mismatch")
     prefix = "ACP_RESULT "
@@ -80,11 +82,11 @@ def shadow_log(log, run, sha):
     expected = dict(
         sha=sha,
         run=str(run),
-        tests=137,
+        tests=137 if source is None else source["tests"],
         ignored=0,
-        digest=DIGEST,
-        mode="same",
-        workspace_builds=0,
+        digest=DIGEST if source is None else source["digest"],
+        mode="same" if source is None else "source",
+        workspace_builds=0 if source is None else 8,
         dependency_builds=0,
     )
     require(
@@ -109,7 +111,8 @@ def shadow_log(log, run, sha):
     return report
 
 
-def assignment(get, run_id, sha, runner, *, native):
+def assignment(get, run_id, sha, runner, *, native, push=False):
+    branch = PUSH_BRANCH if push else BRANCH
     path = f"actions/runs/{run_id}"
     run = get(path)
     expect(run["repository"], full_name=REPO)
@@ -120,9 +123,9 @@ def assignment(get, run_id, sha, runner, *, native):
         id=run_id,
         run_attempt=1,
         head_sha=sha,
-        head_branch=BRANCH,
-        event="push" if native else "workflow_dispatch",
-        path=f"{workflow}.yml@refs/heads/{BRANCH}",
+        head_branch=branch,
+        event="push" if native or push else "workflow_dispatch",
+        path=f"{workflow}.yml@refs/heads/{branch}",
         **passed,
     )
     jobs = get(path + "/jobs")
@@ -151,17 +154,24 @@ def assignment(get, run_id, sha, runner, *, native):
     return job["id"]
 
 
-def observe(get, native_run, shadow_run, sha, runner_id):
+def observe(get, native_run, shadow_run, sha, runner_id, *, push=False):
+    require(type(push) is bool, "invalid push selection")
     for value in (native_run, shadow_run, runner_id):
         require(type(value) is int and 0 < value < 10**16, "invalid ID")
     require(native_run != shadow_run and runner_id != 31, "duplicate identity")
     require(re.fullmatch("[0-9a-f]{40}", sha), "expected full SHA")
-    native = assignment(get, native_run, sha, 31, native=True)
-    shadow = assignment(get, shadow_run, sha, runner_id, native=False)
+    native = assignment(get, native_run, sha, 31, native=True, push=push)
+    shadow = assignment(get, shadow_run, sha, runner_id, native=False, push=push)
     require(native != shadow, "duplicate job")
-    cases = native_log(get(f"actions/jobs/{native}/logs", text=True))
-    expect(cases, tests=137, ignored=0, digest=DIGEST)
-    result = shadow_log(get(f"actions/jobs/{shadow}/logs", text=True), shadow_run, sha)
+    cases = native_log(get(f"actions/jobs/{native}/logs", text=True), push=push)
+    if not push:
+        expect(cases, tests=137, ignored=0, digest=DIGEST)
+    result = shadow_log(
+        get(f"actions/jobs/{shadow}/logs", text=True),
+        shadow_run,
+        sha,
+        source=cases if push else None,
+    )
     expect(result, **cases)
     return dict(
         native_run=native_run,
@@ -180,6 +190,11 @@ def main():
     parser.add_argument("shadow_run", type=int)
     parser.add_argument("sha")
     parser.add_argument("runner_id", type=int)
+    parser.add_argument(
+        "--push",
+        action="store_true",
+        help="compare two source pushes on task/acp-fc-auto",
+    )
     args = parser.parse_args()
     kg_shadow.BASE = f"https://git.terraphim.cloud/api/v1/repos/{REPO}/"
     try:

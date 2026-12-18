@@ -2,6 +2,7 @@
 
 import base64
 import gzip
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -130,6 +131,218 @@ class AdmissionTests(unittest.TestCase):
             pin.chmod(0o644)
             with self.assertRaises(ValueError):
                 listener.load_pin(pin, runner)
+
+
+class AutoTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.state = self.home / "state"
+        self.state.mkdir(mode=0o700)
+        self.runner = dict(
+            id="52",
+            name=listener.NAME,
+            labels=[listener.LABEL],
+            uuid="test",
+            token=os.urandom(16).hex(),
+        )
+        self.write(self.home / "pin.json", dict(runner_id=52, sha=SHA))
+        self.auto = self.home / "auto.json"
+        self.config = dict(runner_id=52, branch="task/acp-fc-auto")
+
+    @staticmethod
+    def write(path, doc):
+        path.write_text(json.dumps(doc))
+        path.chmod(0o600)
+
+    def push(self, sha, workflow=None, *, branch="task/acp-fc-auto"):
+        wf = WORKFLOW.replace(
+            "  workflow_dispatch:", f"  push:\n    branches: [{branch}]"
+        )
+        task = assignment(wf if workflow is None else workflow)
+        ref = "refs/heads/" + branch
+        task["context"].update(
+            event_name="push", ref=ref, sha=sha, event=dict(ref=ref, after=sha)
+        )
+        return task
+
+    def test_main_is_independently_armed_and_durably_distinct(self):
+        sha = "b" * 40
+        main = self.home / "main.json"
+        config = dict(runner_id=52, branch="main")
+
+        def admit(task):
+            return listener.admit_task(self.home, self.runner, task, RUN, SHA)
+
+        task = self.push(sha, branch="main")
+        self.write(self.auto, self.config)
+        with self.assertRaises(FileNotFoundError):
+            admit(task)
+        self.assertEqual(admit(self.push(sha)), ("push", sha))
+        self.auto.unlink()
+        self.write(main, config)
+        event, revision = admit(task)
+        self.assertEqual((event, revision), ("main", sha))
+        with self.assertRaises(FileNotFoundError):
+            admit(self.push(sha))
+        self.assertEqual(admit(assignment()), ("workflow_dispatch", SHA))
+        job = (RUN, sha, JOB[2])
+        self.write(
+            listener.route_path(self.state, job),
+            dict(run=RUN, sha=sha, task=job[2], event=event),
+        )
+        listener.recheck(self.state, self.home, self.runner, job)
+        self.write(self.auto, self.config)
+        main.unlink()
+        with self.assertRaises(FileNotFoundError):
+            listener.recheck(self.state, self.home, self.runner, job)
+        for bad in [
+            dict(config, branch=listener.AUTO_BRANCH),
+            dict(config, runner_id="52"),
+            dict(config, extra=True),
+        ]:
+            self.write(main, bad)
+            with self.assertRaises(ValueError):
+                admit(task)
+        self.write(main, config)
+        main.chmod(0o644)
+        with self.assertRaises(ValueError):
+            admit(task)
+        main.chmod(0o600)
+        self.write(self.home / "pin.json", dict(runner_id=52, sha=sha))
+        with self.assertRaises(ValueError):
+            admit(task)
+
+    def test_main_context_sha_and_plan(self):
+        self.write(self.home / "main.json", dict(runner_id=52, branch="main"))
+
+        def admit(task):
+            return listener.admit_task(self.home, self.runner, task, RUN, SHA)
+
+        for sha in [SHA, "0" * 40, "not-a-sha"]:
+            with self.assertRaises(ValueError):
+                admit(self.push(sha, branch="main"))
+        sha = "a" * 40
+        for key, val in [
+            ("actor", "other"),
+            ("event_name", "main"),
+            ("event_name", "pull_request"),
+            ("ref", "refs/tags/main"),
+            ("job", "build"),
+            ("workflow", "ci.yml"),
+            ("inputs", {"a": 1}),
+            ("event", {"ref": "refs/heads/other"}),
+        ]:
+            task = self.push(sha, branch="main")
+            task["context"][key] = val
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                admit(task)
+        for token in ["terraphim-acp-shadow", "cargo test --workspace --locked"]:
+            with self.assertRaises(ValueError):
+                admit(
+                    self.push(sha, WORKFLOW.replace(token, "different"), branch="main")
+                )
+
+    def test_exact_auto_push_and_dispatch_separation(self):
+        sha = "b" * 40
+        self.assertEqual(
+            listener.authorize(self.push(sha), RUN, sha, automatic=True), sha
+        )
+        with self.assertRaises(ValueError):
+            listener.authorize(self.push(SHA), RUN, SHA)
+        with self.assertRaises(ValueError):
+            listener.authorize(assignment(), RUN, SHA, automatic=True)
+        for key, value in [
+            ("actor", "other"),
+            ("ref", listener.DISPATCH_REF),
+            ("workflow", "ci.yml"),
+            ("job", "build"),
+            ("inputs", {"sha": sha}),
+            ("run_attempt", "2"),
+            ("event", {"inputs": {"a": 1}}),
+            ("event", {"ref": listener.DISPATCH_REF}),
+            ("event", {"after": SHA}),
+            ("event", {"deleted": True}),
+        ]:
+            task = self.push(sha)
+            task["context"][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                listener.authorize(task, RUN, sha, automatic=True)
+        for wrong in ["0" * 40, "A" * 40, "deadbeef", "", None, "a" * 41]:
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                listener.authorize(self.push(wrong), RUN, wrong, automatic=True)
+        for old, new in [
+            ("cargo test --workspace --locked", "cargo test --lib"),
+            ("runs-on: terraphim-acp-shadow", "runs-on: terraphim-native"),
+        ]:
+            with self.assertRaises(ValueError):
+                listener.authorize(
+                    self.push(sha, WORKFLOW.replace(old, new)), RUN, sha, automatic=True
+                )
+
+    def test_opt_in_is_private_and_additional(self):
+        def check():
+            listener.check_policy(self.home, self.runner, "push", "b" * 40)
+
+        listener.check_policy(self.home, self.runner, "workflow_dispatch", SHA)
+        with self.assertRaises(FileNotFoundError):
+            check()
+        for bad in [
+            dict(self.config, runner_id="52"),
+            dict(self.config, runner_id=1),
+            dict(self.config, branch="main"),
+            dict(self.config, other=1),
+        ]:
+            self.write(self.auto, bad)
+            with self.assertRaises(ValueError):
+                check()
+        self.write(self.auto, self.config)
+        check()
+        self.auto.chmod(0o644)
+        with self.assertRaises(ValueError):
+            check()
+        self.auto.unlink()
+        self.auto.symlink_to(self.home / "pin.json")
+        with self.assertRaises(ValueError):
+            check()
+        self.auto.unlink()
+        self.write(self.auto, self.config)
+        self.write(self.home / "pin.json", dict(runner_id=52, sha="b" * 40))
+        with self.assertRaises(ValueError):
+            check()
+
+    def test_recovery_rejects_push_using_dispatch_sha_and_revoked_policy(self):
+        job = (RUN, SHA, JOB[2])
+        record = dict(run=RUN, sha=SHA, task=JOB[2], event="push")
+        path = listener.route_path(self.state, job)
+
+        def recheck():
+            listener.recheck(self.state, self.home, self.runner, job)
+
+        with self.assertRaises(FileNotFoundError):
+            recheck()
+        self.write(path, record)
+        self.write(self.auto, self.config)
+        with self.assertRaises(ValueError):
+            recheck()
+        job = (RUN, "c" * 40, JOB[2])
+        self.write(path, dict(record, sha=job[1]))
+        recheck()
+        self.auto.unlink()
+        with self.assertRaises(FileNotFoundError):
+            recheck()
+        job = (RUN, SHA, JOB[2])
+        self.write(path, dict(record, event="workflow_dispatch"))
+        recheck()
+        for bad in [
+            dict(record, event="unknown"),
+            dict(record, sha="b" * 40),
+            dict(record, task=1),
+        ]:
+            self.write(path, bad)
+            with self.assertRaises(ValueError):
+                recheck()
 
 
 class HandoffTests(unittest.TestCase):

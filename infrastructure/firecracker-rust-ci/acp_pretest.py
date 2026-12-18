@@ -12,7 +12,7 @@ import tempfile
 import time
 
 import acp_trial as a
-from acp_suite import compare
+from acp_suite import compare, source_inventory
 from kg_base import disk_identity, require, sha
 
 RUN = a.BASE / "r18"
@@ -88,8 +88,14 @@ def select(mode, key):
     return DISK
 
 
-def run(mode, *, evidence=None):
-    require(evidence is None or mode == "same", "provider replay only")
+def run(mode, *, evidence=None, revision=None, main=False):
+    if revision is not None:
+        require(
+            mode == "control" and evidence is not None,
+            "source requires clean dependency clone",
+        )
+    else:
+        require(evidence is None or mode == "same", "provider replay only")
     start = time.monotonic()
     require(
         RUN.is_dir()
@@ -104,6 +110,9 @@ def run(mode, *, evidence=None):
     if evidence is not None:
         from acp_capacity import usage, check
 
+        if revision is not None:
+            from acp_capacity import source_check as check
+
         require(source.stat().st_size == 3 << 30, "unexpected writable disk size")
         baseline = usage()
         check(baseline, baseline)
@@ -115,7 +124,17 @@ def run(mode, *, evidence=None):
             ["/usr/bin/cp", "--reflink=always", source, live], check=True, timeout=15
         )
         live.chmod(0o600)
-        inputs(tmp / "input", mode)
+        if revision is None:
+            inputs(tmp / "input", mode)
+        else:
+            import acp_source
+
+            tree = tmp / "input"
+            tree.mkdir()
+            shutil.copyfile(SCRIPT, tree / "init")
+            (tree / "mode").write_text("control\n")
+            acp_source.fetch(tmp, revision, tree / "src", main=main)
+            check(baseline, usage())
         phase = "prepare" if mode == "prepare" else "test"
         if evidence is None:
             result, text = a.launch(tmp, phase, RUN / f"{mode}.log")
@@ -140,6 +159,8 @@ def run(mode, *, evidence=None):
                 json.dump(
                     dict(key=key, identity=disk_identity(DISK), sha256=sha(DISK)), out
                 )
+        elif revision is not None:
+            result.update(source_inventory(tests))
         else:
             label = "same" if mode == "same" else "changed"
             native = (RUN / f"{label}-4.log").read_text()
@@ -150,7 +171,7 @@ def run(mode, *, evidence=None):
             )
             result.update(suite)
     return dict(
-        mode=mode,
+        mode="source" if revision is not None else mode,
         validation_ms=validation_ms,
         workspace_builds=len(MODES[mode]),
         dependency_builds=0,

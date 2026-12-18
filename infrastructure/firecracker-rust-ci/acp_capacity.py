@@ -6,7 +6,7 @@ import time
 from checkpoint_preflight import GiB, admit, status_lock
 from kg_base import require
 from kg_compare import usage
-from kg_shared_runner import LOCK
+from kg_shared_runner import LOCK, LIMIT
 
 # Full divergence of one 3 GiB clone + 32 MiB input + 16 MiB serial log
 # leaves 976 MiB for filesystem overhead and small control files.
@@ -19,7 +19,8 @@ def check(baseline, current):
 
 
 @contextmanager
-def replay_lock(wait_seconds=30):
+def replay_lock(wait_seconds=30, *, source=False):
+    guard = source_check if source else check
     require(0 < wait_seconds <= 30, "invalid wait")
     deadline = time.monotonic() + wait_seconds
     with ExitStack() as stack:
@@ -34,6 +35,12 @@ def replay_lock(wait_seconds=30):
                     raise
                 time.sleep(min(remaining, 0.5))
         baseline = usage()
-        check(baseline, baseline)
+        guard(baseline, baseline)
         yield
-        check(baseline, usage())
+        guard(baseline, usage())
+
+
+def source_check(baseline, current):
+    # Git fetch and a full workspace compile are not exact-source replay.
+    admit(current, LIMIT, baseline)
+    require(baseline.free - current.free <= LIMIT, "ACP source growth limit")

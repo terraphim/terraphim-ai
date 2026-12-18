@@ -25,6 +25,9 @@ LABEL = "terraphim-acp-shadow"
 DECLARE = dict(version="acp-shadow-1", labels=[LABEL])
 REVISION = "d3b50fa8ccedf735d5a2516efcb36d5bc9fef66a"
 CLAIM = ".claiming"
+AUTO_BRANCH = "task/acp-fc-auto"
+DISPATCH_REF = "refs/heads/task/acp-fc-shadow"
+PUSH_POLICIES = {"push": (AUTO_BRANCH, "auto.json"), "main": ("main", "main.json")}
 
 
 def positive(value):
@@ -54,20 +57,48 @@ def load_pin(path, runner):
     return pin["sha"]
 
 
-def authorize(task, run, revision):
+def valid_sha(value):
+    return (
+        isinstance(value, str)
+        and re.fullmatch("[0-9a-f]{40}", value)
+        and value != "0" * 40
+    )
+
+
+def check_policy(home, runner, event, revision):
+    # An automatic pin is additive; it can never replace the R19 identity pin.
+    pin = load_pin(home / "pin.json", runner)
+    if event == "workflow_dispatch":
+        require(revision == pin, "wrong dispatch revision")
+        return
+    require(
+        event in PUSH_POLICIES and revision != pin and valid_sha(revision),
+        "invalid push revision",
+    )
+    branch, filename = PUSH_POLICIES[event]
+    auto, _ = private_json(home / filename)
+    require(
+        set(auto) == {"runner_id", "branch"} and identity(runner) == 52,
+        "invalid auto policy",
+    )
+    expect(auto, runner_id=52, branch=branch)
+
+
+def authorize(task, run, revision, *, automatic=False, branch=AUTO_BRANCH):
     require(
         isinstance(run, str)
         and re.fullmatch("[1-9][0-9]{0,15}", run)
-        and revision == REVISION,
+        and (valid_sha(revision) if automatic else revision == REVISION)
+        and (branch == AUTO_BRANCH or (automatic and branch == "main")),
         "invalid ACP run or revision",
     )
     ctx = task["context"]
     expect(
         ctx,
         repository="terraphim/agent-communication-protocol",
-        ref="refs/heads/task/acp-fc-shadow",
+        ref="refs/heads/" + branch if automatic else DISPATCH_REF,
         workflow="acp-shadow.yml",
-        event_name="workflow_dispatch",
+        event_name="push" if automatic else "workflow_dispatch",
         actor="root",
         job="verify",
         run_id=run,
@@ -80,8 +111,31 @@ def authorize(task, run, revision):
         and all(item.get("inputs") in (None, {}) for item in (ctx, event)),
         "unexpected ACP inputs",
     )
+    if automatic:
+        require(
+            event.get("after", revision) == revision
+            and event.get("ref", ctx["ref"]) == ctx["ref"]
+            and event.get("deleted", False) is False,
+            "conflicting push payload",
+        )
     validate_plan(task["workflowPayload"], "verify", LABEL, STEPS, timeout=10)
     return revision
+
+
+def admit_task(home, runner, task, run, pin):
+    ctx = task["context"]
+    if ctx["event_name"] == "push":
+        for event, (branch, _) in PUSH_POLICIES.items():
+            if ctx["ref"] == "refs/heads/" + branch:
+                sha = authorize(task, run, ctx["sha"], automatic=True, branch=branch)
+                break
+        else:
+            raise ValueError("unexpected ACP push ref")
+    else:
+        event = "workflow_dispatch"
+        sha = authorize(task, run, pin)
+    check_policy(home, runner, event, sha)
+    return event, sha
 
 
 @contextmanager
@@ -161,11 +215,32 @@ def outcome(job, operation, failed, append):
     return 1, rows, steps
 
 
-def complete(state, runner, job, operation, failed, append):
-    code, rows, steps = outcome(job, operation, failed, append)
+def route_path(state, job):
+    run, revision, tid = job
     require(
-        load_pin(HOME_DIR / "pin.json", runner) == job[1], "pin changed during work"
+        isinstance(run, str)
+        and re.fullmatch("[1-9][0-9]{0,15}", run)
+        and valid_sha(revision)
+        and type(tid) is int
+        and positive(tid) == tid,
+        "invalid ACP route identity",
     )
+    return state / ("route-" + run + ".json")
+
+
+def recheck(state, home, runner, job):
+    # Recovery has no task context. Never infer dispatch from SHA: a push can
+    # point at the exact R19 commit after its auto policy has been revoked.
+    doc, _ = private_json(route_path(state, job))
+    require(set(doc) == {"run", "sha", "task", "event"}, "invalid ACP route")
+    expect(doc, run=job[0], sha=job[1], task=job[2])
+    check_policy(home, runner, doc["event"], job[1])
+
+
+def complete(state, runner, job, operation, failed, append):
+    recheck(state, HOME_DIR, runner, job)  # Before either supervise or recover.
+    code, rows, steps = outcome(job, operation, failed, append)
+    recheck(state, HOME_DIR, runner, job)
     handoff.claim_delivery(state, *job)  # No second terminal delivery after this point.
     tid = job[2]
     ack = rpc(
@@ -179,6 +254,9 @@ def complete(state, runner, job, operation, failed, append):
         runner,
     )
     require(positive(ack["ackIndex"]) == len(rows), "short log acknowledgement")
+    recheck(
+        state, HOME_DIR, runner, job
+    )  # Revocation during UpdateLog stops terminal delivery.
     update(runner, tid, code, stoppedAt=now(), steps=steps)
     handoff.finish(state, *job)
 
@@ -199,7 +277,6 @@ def serve(directory):
     expect(declared, name=NAME, labels=[LABEL], uuid=runner["uuid"])
     require(positive(declared["id"]) == identity(runner), "wrong declared runner")
     if previous:
-        require(previous[1] == revision, "pending revision mismatch")
         complete(
             STATE,
             runner,
@@ -227,14 +304,15 @@ def serve(directory):
             time.sleep(3)
             continue
         run = task["context"]["run_id"]
-        authorize(task, run, revision)
+        event, sha = admit_task(HOME_DIR, runner, task, run, revision)
         tid = positive(task["id"])
-        job = (run, revision, tid)
-        reserve(STATE / run, dict(run=run, sha=revision, task=tid), directory)
+        job = (run, sha, tid)
+        record = dict(run=run, sha=sha, task=tid)
+        reserve(STATE / run, record, directory)
+        reserve(route_path(STATE, job), dict(record, event=event), directory)
         update(runner, tid, 0, startedAt=now())
         handoff.start(STATE, *job)
         clear_claim(STATE, directory)
-        require(load_pin(pin, runner) == revision, "pin changed before launch")
         complete(
             STATE,
             runner,

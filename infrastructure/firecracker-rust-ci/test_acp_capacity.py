@@ -1,7 +1,7 @@
 import unittest
 from dataclasses import replace
 
-from acp_capacity import check
+from acp_capacity import check, source_check
 from checkpoint_preflight import Usage, GiB, admit
 
 
@@ -9,6 +9,9 @@ class Capacity(unittest.TestCase):
     def test_replay_floor_does_not_change_general_budget(self):
         boundary = Usage(132 * GiB, 8 * GiB, 16 * GiB, 13 * GiB, 0)
         check(boundary, boundary)
+        with self.assertRaises(ValueError):
+            source_check(boundary, boundary)
+        source_check(boundary, replace(boundary, free=136 * GiB))
         with self.assertRaises(ValueError):
             admit(boundary, 8 * GiB)
         for change in (

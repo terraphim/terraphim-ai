@@ -2,7 +2,7 @@
 
 import unittest
 
-from acp_suite import compare
+from acp_suite import compare, inventory, source_inventory
 
 LIBS = "protocol_adapters terraphim_protocol_core protocol_decision_trace terraphim_protocol_engine_events protocol_knowledge protocol_raptorq protocol_runner".split()
 INTEGRATIONS = "interop_scenarios official_wire_conformance decision_trace_schema golden_vectors raptorq_recovery adf_tacp_validation runner_knowledge".split()
@@ -38,6 +38,64 @@ def targets():
             "crates/protocol-knowledge/src/delta.rs - delta::delta_json (line 49)",
         ),
     ]
+
+
+class SourceInventoryTests(unittest.TestCase):
+    def setUp(self):
+        self.parts = targets()
+        # Other baseline targets contribute 20 cases, including the doctest.
+        self.parts[0] = section(
+            self.parts[0].splitlines()[0], *(f"tests::case_{i}" for i in range(117))
+        )
+        self.log = "".join(self.parts)
+        self.extra = section(
+            "Running tests/dedup_conflict.rs (target/debug/deps/dedup_conflict-1ea)",
+            *(f"dedup_{i}" for i in range(13)),
+        )
+
+    def test_floor_and_extended_inventory_match_existing_digests(self):
+        self.assertEqual(source_inventory(self.log), inventory(self.log))
+        self.assertEqual(source_inventory(self.log)["tests"], 137)
+        changed = self.log + self.extra
+        self.assertEqual(source_inventory(changed), inventory(changed, dedup=True))
+        self.assertEqual(source_inventory(changed)["tests"], 150)
+        another = self.extra.replace("dedup_conflict", "another_target")
+        self.assertEqual(source_inventory(another + changed)["tests"], 163)
+        with self.assertRaises(ValueError):
+            inventory(another + changed, dedup=True)
+
+    def test_all_baseline_targets_required_even_with_enough_cases(self):
+        for part in self.parts:
+            with (
+                self.subTest(header=part.splitlines()[0]),
+                self.assertRaises(ValueError),
+            ):
+                source_inventory(self.log.replace(part, "") + self.extra)
+
+    def test_reject_short_ignored_duplicate_failed_or_malformed(self):
+        short = self.log.replace(
+            self.parts[-1], section(self.parts[-1].splitlines()[0])
+        )
+        self.assertEqual(inventory(short)["tests"], 136)
+        header = self.extra.splitlines()[0]
+        for bad in (
+            short,
+            self.log + section(header, "!ignored"),
+            self.log + section(header, "same", "same"),
+            self.log + self.extra * 2,
+            self.log + self.extra.replace("... ok", "... FAILED", 1),
+            self.log + self.extra.replace("13 passed", "12 passed"),
+            self.log + self.extra.replace("dedup_conflict.rs", "mismatch.rs"),
+            self.log
+            + self.extra.replace("tests/dedup_conflict.rs", "unittests src/lib.rs"),
+            self.log + section("Doc-tests extra"),
+            self.log + self.extra.rsplit("test result:", 1)[0],
+            self.log + "Running\n",
+            self.log + "error: test failed\n",
+            self.log.replace("running 117 tests", "running 117 tests\nbroken row"),
+        ):
+            with self.subTest(tail=bad[-100:]), self.assertRaises(ValueError):
+                source_inventory(bad)
 
 
 class SuiteTests(unittest.TestCase):

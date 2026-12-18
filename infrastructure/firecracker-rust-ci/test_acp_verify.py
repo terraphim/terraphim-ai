@@ -15,9 +15,18 @@ def log(rows):
     return "".join(f"2026-12-18T10:12:37.01Z {line}\n" for line in rows)
 
 
-def native_rows():
+def native_rows(*, dedup=False, extra=0):
     groups = targets()
-    groups[0] = section(groups[0].splitlines()[0], *(f"case_{i}" for i in range(117)))
+    groups[0] = section(
+        groups[0].splitlines()[0], *(f"case_{i}" for i in range(117 + extra))
+    )
+    if dedup:
+        groups.append(
+            section(
+                "Running tests/dedup_conflict.rs (target/debug/deps/dedup_conflict-1ea)",
+                *(f"dedup_{i}" for i in range(13)),
+            )
+        )
     rows = [f"[Success] {name} (exit Some(0))" for name in v.NAMES]
     rows += [line for group in groups for line in group.splitlines()[1:]]
     rows += [group.splitlines()[0] for group in groups]
@@ -41,7 +50,123 @@ def shadow_rows():
     return rows, report
 
 
+def assignment_records(native, run_id=123, job_id=456, *, push=False):
+    branch = "task/acp-fc-auto" if push else "task/acp-fc-shadow"
+    workflow, name, label, runner = (
+        ("ci", "build", "terraphim-native", 31)
+        if native
+        else ("acp-shadow", "verify", "terraphim-acp-shadow", 53)
+    )
+    success = dict(status="completed", conclusion="success")
+    run = dict(
+        id=run_id,
+        run_attempt=1,
+        event="push" if native or push else "workflow_dispatch",
+        head_sha=SHA,
+        head_branch=branch,
+        path=f"{workflow}.yml@refs/heads/{branch}",
+        repository=dict(full_name=v.REPO),
+        **success,
+    )
+    steps = [
+        dict(
+            number=i,
+            name=step,
+            **(dict(status="queued") if native else success),
+        )
+        for i, step in enumerate(v.NAMES if native else v.SHADOW_NAMES)
+    ]
+    job = dict(
+        id=job_id,
+        run_id=run_id,
+        runner_id=runner,
+        head_sha=SHA,
+        labels=[label],
+        name=name,
+        steps=steps,
+        **success,
+    )
+    return {
+        f"actions/runs/{run_id}": run,
+        f"actions/runs/{run_id}/jobs": dict(total_count=1, jobs=[job]),
+    }
+
+
+def push_pair(*, dedup=False, extra=0):
+    records = assignment_records(True, 122, 455, push=True) | assignment_records(
+        False, push=True
+    )
+    groups, rows = native_rows(dedup=dedup, extra=extra)
+    records["actions/jobs/455/logs"] = log(rows)
+    commands, report = shadow_rows()
+    report.update(
+        inventory("".join(groups), dedup=dedup), mode="source", workspace_builds=8
+    )
+    records["actions/jobs/456/logs"] = log(
+        commands + ["ACP_RESULT " + json.dumps(report)]
+    )
+    return records, report
+
+
 class ObserverTests(unittest.TestCase):
+    def verify_pair(self, records, *, push=True):
+        def get(path, *, text=False):
+            self.assertEqual(text, path.endswith("/logs"))
+            return records[path]
+
+        return v.observe(get, 122, 123, SHA, 53, push=push)
+
+    def test_source_push_baseline_dedup_and_growth(self):
+        for dedup, extra in ((False, 0), (True, 0), (True, 2), (False, 1)):
+            with self.subTest(dedup=dedup, extra=extra):
+                records, report = push_pair(dedup=dedup, extra=extra)
+                result = self.verify_pair(records)
+                self.assertEqual(result["tests"], (150 if dedup else 137) + extra)
+                self.assertEqual({k: result[k] for k in report}, report)
+                self.assertEqual(
+                    (result["native_job"], result["shadow_job"]), (455, 456)
+                )
+
+    def test_push_rejects_dispatch_and_mismatched_refs(self):
+        records, _ = push_pair()
+        with self.assertRaises(ValueError):
+            self.verify_pair(records, push=False)
+        for run_id in (122, 123):
+            path = f"actions/runs/{run_id}"
+            for change in (
+                dict(event="workflow_dispatch"),
+                dict(head_branch="task/acp-fc-shadow"),
+                dict(path=records[path]["path"].replace("fc-auto", "fc-shadow")),
+                dict(head_sha="c" * 40),
+            ):
+                with (
+                    self.subTest(run=run_id, change=change),
+                    self.assertRaises(ValueError),
+                ):
+                    self.verify_pair(records | {path: records[path] | change})
+
+    def test_push_requires_exact_native_inventory_and_build_policy(self):
+        records, report = push_pair(dedup=True)
+        for change in (
+            dict(tests=137),
+            dict(digest=v.DIGEST),
+            dict(ignored=1),
+            dict(mode="same"),
+            dict(workspace_builds=0),
+            dict(dependency_builds=1),
+        ):
+            records["actions/jobs/456/logs"] = log(
+                shadow_rows()[0] + ["ACP_RESULT " + json.dumps(report | change)]
+            )
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.verify_pair(records)
+        records, _ = push_pair(dedup=True)
+        records["actions/jobs/455/logs"] = records["actions/jobs/455/logs"].replace(
+            "test dedup_0 ...", "test replacement ..."
+        )
+        with self.assertRaises(ValueError):
+            self.verify_pair(records)
+
     def test_native_split_streams_include_doctest(self):
         groups, rows = native_rows()
         result = v.native_log(log(rows).replace("Running ", "\x1b[32mRunning\x1b[0m "))
@@ -99,44 +224,11 @@ class ObserverTests(unittest.TestCase):
 
     def test_provider_assignment(self):
         for native in (False, True):
-            workflow, name, label, runner = (
-                ("ci", "build", "terraphim-native", 31)
-                if native
-                else ("acp-shadow", "verify", "terraphim-acp-shadow", 53)
-            )
-            success = dict(status="completed", conclusion="success")
-            run = dict(
-                id=123,
-                run_attempt=1,
-                event="push" if native else "workflow_dispatch",
-                head_sha=SHA,
-                head_branch="task/acp-fc-shadow",
-                path=f"{workflow}.yml@refs/heads/task/acp-fc-shadow",
-                repository=dict(full_name=v.REPO),
-                **success,
-            )
-            steps = [
-                dict(
-                    number=i,
-                    name=step,
-                    **(dict(status="queued") if native else success),
-                )
-                for i, step in enumerate(v.NAMES if native else v.SHADOW_NAMES)
-            ]
-            job = dict(
-                id=456,
-                run_id=123,
-                runner_id=runner,
-                head_sha=SHA,
-                labels=[label],
-                name=name,
-                steps=steps,
-                **success,
-            )
-            data = {
-                "actions/runs/123": run,
-                "actions/runs/123/jobs": dict(total_count=1, jobs=[job]),
-            }
+            data = assignment_records(native)
+            run = data["actions/runs/123"]
+            job = data["actions/runs/123/jobs"]["jobs"][0]
+            steps = job["steps"]
+            runner = job["runner_id"]
 
             def verify():
                 return v.assignment(data.__getitem__, 123, SHA, runner, native=native)

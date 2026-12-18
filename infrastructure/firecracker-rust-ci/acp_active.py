@@ -99,7 +99,9 @@ def _worker(run, revision, tid, attempt):
     # Never convert a failed postflight or changed claim into a completion.
     with ExitStack() as stack:
         try:
-            stack.enter_context(replay_lock(wait_seconds=30))
+            stack.enter_context(
+                replay_lock(wait_seconds=30, source=revision != acp_job.REVISION)
+            )
         except (ValueError, OSError, subprocess.SubprocessError):
             report = None
         else:

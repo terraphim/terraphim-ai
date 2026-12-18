@@ -51,7 +51,7 @@ def _target(line):
     raise ValueError("unexpected Cargo test source")
 
 
-def _suite(log, required):
+def _suite(log, required, *, source=False):
     if not isinstance(log, str):
         raise ValueError("expected Cargo output text")
     completed = set()
@@ -64,7 +64,10 @@ def _suite(log, required):
             if target is not None:
                 raise ValueError(f"incomplete target: {target}")
             target = _target(line)
-            if target not in required or target in completed:
+            extra = source and re.fullmatch(
+                r"integration:[A-Za-z0-9_][A-Za-z0-9_-]*", target
+            )
+            if target in completed or (target not in required and not extra):
                 raise ValueError(f"unexpected or duplicate target: {target}")
             passed = ignored = 0
         elif line.startswith("running "):
@@ -99,7 +102,20 @@ def _suite(log, required):
                 ignored += 1
         elif line.startswith(("error:", "error[", "failures:", "FAILED")):
             raise ValueError("Cargo reported failure")
-    if target is not None or completed != required or not any(cases.values()):
+        elif (
+            source
+            and line
+            and (
+                target is not None
+                or re.match(r"(?:Running|Doc-tests|running|test)\b", line)
+            )
+        ):
+            raise ValueError("malformed ACP test output")
+    if (
+        target is not None
+        or not required.issubset(completed)
+        or not any(cases.values())
+    ):
         raise ValueError("incomplete or empty ACP suite")
     return cases
 
@@ -110,6 +126,18 @@ def inventory(native: str, *, dedup: bool = False, guest: str | None = None) -> 
     cases = _suite(native, required)
     if guest is not None and cases != _suite(guest, required):
         raise ValueError("ACP test identities or outcomes differ")
+    return _result(cases)
+
+
+def source_inventory(log: str) -> dict:
+    """Require all release targets and at least 137 passing tests, allowing new integrations."""
+    cases = _suite(log, _REQUIRED, source=True)
+    if len(cases) < 137 or not all(cases.values()):
+        raise ValueError("insufficient or ignored ACP source tests")
+    return _result(cases)
+
+
+def _result(cases):
     digest = hashlib.sha256(json.dumps(sorted(cases.items())).encode()).hexdigest()
     passed = sum(cases.values())
     return dict(tests=passed, digest=digest, ignored=len(cases) - passed)

@@ -5,6 +5,7 @@ import math
 import re
 
 import acp_pretest as p
+import acp_source
 from acp_listener import REVISION
 from acp_native import STEPS
 from kg_base import require, sha
@@ -28,11 +29,32 @@ PUBLIC = (
 )
 
 
-def binding():
+def source_route(run, revision):
+    from acp_listener import STATE, route_path
+
+    receipt, _ = p.a.w.private_json(STATE / run)
+    expect(receipt, run=run, sha=revision)
+    record, _ = p.a.w.private_json(route_path(STATE, (run, revision, receipt["task"])))
+    expect(record, **receipt)
+    require(record["event"] in ("push", "main"), "unexpected source event")
+    return record["event"] == "main"
+
+
+def binding(revision=REVISION, *, main=False):
     a = p.a
     require(a.MATCHED and a.SOURCE == RELEASE, "wrong ACP source or profile")
     parent = a.verified_disk(a.base_key())
     key = dict(schema="acp-pretest-v1", parent=parent, script=sha(p.SCRIPT))
+    if revision != REVISION:
+        require(acp_source.valid(revision), "bad source revision")
+        return fingerprint(
+            dict(
+                recipe=key,
+                revision=revision,
+                base=acp_source.RELEASE if main else acp_source.BASE,
+                main=main,
+            )
+        )
     p.select("same", key)
     _, receipt = a.w.private_json(p.PROOF)
     return fingerprint(dict(receipt=receipt, revision=REVISION, source=RELEASE))
@@ -40,7 +62,7 @@ def binding():
 
 def validate(report, run, revision):
     require(
-        revision == REVISION
+        acp_source.valid(revision)
         and isinstance(run, str)
         and re.fullmatch(r"[1-9][0-9]{0,15}", run),
         "invalid assignment",
@@ -50,15 +72,23 @@ def validate(report, run, revision):
         == set(PUBLIC) | {"binding", "cleanup", "phases", "seconds", "validation_ms"},
         "unexpected fields",
     )
+    source = revision != REVISION
+    if source:
+        require(
+            type(report["tests"]) is int
+            and report["tests"] >= 137
+            and re.fullmatch("[0-9a-f]{64}", report["digest"]),
+            "invalid source inventory",
+        )
     expect(
         report,
         run=run,
         sha=revision,
-        mode="same",
-        tests=137,
+        mode="source" if source else "same",
+        tests=report["tests"] if source else 137,
         ignored=0,
-        digest=p.SUITES["same"],
-        workspace_builds=0,
+        digest=report["digest"] if source else p.SUITES["same"],
+        workspace_builds=8 if source else 0,
         dependency_builds=0,
         cleanup=True,
     )
@@ -89,18 +119,23 @@ def validate(report, run, revision):
         and stamps == sorted(stamps),
         "invalid guest timings",
     )
-    require(report["binding"] == binding(), "stale evidence")
+    main = source and source_route(run, revision)
+    require(report["binding"] == binding(revision, main=main), "stale evidence")
 
 
 def execute(run, revision, folder):
     require(
-        revision == REVISION and re.fullmatch(r"[1-9][0-9]{0,15}", run),
+        acp_source.valid(revision) and re.fullmatch(r"[1-9][0-9]{0,15}", run),
         "unapproved job",
     )
     private_dir(folder)
     require(not any(folder.iterdir()), "attempt already used")
-    before = binding()
-    result = p.run("same", evidence=folder)
+    main = revision != REVISION and source_route(run, revision)
+    before = binding(revision, main=main)
+    if revision == REVISION:
+        result = p.run("same", evidence=folder)
+    else:
+        result = p.run("control", evidence=folder, revision=revision, main=main)
     report = dict(result, run=run, sha=revision, binding=before, cleanup=True)
     validate(report, run, revision)
     return report
