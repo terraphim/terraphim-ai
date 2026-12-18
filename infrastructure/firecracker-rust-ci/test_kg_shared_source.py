@@ -247,6 +247,32 @@ class SharedSourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             _verify(self.git, side, side, self.base)  # Not a pilot exception.
 
+    def test_only_reviewed_native_trigger_removal_on_main(self):
+        path = ".gitea/workflows/native-ci.yml"
+        manual = b"""name: native-ci
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: terraphim-native
+    steps:
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo build --workspace
+      - run: cargo test --workspace --lib --no-fail-fast
+"""
+        original = manual.replace(b"on:\n", b"on:\n  push:\n", 1)
+        files = {**self.files, WORKFLOW: REVIEWED}
+        base = self.history({**files, path: original}, self.base)
+        tip = self.history({**files, path: manual}, base)
+        _verify(self.git, tip, tip, base, main=True)
+        with self.assertRaises(ValueError):
+            _verify(self.git, tip, tip, base)
+        for parent, content in ((tip, original), (base, manual + b"# drift")):
+            bad = self.history({**files, path: content}, parent)
+            with self.assertRaises(ValueError):
+                _verify(self.git, bad, bad, base, main=True)
+
     def test_main_checks_cumulative_merge_even_if_later_reverted(self):
         files = {**self.files, WORKFLOW: REVIEWED}
         first = self.history(files, self.base)

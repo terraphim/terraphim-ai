@@ -172,7 +172,7 @@ def _changes(git, parent, commit, *, workflow_oid=None, allow_manifest=False):
     fields = raw.split(b"\0")
     require(fields.pop() == b"", "truncated source diff")
     for header, name in zip(fields[::2], fields[1::2], strict=True):
-        old, new, _, oid, change = header.split()
+        old, new, previous_oid, oid, change = header.split()
         require(
             (old, new, change)
             in {
@@ -185,6 +185,16 @@ def _changes(git, parent, commit, *, workflow_oid=None, allow_manifest=False):
         path = name.decode("ascii")
         # Only the initial addition of the reviewed tip blob is exceptional.
         if path == MAIN_WORKFLOW and change == b"A" and oid == workflow_oid:
+            continue
+        # Exact one-way removal of native push in the reviewed manual fallback.
+        # Never accept a different command, label, reverse edit or pilot change.
+        if (
+            workflow_oid is not None
+            and path == ".gitea/workflows/native-ci.yml"
+            and change == b"M"
+            and previous_oid == b"fd4aa528892121120e2add2b48db5778c4c7e31b"
+            and oid == b"130d70a16c89f730d08dcbd755bcd491fe959ab7"
+        ):
             continue
         if allow_manifest and change == b"M" and path in MANIFESTS:
             manifest_changed = True
