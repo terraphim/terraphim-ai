@@ -21,6 +21,7 @@
 //! - [`build_md`] -- compile a repo `BUILD.md` into a `ParsedWorkflow`.
 //! - [`checkout`] -- check out the target repo at the task's sha before build.
 //! - [`workflow_payload`] -- decode a Gitea `WorkflowPayload` into a `ParsedWorkflow`.
+//! - [`local_fc`] -- run a job in a local microVM through `fcctl ci run --json`.
 //! - [`logs`] -- `UpdateLog` batching with monotonic ack.
 //! - [`status`] -- single-writer commit-status helper.
 //! - [`task_worker`] -- end-to-end task execution.
@@ -30,6 +31,7 @@ pub mod build_md;
 pub mod checkout;
 pub mod client;
 pub mod config;
+pub mod local_fc;
 pub mod logs;
 pub mod policy;
 pub mod poller;
@@ -41,7 +43,7 @@ pub mod taxonomy_policy;
 pub mod types;
 pub mod workflow_payload;
 
-pub use config::{RunnerConfig, VmMode};
+pub use config::{LocalFcConfig, RunnerConfig, VmMode};
 pub use policy::{CommandRoute, ExecutionPlan, PolicyPlanner, TrustLevel};
 pub use state::RunnerState;
 pub use taxonomy_policy::TaxonomyPlanner;

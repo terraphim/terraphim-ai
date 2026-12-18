@@ -45,6 +45,8 @@ pub enum VmMode {
     Host,
     /// Run commands inside ephemeral Firecracker microVMs via fcctl-web.
     Firecracker,
+    /// Run the whole job in a local microVM through `fcctl ci run --json`.
+    LocalFirecracker,
 }
 
 impl VmMode {
@@ -52,7 +54,35 @@ impl VmMode {
     pub fn from_env_str(s: &str) -> Self {
         match s.to_ascii_lowercase().as_str() {
             "firecracker" | "fc" | "vm" => VmMode::Firecracker,
+            "local-firecracker" | "local-fc" => VmMode::LocalFirecracker,
             _ => VmMode::Host,
+        }
+    }
+}
+
+/// Settings for [`VmMode::LocalFirecracker`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalFcConfig {
+    /// `fcctl` executable, as a path or a name resolved through `PATH`.
+    pub fcctl_bin: PathBuf,
+    /// Guest tool profile: one of [`crate::local_fc::TOOL_PROFILES`].
+    pub tool_profile: String,
+    /// Ask `fcctl` to checkpoint the guest before the first test step.
+    pub checkpoint_before_test: bool,
+    /// Allow `fcctl` to provision missing dependencies.
+    pub allow_provision: bool,
+    /// Wall-clock bound for the whole `fcctl` process.
+    pub timeout: Duration,
+}
+
+impl Default for LocalFcConfig {
+    fn default() -> Self {
+        Self {
+            fcctl_bin: PathBuf::from("fcctl"),
+            tool_profile: "base".to_string(),
+            checkpoint_before_test: true,
+            allow_provision: true,
+            timeout: Duration::from_secs(900),
         }
     }
 }
@@ -105,12 +135,15 @@ pub struct RunnerConfig {
     /// Directory containing `command_policy.md` for the taxonomy-driven
     /// command allowlist. If `None`, the embedded default policy is used.
     pub taxonomy_dir: Option<PathBuf>,
-    /// VM execution mode: `Host` (default, fail-open) or `Firecracker`.
+    /// VM execution mode: `Host` (default, fail-open), `Firecracker` or
+    /// `LocalFirecracker`.
     pub vm_mode: VmMode,
     /// fcctl-web base URL when `vm_mode == Firecracker`.
     pub fcctl_url: String,
     /// VM type to allocate from fcctl-web (must exist in images.yaml).
     pub fcctl_vm_type: String,
+    /// `fcctl` settings when `vm_mode == LocalFirecracker`.
+    pub local_fc: LocalFcConfig,
 }
 
 /// Configuration for the optional legacy commit-status mirror.
@@ -143,6 +176,7 @@ impl Default for RunnerConfig {
             vm_mode: VmMode::Host,
             fcctl_url: "http://127.0.0.1:8080".to_string(),
             fcctl_vm_type: "rust-ci".to_string(),
+            local_fc: LocalFcConfig::default(),
         }
     }
 }
@@ -151,5 +185,22 @@ impl RunnerConfig {
     /// Whether this runner should execute work for `repo` (coexistence guard).
     pub fn accepts_repo(&self, repo: &str) -> bool {
         self.active_repos.is_empty() || self.active_repos.iter().any(|r| r == repo)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vm_mode_names_map_to_their_modes() {
+        for name in ["local-firecracker", "local-fc", "LOCAL-FC"] {
+            assert_eq!(VmMode::from_env_str(name), VmMode::LocalFirecracker);
+        }
+        for name in ["firecracker", "fc", "vm"] {
+            assert_eq!(VmMode::from_env_str(name), VmMode::Firecracker);
+        }
+        assert_eq!(VmMode::from_env_str("host"), VmMode::Host);
+        assert_eq!(RunnerConfig::default().vm_mode, VmMode::Host);
     }
 }

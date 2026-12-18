@@ -2,6 +2,7 @@
 
 use crate::checkout;
 use crate::client::GiteaRunnerClient;
+use crate::local_fc;
 use crate::logs::LogStreamer;
 use crate::policy::PolicyPlanner;
 use crate::state::RunnerState;
@@ -40,6 +41,8 @@ pub struct TaskWorker<C: GiteaRunnerClient, P: PolicyPlanner> {
     fcctl_url: String,
     /// VM type to allocate from fcctl-web (e.g. "rust-ci").
     fcctl_vm_type: String,
+    /// `fcctl` settings when vm_mode is LocalFirecracker.
+    local_fc: crate::config::LocalFcConfig,
     /// Frequency of nonterminal task updates while a claimed workflow runs.
     heartbeat_interval: Duration,
     /// Consecutive heartbeat failures tolerated before failing closed.
@@ -72,6 +75,7 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
             vm_mode: crate::config::VmMode::Host,
             fcctl_url: "http://127.0.0.1:8080".to_string(),
             fcctl_vm_type: "rust-ci".to_string(),
+            local_fc: crate::config::LocalFcConfig::default(),
             heartbeat_interval: crate::config::DEFAULT_HEARTBEAT_INTERVAL,
             heartbeat_failure_attempts: crate::config::DEFAULT_HEARTBEAT_FAILURE_ATTEMPTS,
             checkout_timeout: crate::config::DEFAULT_GIT_OPERATION_TIMEOUT,
@@ -132,6 +136,12 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
         self.vm_mode = vm_mode;
         self.fcctl_url = fcctl_url.into();
         self.fcctl_vm_type = fcctl_vm_type.into();
+        self
+    }
+
+    /// Configure the `fcctl` invocation used by `VmMode::LocalFirecracker`.
+    pub fn with_local_fc_config(mut self, cfg: crate::config::LocalFcConfig) -> Self {
+        self.local_fc = cfg;
         self
     }
 
@@ -486,6 +496,20 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
         let work_dir =
             race_heartbeat_result(&mut heartbeat, self.resolve_work_dir(state, &task)).await?;
 
+        if self.vm_mode == crate::config::VmMode::LocalFirecracker {
+            return self
+                .run_local_firecracker(
+                    state,
+                    &task,
+                    &status_workflow,
+                    work_dir,
+                    heartbeat,
+                    logs,
+                    terminalized,
+                )
+                .await;
+        }
+
         // Build the execution stack. In Host mode (default, fail-open), commands
         // run directly on the host. In Firecracker mode, commands run inside
         // ephemeral Firecracker microVMs via fcctl-web.
@@ -510,6 +534,11 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
                 Arc::new(HostVmProvider),
                 Arc::new(HostCommandExecutor::new(work_dir)),
             ),
+            crate::config::VmMode::LocalFirecracker => {
+                return Err(RunnerError::Execution(
+                    "LocalFirecracker jobs must not reach the session executor".to_string(),
+                ));
+            }
         };
         let session_manager = Arc::new(SessionManager::with_provider(
             provider,
@@ -757,7 +786,187 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner> TaskWorker<C, P> {
         let _ = session_manager.release_session(&session.id).await;
         run_result
     }
+
+    /// Build the `fcctl` request for a checked-out task.
+    ///
+    /// `workflow` is the workflow as authored. Policy has already approved it,
+    /// but the planner's `rch exec --` rewrite targets the host and would fail in
+    /// the guest, so the rewritten copy is not used.
+    fn local_fc_request(
+        &self,
+        state: &RunnerState,
+        task: &Task,
+        workflow: &terraphim_github_runner::ParsedWorkflow,
+        work_dir: &std::path::Path,
+    ) -> Result<local_fc::CiRunRequest> {
+        let (Some(repo), Some(sha)) = (
+            workflow_payload::repository(task),
+            workflow_payload::head_sha(task),
+        ) else {
+            return Err(RunnerError::Execution(format!(
+                "task {} carries no repository/sha; LocalFirecracker needs both",
+                task.id
+            )));
+        };
+        // RUNNER_CHECKOUT_DIR may be relative; the contract needs an absolute path.
+        let workspace = std::path::absolute(work_dir).map_err(|e| {
+            RunnerError::Execution(format!("resolve workspace {}: {e}", work_dir.display()))
+        })?;
+        let request = local_fc::build_request(
+            &self.local_fc,
+            &workspace,
+            &repo,
+            &sha,
+            &workflow.steps,
+            local_fc::sanitize_env(workflow.environment.clone()),
+        )?;
+        // A secret can also arrive as a value, under a harmless name or inside a
+        // command. Refuse it rather than pass it to the guest.
+        let secrets = known_secrets(state, task);
+        let carries_secret = |text: &str| secrets.iter().any(|secret| text.contains(secret));
+        if request
+            .steps
+            .iter()
+            .any(|step| carries_secret(&step.name) || carries_secret(&step.command))
+            || request.env.values().any(|value| carries_secret(value))
+        {
+            return Err(RunnerError::Execution(
+                "workflow contains a credential value; refusing to send it to the guest"
+                    .to_string(),
+            ));
+        }
+        Ok(request)
+    }
+
+    /// Run a checked-out task in a local microVM and terminalize it.
+    ///
+    /// The `fcctl` future is polled here rather than spawned: returning early on
+    /// lease loss drops it, which kills the child, and a slow log sink applies
+    /// back-pressure to the child's stderr instead of growing a queue.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_local_firecracker(
+        &self,
+        state: &RunnerState,
+        task: &Task,
+        workflow: &terraphim_github_runner::ParsedWorkflow,
+        work_dir: PathBuf,
+        mut heartbeat: TaskHeartbeat,
+        logs: &mut LogStreamer,
+        terminalized: &mut bool,
+    ) -> Result<bool> {
+        let request = match self.local_fc_request(state, task, workflow, &work_dir) {
+            Ok(request) => request,
+            Err(error) => {
+                heartbeat.cancel_and_join().await?;
+                return Err(error);
+            }
+        };
+
+        race_heartbeat_result(&mut heartbeat, async {
+            self.client
+                .update_task(state, started_task_state(task.id))
+                .await?;
+            self.mirror(task, StatusState::Pending, "build started")
+                .await;
+            self.post_native_commit_status(task, workflow, StatusState::Pending, "build started")
+                .await;
+            Ok(())
+        })
+        .await?;
+
+        let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let outcome = {
+            let run = local_fc::run_local_fc(&self.local_fc, &request, move |line| {
+                let _ = line_tx.send(line.to_string());
+            });
+            tokio::pin!(run);
+            let mut flush_tick = tokio::time::interval(LIVE_LOG_FLUSH_INTERVAL);
+            flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    // Received lines go first, so the queue empties before the
+                    // child is polled for more.
+                    biased;
+                    heartbeat_result = heartbeat.wait() => {
+                        return Err(heartbeat_result.expect_err(
+                            "heartbeat cannot stop while its owner still holds the stop sender"
+                        ));
+                    }
+                    Some(line) = line_rx.recv() => logs.add_line(line),
+                    _ = flush_tick.tick() => {
+                        // Rows stay buffered until acknowledged and the sealing
+                        // flush below is authoritative, so a transient failure
+                        // must not abort a healthy build.
+                        if let Err(error) = logs.flush(&*self.client, state, false).await {
+                            log::warn!(
+                                "live log flush for task {} failed: {}",
+                                task.id,
+                                redact(&error.to_string(), state, task)
+                            );
+                        }
+                    }
+                    outcome = &mut run => break outcome,
+                }
+            }
+        };
+        while let Ok(line) = line_rx.try_recv() {
+            logs.add_line(line);
+        }
+
+        let success = match outcome {
+            Ok(report) => {
+                for step in &report.steps {
+                    logs.add_line(format!(
+                        "[{}] exit {} in {} ms",
+                        step.name, step.exit_code, step.duration_ms
+                    ));
+                }
+                logs.add_line(format!(
+                    "fcctl: passed in {:.2} guest seconds (boot_id {}, deps cache hit: {})",
+                    report.guest_seconds, report.boot_id, report.deps_cache_hit
+                ));
+                true
+            }
+            Err(error) => {
+                for line in error.to_string().lines() {
+                    logs.add_line(line);
+                }
+                false
+            }
+        };
+
+        // As in the session path, never cancel UpdateLog mid-flight; observe
+        // lease loss immediately after its bounded batch loop.
+        if let Err(error) = logs.flush(&*self.client, state, true).await {
+            heartbeat.cancel_and_join().await?;
+            return Err(error);
+        }
+        propagate_lease_failure_after_allocation(&mut heartbeat).await?;
+
+        // Commit status precedes UpdateTask because Gitea revokes the per-job
+        // token after terminal publication (Refs #2464).
+        let (status, description, result_code) = if success {
+            (StatusState::Success, "native build passed", result::SUCCESS)
+        } else {
+            (StatusState::Failure, TERMINAL_FAILURE_DESC, result::FAILURE)
+        };
+        let mut heartbeat = await_status_delivery(heartbeat, async {
+            self.mirror(task, status, description).await;
+            self.post_native_commit_status(task, workflow, status, description)
+                .await;
+            Ok(())
+        })
+        .await?;
+        heartbeat.stop_and_join().await?;
+        self.send_terminal_update(state, task.id, result_code)
+            .await?;
+        *terminalized = true;
+        Ok(success)
+    }
 }
+
+/// Interval between live log deliveries while `fcctl` runs.
+const LIVE_LOG_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Description attached to every terminal failure status/mirror post.
 const TERMINAL_FAILURE_DESC: &str = "native build failed";
@@ -1065,17 +1274,22 @@ fn terminal_task_state(task_id: i64, result_code: i32) -> UpdateTaskRequest {
 /// replaced by a fixed marker; nothing else about the message is altered.
 fn redact(text: &str, state: &RunnerState, task: &Task) -> String {
     let mut out = text.to_string();
+    for secret in known_secrets(state, task) {
+        out = out.replace(&secret, "***");
+    }
+    out
+}
+
+/// Every credential value known for this task. Values under eight characters are
+/// left out because they would match ordinary text.
+fn known_secrets(state: &RunnerState, task: &Task) -> Vec<String> {
     let mut secrets: Vec<String> = vec![state.token.clone()];
     if let Some(job_token) = workflow_payload::job_token(task) {
         secrets.push(job_token);
     }
     secrets.extend(task.secrets.values().cloned());
-    for secret in secrets {
-        if secret.len() >= 8 {
-            out = out.replace(&secret, "***");
-        }
-    }
-    out
+    secrets.retain(|secret| secret.len() >= 8);
+    secrets
 }
 
 #[cfg(test)]

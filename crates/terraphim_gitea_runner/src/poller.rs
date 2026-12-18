@@ -108,6 +108,7 @@ impl<C: GiteaRunnerClient + 'static, P: PolicyPlanner + 'static> Poller<C, P> {
                 self.config.fcctl_url.clone(),
                 self.config.fcctl_vm_type.clone(),
             )
+            .with_local_fc_config(self.config.local_fc.clone())
     }
 
     /// Run one fetch/dispatch iteration. Returns the updated `tasks_version`.

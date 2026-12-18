@@ -30,6 +30,15 @@
 //!   bounds an already-claimed workflow; TaskWorker owns that lifecycle. Must be > 0.
 //! - `RUNNER_TAXONOMY_DIR`  directory containing `command_policy.md` for the
 //!   command allowlist; if unset, the embedded default policy is used
+//! - `RUNNER_VM_MODE`       `host` (default), `firecracker` (fcctl-web) or
+//!   `local-firecracker` (`fcctl ci run --json` on this host)
+//!
+//! With `RUNNER_VM_MODE=local-firecracker`:
+//! - `FCCTL_BIN`            `fcctl` executable (default `fcctl`, resolved via `PATH`)
+//! - `FCCTL_TOOL_PROFILE`   `base` (default), `wasi` or `editor-browser`
+//! - `FCCTL_CHECKPOINT_BEFORE_TEST` `1` (default) or `0`
+//! - `FCCTL_ALLOW_PROVISION` `1` (default) or `0`
+//! - `FCCTL_TIMEOUT_SECS`   bound for the whole run in seconds (default 900; must be > 0)
 //!
 //! ## Service shutdown contract
 //! Host steps run in dedicated process groups. A systemd unit must use
@@ -49,8 +58,9 @@ use terraphim_gitea_runner::client::{GiteaRunnerClient, ReqwestRunnerClient};
 use terraphim_gitea_runner::config::{
     DEFAULT_GIT_OPERATION_TIMEOUT, DEFAULT_HEARTBEAT_FAILURE_ATTEMPTS, DEFAULT_HEARTBEAT_INTERVAL,
     DEFAULT_HTTP_REQUEST_TIMEOUT, GITEA_ZOMBIE_TASK_TIMEOUT, LegacyStatusMirrorConfig,
-    RunnerConfig, VmMode,
+    LocalFcConfig, RunnerConfig, VmMode,
 };
+use terraphim_gitea_runner::local_fc::TOOL_PROFILES;
 use terraphim_gitea_runner::poller::Poller;
 use terraphim_gitea_runner::state::RunnerState;
 use terraphim_gitea_runner::taxonomy_policy::TaxonomyPlanner;
@@ -87,6 +97,40 @@ fn parse_positive_u64(key: &str, value: Option<&str>, default: u64) -> anyhow::R
 fn parse_positive_u32(key: &str, value: Option<&str>, default: u32) -> anyhow::Result<u32> {
     let parsed = parse_positive_u64(key, value, u64::from(default))?;
     u32::try_from(parsed).map_err(|_| anyhow::anyhow!("{key} must fit in a 32-bit integer"))
+}
+
+fn parse_flag(key: &str, value: Option<&str>, default: bool) -> anyhow::Result<bool> {
+    match value {
+        None => Ok(default),
+        Some("1" | "true") => Ok(true),
+        Some("0" | "false") => Ok(false),
+        Some(other) => anyhow::bail!("{key} must be 1 or 0, got `{other}`"),
+    }
+}
+
+/// Resolve the `FCCTL_*` settings through `lookup`, rejecting invalid values at
+/// startup rather than on the first claimed task.
+fn resolve_local_fc(lookup: impl Fn(&str) -> Option<String>) -> anyhow::Result<LocalFcConfig> {
+    let defaults = LocalFcConfig::default();
+    let tool_profile = lookup("FCCTL_TOOL_PROFILE").unwrap_or(defaults.tool_profile);
+    if !TOOL_PROFILES.contains(&tool_profile.as_str()) {
+        anyhow::bail!("FCCTL_TOOL_PROFILE must be one of {TOOL_PROFILES:?}, got `{tool_profile}`");
+    }
+    let flag = |key: &str, default| parse_flag(key, lookup(key).as_deref(), default);
+    Ok(LocalFcConfig {
+        fcctl_bin: lookup("FCCTL_BIN").map_or(defaults.fcctl_bin, PathBuf::from),
+        tool_profile,
+        checkpoint_before_test: flag(
+            "FCCTL_CHECKPOINT_BEFORE_TEST",
+            defaults.checkpoint_before_test,
+        )?,
+        allow_provision: flag("FCCTL_ALLOW_PROVISION", defaults.allow_provision)?,
+        timeout: Duration::from_secs(parse_positive_u64(
+            "FCCTL_TIMEOUT_SECS",
+            lookup("FCCTL_TIMEOUT_SECS").as_deref(),
+            defaults.timeout.as_secs(),
+        )?),
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -250,6 +294,7 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_default();
     let fcctl_url = env_or("FCCTL_URL", "http://127.0.0.1:8080");
     let fcctl_vm_type = env_or("FCCTL_VM_TYPE", "rust-ci");
+    let local_fc = resolve_local_fc(|key| std::env::var(key).ok())?;
 
     let config = RunnerConfig {
         instance_url: env_or("GITEA_URL", "https://git.terraphim.cloud"),
@@ -270,6 +315,7 @@ async fn main() -> anyhow::Result<()> {
         vm_mode,
         fcctl_url,
         fcctl_vm_type,
+        local_fc,
     };
     let checkout_dir = env_or("RUNNER_CHECKOUT_DIR", ".");
     let version = env!("CARGO_PKG_VERSION").to_string();
@@ -467,6 +513,44 @@ mod tests {
         )
         .expect_err("overflowing lease arithmetic must fail closed");
         assert!(overflow.to_string().contains("overflows"), "{overflow}");
+    }
+
+    #[test]
+    fn local_fc_settings_use_contract_defaults_and_reject_invalid_values() {
+        let resolve = |vars: &[(&str, &str)]| {
+            super::resolve_local_fc(|key| {
+                vars.iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| value.to_string())
+            })
+        };
+        assert_eq!(resolve(&[]).unwrap(), super::LocalFcConfig::default());
+        assert_eq!(
+            resolve(&[
+                ("FCCTL_BIN", "/opt/fcctl"),
+                ("FCCTL_TOOL_PROFILE", "wasi"),
+                ("FCCTL_CHECKPOINT_BEFORE_TEST", "0"),
+                ("FCCTL_ALLOW_PROVISION", "0"),
+                ("FCCTL_TIMEOUT_SECS", "60"),
+            ])
+            .unwrap(),
+            super::LocalFcConfig {
+                fcctl_bin: "/opt/fcctl".into(),
+                tool_profile: "wasi".into(),
+                checkpoint_before_test: false,
+                allow_provision: false,
+                timeout: std::time::Duration::from_secs(60),
+            }
+        );
+        for (key, value) in [
+            ("FCCTL_TOOL_PROFILE", "gpu"),
+            ("FCCTL_CHECKPOINT_BEFORE_TEST", "maybe"),
+            ("FCCTL_ALLOW_PROVISION", ""),
+            ("FCCTL_TIMEOUT_SECS", "0"),
+        ] {
+            let error = resolve(&[(key, value)]).expect_err("invalid value must be rejected");
+            assert!(error.to_string().contains(key), "{error}");
+        }
     }
 
     #[test]
