@@ -28,8 +28,14 @@ jobs:
           export XDG_RUNTIME_DIR
           unit="kg-shared-github-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.service"
           trap '/usr/bin/systemctl --user stop "$unit" || true; exit 130' INT TERM
-          /usr/bin/systemd-run --user --quiet --collect --wait --pipe --unit="$unit" \
+          report=$(/usr/bin/systemd-run --user --quiet --collect --wait --pipe --unit="$unit" \
             -p NoNewPrivileges=yes -p UMask=0077 -p KillMode=control-group \
             -p RuntimeMaxSec=820 -p MemoryMax=7G -p CPUQuota=400% -p TasksMax=192 -p LimitCORE=0 \
             /usr/bin/env -i HOME="$HOME" PATH=/usr/bin \
-            /usr/bin/python3 -B -s /home/alex/.local/share/terraphim-kg-shared/kg_shared_github.py
+            /usr/bin/python3 -B -s /home/alex/.local/share/terraphim-kg-shared/kg_shared_github.py)
+          /usr/bin/python3 -I -c '
+          import json, sys
+          report = json.load(sys.stdin)
+          if report["sha"] != "654e707b33d57c0af76002f28cb21ea3e44a02ef":
+              sys.exit("unexpected KG main workload")
+          print(json.dumps(report))' <<< "$report"

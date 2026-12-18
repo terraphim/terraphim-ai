@@ -17,7 +17,11 @@ class GithubTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.pin = Path(tmp.name) / "pin.json"
-        self.record = dict(runner_id=123, sha="a" * 40)
+        self.record = dict(
+            repository="terraphim/terraphim-kg-agents",
+            ref="refs/heads/main",
+            sha="a" * 40,
+        )
 
     def save(self, record):
         self.pin.write_text(json.dumps(record))
@@ -53,7 +57,7 @@ class GithubTests(unittest.TestCase):
     def test_rejects_invalid_pins(self):
         for record in (
             {},
-            dict(self.record, runner_id=True),
+            dict(self.record, repository="terraphim/terraphim-ai"),
             dict(self.record, runner_id=0),
             dict(self.record, ref="main"),
             dict(self.record, sha="main"),

@@ -9,17 +9,20 @@ import sys
 from checkpoint_preflight import check_mount, command
 from kg_base import HERE, HOME, require
 from kg_shared_job import execute
-from kg_shared_runner import PIN, private_dir, work_lock
+from kg_shared_runner import private_dir, work_lock
 from kg_workspace import private_json
 
 
+PIN = HERE / "github-pin.json"
+
+
 def load_pin(path):
-    """Read the shared operator pin without opening the Gitea runner identity."""
+    """Read the GitHub main pin without opening the Gitea runner identity."""
     pin, _ = private_json(path)
     require(
-        set(pin) == {"runner_id", "sha"}
-        and type(pin["runner_id"]) is int
-        and 0 < pin["runner_id"] < 10**19
+        set(pin) == {"repository", "ref", "sha"}
+        and pin["repository"] == "terraphim/terraphim-kg-agents"
+        and pin["ref"] == "refs/heads/main"
         and isinstance(pin["sha"], str)
         and re.fullmatch("[0-9a-f]{40}", pin["sha"]),
         "invalid operator pin",
