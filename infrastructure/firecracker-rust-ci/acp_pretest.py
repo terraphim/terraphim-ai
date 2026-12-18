@@ -125,7 +125,8 @@ def run(mode, *, evidence=None, revision=None, main=False):
         check(baseline, usage())
 
     plan = None
-    generation = None
+    generation = workspace = None
+    builds = 0
     with tempfile.TemporaryDirectory(dir=RUN) as folder, ExitStack() as layers:
         tmp = Path(folder)
         live = tmp / "live.ext4"
@@ -143,7 +144,21 @@ def run(mode, *, evidence=None, revision=None, main=False):
             guard()
             if gen.manifest_key(src) == gen.manifest_key(a.BASE / "src"):
                 source = select("same", key)
-                plan = acp_select.prepare(tree, a.BASE / "src")
+                if acp_select._plan(a.BASE / "src", src):
+                    import acp_workspace as ws
+
+                    checkpoint, _ = a.w.private_json(PROOF)
+                    source, workspace, builds = layers.enter_context(
+                        ws.ensure(
+                            src, source, checkpoint, evidence / "prime.log", guard
+                        )
+                    )
+                    # The exact tree is already on the disk. The replay script
+                    # rejects additional source and any workspace recompilation.
+                    tree.rename(tmp / "admitted")
+                    inputs(tree, "same")
+                else:
+                    plan = acp_select.prepare(tree, a.BASE / "src")
             else:
                 source, generation = layers.enter_context(gen.ensure(src, guard=guard))
                 shutil.copyfile(SCRIPT, tree / "init")
@@ -173,7 +188,7 @@ def run(mode, *, evidence=None, revision=None, main=False):
         if plan is not None:
             result.update(acp_select.check(text, plan))
         else:
-            tests = check_builds(text, mode)
+            tests = check_builds(text, "same" if workspace else mode)
         if mode == "prepare":
             live.chmod(0o400)
             live.rename(DISK)
@@ -194,14 +209,24 @@ def run(mode, *, evidence=None, revision=None, main=False):
                 "native inventory drift",
             )
             result.update(suite)
-    if generation is not None:
+    if workspace is not None:
+        result.update(
+            workspace=workspace,
+            workspace_proof=ws.proof(workspace),
+            workspace_builds=builds,
+        )
+        mode = "primed" if builds else "workspace"
+    elif generation is not None:
+        mode = "generation"
         result.update(generation=generation, generation_proof=gen.proof(generation))
+    elif plan is not None:
+        mode = "selective"
     return dict(
-        mode=("selective" if plan is not None else "generation")
-        if revision is not None
-        else mode,
+        mode=mode,
         validation_ms=validation_ms,
-        workspace_builds=result.pop("workspace_builds", len(MODES[mode])),
+        workspace_builds=result.pop(
+            "workspace_builds", len(MODES.get(mode, a.MEMBERS))
+        ),
         dependency_builds=0,
         total_s=round(time.monotonic() - start, 3),
         **result,

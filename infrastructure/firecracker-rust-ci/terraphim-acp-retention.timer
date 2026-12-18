@@ -1,0 +1,11 @@
+[Unit]
+Description=Check ACP generation retention every 15 minutes
+
+[Timer]
+OnStartupSec=5min
+OnUnitInactiveSec=15min
+AccuracySec=1min
+Unit=terraphim-acp-retention.service
+
+[Install]
+WantedBy=timers.target

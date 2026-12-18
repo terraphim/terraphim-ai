@@ -141,7 +141,12 @@ class ObserverTests(unittest.TestCase):
         def verify():
             return self.verify_pair(records, push=False, main=True)
 
-        for mode, builds in (("generation", 8), ("selective", 2), ("source", 8)):
+        for mode, builds in (
+            ("generation", 8),
+            ("selective", 2),
+            ("source", 8),
+            ("workspace", 0),
+        ):
             row = report | dict(mode=mode, workspace_builds=builds)
             records["actions/jobs/456/logs"] = log(
                 shadow_rows()[0] + ["ACP_RESULT " + json.dumps(row)]
@@ -176,6 +181,8 @@ class ObserverTests(unittest.TestCase):
     def test_push_build_modes(self):
         records, report = push_pair(dedup=True)
         for mode, valid in (
+            ("workspace", (0,)),
+            ("primed", range(1, 9)),
             ("selective", range(9)),
             ("generation", (8,)),
             ("source", (8,)),
@@ -197,7 +204,7 @@ class ObserverTests(unittest.TestCase):
                 dict(digest=v.DIGEST),
                 dict(tests=137),
             ):
-                row = report | dict(mode=mode, workspace_builds=8) | change
+                row = report | dict(mode=mode, workspace_builds=valid[-1]) | change
                 records["actions/jobs/456/logs"] = log(
                     shadow_rows()[0] + ["ACP_RESULT " + json.dumps(row)]
                 )
@@ -209,7 +216,7 @@ class ObserverTests(unittest.TestCase):
 
     def test_dispatch_rejects_push_modes(self):
         commands, report = shadow_rows()
-        for mode in ("selective", "generation", "source"):
+        for mode in ("selective", "generation", "source", "workspace", "primed"):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 v.shadow_log(
                     log(

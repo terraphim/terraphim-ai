@@ -96,10 +96,13 @@ def shadow_log(log, run, sha, *, source=None):
     expect(report, **expected)
     if source is None:
         expect(report, mode="same", workspace_builds=0)
-    elif report["mode"] == "selective":
+    elif report["mode"] == "workspace":
+        expect(report, workspace_builds=0)
+    elif report["mode"] in ("selective", "primed"):
         builds = report["workspace_builds"]
         require(
-            type(builds) is int and 0 <= builds <= 8, "invalid selective build count"
+            type(builds) is int and int(report["mode"] == "primed") <= builds <= 8,
+            "invalid selective build count",
         )
     else:
         require(report["mode"] in ("generation", "source"), "invalid push mode")

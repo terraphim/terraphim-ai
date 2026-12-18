@@ -1,0 +1,14 @@
+[Unit]
+Description=Retire verified older ACP generations below 140 GiB free
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/acp-r19
+ExecStart=/usr/bin/env -i HOME=%h PATH=/usr/bin LC_ALL=C PYTHONPATH=%h/.local/share/terraphim-kg-shared /usr/bin/python3 -B -s %h/.local/share/acp-r19/acp_retention.py --apply
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=60s
+KillMode=control-group
+MemoryMax=256M
+TasksMax=16
+LimitCORE=0

@@ -7,6 +7,7 @@ import re
 import acp_pretest as p
 import acp_source
 import acp_select
+import acp_prime
 from acp_listener import REVISION
 from acp_native import STEPS
 from kg_base import require, sha
@@ -55,6 +56,7 @@ def binding(revision=REVISION, *, main=False):
                 recipe=key,
                 checkpoint=proof,
                 selector=sha(acp_select.SCRIPT),
+                prime=sha(acp_prime.SCRIPT),
                 revision=revision,
                 base=acp_source.RELEASE if main else acp_source.BASE,
                 main=main,
@@ -65,6 +67,13 @@ def binding(revision=REVISION, *, main=False):
     return fingerprint(dict(receipt=receipt, revision=REVISION, source=RELEASE))
 
 
+def evidence_binding(base, report):
+    mode = "workspace" if report["mode"] == "primed" else report["mode"]
+    if mode in ("workspace", "generation"):
+        return fingerprint({"base": base, mode: report[mode + "_proof"]})
+    return base
+
+
 def validate(report, run, revision):
     require(
         acp_source.valid(revision)
@@ -72,8 +81,9 @@ def validate(report, run, revision):
         and re.fullmatch(r"[1-9][0-9]{0,15}", run),
         "invalid assignment",
     )
-    generated = report.get("mode") == "generation"
-    extra = {"generation", "generation_proof"} if generated else set()
+    mode = report.get("mode")
+    layer = "workspace" if mode == "primed" else mode
+    extra = {layer, layer + "_proof"} if layer in ("generation", "workspace") else set()
     require(
         set(report)
         == set(PUBLIC)
@@ -89,12 +99,17 @@ def validate(report, run, revision):
             and re.fullmatch("[0-9a-f]{64}", report["digest"]),
             "invalid source inventory",
         )
-        require(report["mode"] in ("generation", "selective"), "invalid ACP mode")
+        require(
+            mode in ("generation", "selective", "workspace", "primed"),
+            "invalid ACP mode",
+        )
         count = report["workspace_builds"]
         require(
             type(count) is int
             and 0 <= count <= 8
-            and (report["mode"] == "selective" or count == 8),
+            and (mode != "generation" or count == 8)
+            and (mode != "workspace" or count == 0)
+            and (mode != "primed" or count > 0),
             "invalid ACP compilation count",
         )
     expect(
@@ -138,13 +153,23 @@ def validate(report, run, revision):
     )
     main = source and source_route(run, revision)
     expected = binding(revision, main=main)
-    if generated:
+    if mode == "generation":
         import acp_generation as gen
 
         proof = gen.proof(report["generation"])
         require(report["generation_proof"] == proof, "generation changed")
-        expected = fingerprint(dict(base=expected, generation=proof))
-    require(report["binding"] == expected, "stale evidence")
+    elif layer == "workspace":
+        import acp_workspace
+
+        key = report["workspace"]
+        require(
+            isinstance(key, str) and re.fullmatch("[0-9a-f]{64}", key),
+            "invalid workspace key",
+        )
+        require(
+            report["workspace_proof"] == acp_workspace.proof(key), "workspace changed"
+        )
+    require(report["binding"] == evidence_binding(expected, report), "stale evidence")
 
 
 def execute(run, revision, folder):
@@ -160,9 +185,13 @@ def execute(run, revision, folder):
         result = p.run("same", evidence=folder)
     else:
         result = p.run("control", evidence=folder, revision=revision, main=main)
-    if result["mode"] == "generation":
-        before = fingerprint(dict(base=before, generation=result["generation_proof"]))
-    report = dict(result, run=run, sha=revision, binding=before, cleanup=True)
+    report = dict(
+        result,
+        run=run,
+        sha=revision,
+        binding=evidence_binding(before, result),
+        cleanup=True,
+    )
     validate(report, run, revision)
     return report
 

@@ -81,6 +81,23 @@ class JobTests(unittest.TestCase):
                     job.append(report | change, rows, steps)
                 self.assertEqual((rows, steps), ([], []))
 
+    def test_workspace_receipts_are_private_and_domain_separated(self):
+        for mode in ("workspace", "primed"):
+            report = dict(mode=mode, workspace_proof="1" * 64)
+            self.assertEqual(
+                job.evidence_binding("base", report),
+                job.fingerprint(dict(base="base", workspace="1" * 64)),
+            )
+            self.assertNotEqual(
+                job.evidence_binding("base", report),
+                job.evidence_binding(
+                    "base", dict(mode="generation", generation_proof="1" * 64)
+                ),
+            )
+        self.assertTrue(
+            {"workspace", "workspace_proof", "binding"}.isdisjoint(job.PUBLIC)
+        )
+
     def test_reject_drift_before_reporting_any_step(self):
         with patch.object(job, "binding", return_value="local"):
             for key, value in dict(
