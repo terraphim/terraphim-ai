@@ -1,0 +1,20 @@
+[Unit]
+Description=ACP GitHub listener (single repository and SHA-restricted workflow group)
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/terraphim-acp-direct-listener
+ExecStart=/usr/bin/env -i HOME=%h PATH=/usr/bin LANG=C.UTF-8 %h/.local/share/terraphim-acp-direct-listener/bin/Runner.Listener run --startuptype service
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=30
+KillMode=control-group
+LimitCORE=0
+MemoryMax=1G
+TasksMax=128
+
+[Install]
+WantedBy=default.target

@@ -1,2 +1,2 @@
 self-hosted-runner:
-  labels: [bigbox, linux-laptop-gpu]
+  labels: [bigbox, linux-laptop-gpu, acp-firecracker-laptop]

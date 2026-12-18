@@ -1,0 +1,37 @@
+name: ACP Firecracker worker
+
+on:
+  workflow_call:
+
+permissions: {}
+concurrency:
+  group: acp-firecracker-linux-laptop-gpu
+  cancel-in-progress: false
+
+jobs:
+  workspace:
+    if: github.event_name == 'push' && github.repository == 'terraphim/terraphim-ai' && github.ref == 'refs/heads/task/fc-runner-checkpoints'
+    runs-on:
+      group: acp-firecracker-only
+      labels: acp-firecracker-laptop
+    timeout-minutes: 15
+    steps:
+      - name: Verify the local Firecracker workload
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_NAME" = terraphim-acp-firecracker-1
+          test "$(/usr/bin/uname -n)" = linux-laptop-gpu
+          test "$HOME" = /home/alex
+          XDG_RUNTIME_DIR="/run/user/$(/usr/bin/id -u)"
+          export XDG_RUNTIME_DIR
+          unit="acp-github-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.service"
+          trap '/usr/bin/systemctl --user stop "$unit" || true; exit 130' INT TERM
+          /usr/bin/systemd-run --user --quiet --collect --wait --unit="$unit" \
+            --working-directory=/home/alex/.local/share/acp-r19 \
+            -p StandardInput=null -p StandardOutput=null -p StandardError=null \
+            -p NoNewPrivileges=yes -p UMask=0077 -p KillMode=control-group \
+            -p RuntimeMaxSec=820 -p MemoryMax=7G -p CPUQuota=400% -p TasksMax=192 -p LimitCORE=0 \
+            /usr/bin/env -i HOME="$HOME" PATH=/usr/bin LC_ALL=C \
+            PYTHONPATH=/home/alex/.local/share/terraphim-kg-shared \
+            /usr/bin/python3 -B -s /home/alex/.local/share/acp-r19/acp_github.py
