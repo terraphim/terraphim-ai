@@ -282,7 +282,7 @@ def profile_records(log):
     return result
 
 
-def evidence(log, warm, *, full=False):
+def evidence(log, warm, *, full=False, precompiled=False):
     # The driver prefixes guest output with KG_SERIAL. Only unprefixed driver
     # records can attest a successful transition or a stopped-disk restore.
     phases = re.findall(r"^KG_DONE (\w+) (\d+)$", log, re.M)
@@ -294,7 +294,13 @@ def evidence(log, warm, *, full=False):
     if warm:
         require(len(compiled) > 3, "empty dependency layer")
         return {"compiled": len(compiled)}
-    require(compiled == set(MEMBERS), "missing member or dependency recompiled")
+    if precompiled:
+        require(
+            full and not re.search(r"\b(?:Compiling|Checking) ", log),
+            "unexpected recompilation",
+        )
+    else:
+        require(compiled == set(MEMBERS), "missing member or dependency recompiled")
     restores = re.findall(r"^KG_RESTORE .*", log, re.M)
     require(restores in ([], ["KG_RESTORE test transport_loss"]), "invalid restore")
     if full:

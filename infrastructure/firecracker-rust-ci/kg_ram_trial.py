@@ -54,12 +54,16 @@ def inputs(project):
     return baked_proof(w.CACHE, receipt)
 
 
-def template(folder):
+def template(folder, binary=False):
     root = folder / "root.ext4"
     w.clone(w.CACHE / f"root-{ROOT_KEY}/disk.ext4", root)
     debug(folder, root, "dump /kg-workspace original")
     script = (folder / "original").read_text()
     require(script == (w.HERE / "kg-full.sh").read_text(), "workspace script drift")
+    if binary:
+        from kg_binary_trial import pretest_script
+
+        script = pretest_script(script)
     script = kg_test_reads.install(folder, root, script, debug)
     debug(folder, root, "rm /kg-workspace", True)
     for name, body in [
@@ -181,7 +185,50 @@ def snapshot(folder, root, guard, seen):
     )
 
 
-def workload(vm, result):
+def binary_budget(root_bytes, exclusive):
+    # Charge the full writable disk even if every block diverges. Only the
+    # blocks not shared with the immutable base are additional at capture.
+    peak = ((RAM + sum(SIZES.values()) + 256) << 20) + root_bytes + exclusive
+    require(
+        0 < root_bytes <= w.ROOT_MB << 20 and 0 < exclusive and peak <= w.LIMIT,
+        "binary checkpoint over budget",
+    )
+    return peak
+
+
+def capture(vm, cwd, saved, result):
+    start = monotonic()
+    vm.api("PATCH", "/vm", {"state": "Paused"})
+    state(vm, "Paused")
+    live = cwd / "work.ext4"
+    with live.open("rb") as file:
+        os.fsync(file.fileno())
+    # No sibling clone yet: shared extents belong to the baked base.
+    header, row = w.command(
+        "btrfs", "filesystem", "du", "-s", "--raw", live
+    ).splitlines()
+    total, exclusive, shared, path = row.split()
+    require(
+        header.split() == ["Total", "Exclusive", "Set", "shared", "Filename"]
+        and path == str(live)
+        and 0 <= int(shared) <= int(total)
+        and 0 < int(exclusive) <= int(total) <= w.WORK_MB << 20,
+        "invalid extent counters",
+    )
+    result["estimated_peak_bytes"] = binary_budget(
+        (cwd.parent / "root.ext4").stat().st_blocks * 512, int(exclusive)
+    )
+    w.clone(live, saved)
+    saved.chmod(0o400)
+    with saved.open("rb") as file:
+        os.fsync(file.fileno())
+    resume(vm)
+    # PID 1 is still waiting, with the work disk unmounted.
+    check_disk(saved)
+    result["capture_ms"] = ms(start)
+
+
+def workload(vm, result, cwd, seed=None, replay=False):
     vm.send("job")
     vm.until("KG_READY")
     confirmations = []
@@ -192,12 +239,14 @@ def workload(vm, result):
         vm.until(f"__FCCTL_DONE_{nonce}:0", timeout=90)
         result[phase + "_ms"] = ms(start)
         confirmations.append(f"KG_DONE {phase} 0")
+        if phase == "quiesce" and seed is not None:
+            capture(vm, cwd, seed, result)
     raw = stop(vm)
     confirmations.append("KG_DONE stop 0")
     log = "\n".join(
         [*("KG_SERIAL " + line for line in raw.splitlines()), *confirmations]
     )
-    result.update(w.evidence(log, False, full=True))
+    result.update(w.evidence(log, False, full=True, precompiled=replay))
     require(
         set(re.findall(r"\bChecking ([\w-]+)", log)) <= set(w.MEMBERS),
         "dependency check drift",
@@ -217,17 +266,23 @@ def workload(vm, result):
         "unexpected guest transitions",
     )
     exes = re.findall(r"^KG_SERIAL +Running .*?/([\w-]+-[0-9a-f]+)\)$", log, re.M)
+    if replay or seed is not None:
+        built = re.findall(r"Executable .*?\((?:[^()]+/)?([\w-]+-[a-f0-9]+)\)", log)
+        require(sorted(built) == sorted(exes), "pre-test harness mismatch")
+        result["harnesses"] = sorted(exes)
     result["reads"] = kg_test_reads.read_windows(log, exes)
 
 
-def run(folder, root, guard, seen, project=None, restore=True):
+def run(
+    folder, root, guard, seen, project=None, restore=True, *, seed=None, binary=None
+):
     start = monotonic()
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         cwd = Path(tmp)
         if project is None:
             blank(cwd)
         else:
-            w.clone(w.CACHE / f"deps-{DEPS_KEY}/disk.ext4", cwd / "work.ext4")
+            w.clone(binary or w.CACHE / f"deps-{DEPS_KEY}/disk.ext4", cwd / "work.ext4")
             w.image(project, cwd / "source.ext4", 32)
         if not restore:
             configure(cwd, root)
@@ -262,7 +317,7 @@ def run(folder, root, guard, seen, project=None, restore=True):
             if project is None:
                 stop(vm)
             else:
-                workload(vm, result)
+                workload(vm, result, cwd, seed, binary is not None)
         result["vm_ms"] = ms(launch)
         if project is not None:
             check_disk(cwd / "work.ext4")
@@ -271,7 +326,7 @@ def run(folder, root, guard, seen, project=None, restore=True):
     return result
 
 
-def trial(jobs, reverse):
+def trial(jobs, reverse, binary=False):
     from kg_compare import usage
 
     baseline = usage()
@@ -300,7 +355,7 @@ def trial(jobs, reverse):
         proof = inputs(projects["a"])
         require(proof == inputs(projects["b"]), "pin mismatch")
         start = monotonic()
-        root = template(folder)
+        root = template(folder, binary)
         result = dict(
             baked=proof, root_ms=ms(start), ram_mib=RAM, fc=FC_SHA, smoke=[], legs=[]
         )
@@ -324,7 +379,26 @@ def trial(jobs, reverse):
         for _ in range(2):
             verify("a")
             result["smoke"].append(run(folder, root, guard, seen))
-        if jobs:
+        if binary:
+            verify("a")
+            disk = folder / "pretest.ext4"
+            project = projects["a"]
+            seed = run(folder, root, guard, seen, project, False, seed=disk)
+            require(w.fingerprint(seed["cases"]) == CASES["a"], "unexpected seed cases")
+            result["binary_seed"] = seed
+            proof_disk = disk_identity(disk)
+            for restore in (reverse, not reverse, not reverse, reverse):
+                verify("a")
+                require(disk_identity(disk) == proof_disk, "binary identity drift")
+                leg = run(folder, root, guard, seen, project, restore, binary=disk)
+                require(
+                    leg["cases"] == seed["cases"]
+                    and leg["harnesses"] == seed["harnesses"]
+                    and disk_identity(disk) == proof_disk,
+                    "binary replay drift",
+                )
+                result["legs"].append(dict(pin="a", sha=PINS["a"][1], **leg))
+        elif jobs:
             for pin, project in projects.items():
                 first = (pin == "b") != reverse
                 for restore in (first, not first):
@@ -343,7 +417,9 @@ def trial(jobs, reverse):
 
 def main():
     args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("--jobs", action="store_true")
+    modes = args.add_mutually_exclusive_group()
+    modes.add_argument("--jobs", action="store_true")
+    modes.add_argument("--binary", action="store_true")
     args.add_argument("--reverse", action="store_true")
     flags = args.parse_args()
     # Require a transient systemd service so the VMM dies with the controller.
@@ -365,7 +441,7 @@ def main():
     lock = w.HOME / ".terraphim-checkpoint-probe.json"
     require(lock.is_file(), "missing lock")
     with w.status_lock(lock):
-        print(json.dumps(trial(flags.jobs, flags.reverse)))
+        print(json.dumps(trial(flags.jobs, flags.reverse, flags.binary)))
 
 
 if __name__ == "__main__":

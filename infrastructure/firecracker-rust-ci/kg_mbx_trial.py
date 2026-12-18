@@ -1,7 +1,8 @@
-"""Private Linux operator: python3 -B -s kg_mbx_trial.py
+"""Private Linux operator: python3 -B -s kg_mbx_trial.py [--changed]
 beside provisioned kg_cpu_trial.py. Offline replay only; JSON evidence on stdout.
 """
 
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -16,9 +17,9 @@ import time
 from checkpoint_preflight import admit, check_mount, command, status_lock
 from kg_base import HERE, HOME, LIMIT, require, sha
 from kg_compare import CACHE, sandbox, usage
-from kg_full import COMMANDS, SHA
+from kg_full import COMMANDS, PINS, SHA
 from kg_suite import suite
-from kg_workspace import LOCK, MEMBERS, checkout
+from kg_workspace import LOCK, MEMBERS, checkout, fingerprint
 
 MBX = HOME / ".local/opt/mbx-1.32.0/mbx"
 MBX_SHA = "378076b926b7f006e3027fb8f127f3917ccd5a6f71f68e104cde82f1985d2e6e"
@@ -28,6 +29,49 @@ PLAN = (
     "cargo build --workspace",
     "cargo test --workspace --no-fail-fast",
 )
+
+
+@dataclass(frozen=True)
+class CompilerCache:
+    path: Path
+
+
+def counts(stats, *, initial=False):
+    require(stats["available"], "missing mbx stats")
+    data = stats["data"]
+    require(
+        data["store"] == "/mbx-home/.cache/mbx/actions"
+        and data["cache"]["managed_targets"] == 0,
+        "unexpected mbx store or managed target",
+    )
+    keys = ("hits", "misses", "bypasses", "unconsulted")
+    savings = data["savings"]
+    # mbx 1.32 omits the compilation breakdown in a brand-new store.
+    if initial and "compilations" not in savings:
+        require(
+            savings["builds"]
+            == savings["cached_compilations"]
+            == data["cache"]["objects"]
+            == data["cache"]["bytes"]
+            == 0
+            and savings["since_unix_secs"] is None,
+            "missing counters in nonempty store",
+        )
+        return dict.fromkeys(keys, 0)
+    require("compilations" in savings, "missing post-build compiler statistics")
+    values = savings["compilations"]
+    counters = {k: values[k] for k in keys}
+    require(
+        all(type(v) is int and v >= 0 for v in counters.values()),
+        "invalid compiler counters",
+    )
+    return counters
+
+
+def deltas(before, after):
+    delta = {k: after[k] - v for k, v in before.items()}
+    require(min(delta.values()) >= 0, "compiler counters decreased")
+    return delta
 
 
 def plan(shared):
@@ -48,10 +92,21 @@ def trial_command(work, shared, argv):
                 MBX,
                 "/mbx",
                 "--bind",
-                shared,
+                work / "mbx-home" if isinstance(shared, CompilerCache) else shared,
                 "/mbx-home",
             ]
         )
+        if isinstance(shared, CompilerCache):
+            args.extend(
+                [
+                    "--bind",
+                    shared.path,
+                    "/mbx-home/.cache/mbx",
+                    "--setenv",
+                    "CARGO_TARGET_DIR",
+                    "/work/project/target",
+                ]
+            )
         for key, value in {
             "HOME": "/mbx-home",
             "XDG_CACHE_HOME": "/mbx-home/.cache",
@@ -94,7 +149,7 @@ def stats_json(work, shared, deadline):
     return {"available": True, "data": data}
 
 
-def leg(name, shared, guard):
+def leg(name, shared, guard, *, pin=None):
     guard()
     start = time.monotonic()
     deadline = start + 240
@@ -102,7 +157,8 @@ def leg(name, shared, guard):
     compiled = set()
     with tempfile.TemporaryDirectory(dir=HERE) as tmp:
         work = Path(tmp)
-        checkout(SHA, work / "project")
+        revision = SHA if pin is None else PINS[pin][1]
+        checkout(revision, work / "project")
         (work / "project/target").mkdir()
         guard()
         subprocess.run(
@@ -119,6 +175,10 @@ def leg(name, shared, guard):
             env={},
             stdin=subprocess.DEVNULL,
         )
+        if isinstance(shared, CompilerCache):
+            (work / "mbx-home/.cache/mbx").mkdir(parents=True)
+            guard()
+            initial = counts(stats_json(work, shared, deadline), initial=True)
         for cmd in plan(shared):
             guard()
             before = time.monotonic()
@@ -138,7 +198,14 @@ def leg(name, shared, guard):
             compiled.update(crates)
             steps.append(dict(command=cmd, seconds=round(seconds, 6), compiled=crates))
         tests = suite(result.stdout)
-        require(tests["tests"] == 16, "unexpected push 57561 suite")
+        if pin is None:
+            require(tests["tests"] == 16, "unexpected push 57561 suite")
+        else:
+            from kg_ram_trial import CASES
+
+            digest = fingerprint(tests["cases"])
+            require(digest == CASES[pin], f"{name}: test inventory drift")
+            tests.update(pin=pin, sha=revision, case_fingerprint=digest)
         require(
             compiled == set(MEMBERS), f"{name}: compilation drift: {sorted(compiled)}"
         )
@@ -148,13 +215,39 @@ def leg(name, shared, guard):
             guard()
             report["stats"] = stats_json(work, shared, deadline)
             require(report["stats"]["available"], f"{name}: mbx stats unavailable")
+            if isinstance(shared, CompilerCache):
+                report["counters_before"] = initial
+                report["delta"] = deltas(initial, counts(report["stats"]))
         guard()
     report["elapsed_seconds"] = round(time.monotonic() - start, 6)
     return report
 
 
+def changed_trial(guard):
+    ref = "refs/heads/task/kg-full-ci"
+    require(
+        PINS
+        == {"a": (ref, SHA), "b": (ref, "0226cb7a94190c8071d2e4ad207545111f13d98b")},
+        "changed-source pins drifted",
+    )
+    native = leg("native-b", None, guard, pin="b")
+    with tempfile.TemporaryDirectory(dir=HERE) as tmp:
+        cache = CompilerCache(Path(tmp))
+        seed = leg("mbx-a", cache, guard, pin="a")
+        trial = leg("mbx-b", cache, guard, pin="b")
+        require(trial["cases"] == native["cases"], "changed suite mismatch")
+    return dict(
+        changed=True,
+        legs=[native, seed, trial],
+        hit_deltas={r["pin"]: r["delta"]["hits"] for r in (seed, trial)},
+    )
+
+
 def main():
-    require(sys.platform == "linux" and len(sys.argv) == 1, "Linux only; no arguments")
+    require(
+        sys.platform == "linux" and sys.argv[1:] in ([], ["--changed"]),
+        "Linux only; optional --changed",
+    )
     os.umask(0o077)
     os.environ.clear()
     os.environ.update(HOME=str(HOME), PATH="/usr/bin", LC_ALL="C")
@@ -198,17 +291,21 @@ def main():
                 "mbx changed",
             )
 
-        native = leg("native", None, guard)
-        legs = [native]
-        with tempfile.TemporaryDirectory(dir=HERE) as shared:
-            for arm in ("mbx-cold", "mbx-warm"):
-                trial = leg(arm, Path(shared), guard)
-                require(trial["cases"] == native["cases"], "suite mismatch")
-                legs.append(trial)
+        if sys.argv[1:]:
+            report = changed_trial(guard)
+        else:
+            native = leg("native", None, guard)
+            legs = [native]
+            with tempfile.TemporaryDirectory(dir=HERE) as shared:
+                for arm in ("mbx-cold", "mbx-warm"):
+                    trial = leg(arm, Path(shared), guard)
+                    require(trial["cases"] == native["cases"], "suite mismatch")
+                    legs.append(trial)
+            report = dict(run=57561, sha=SHA, legs=legs)
         guard()
     print(
         json.dumps(
-            dict(run=57561, sha=SHA, lock=LOCK, mbx_sha256=digest, legs=legs),
+            dict(lock=LOCK, mbx_sha256=digest, **report),
             sort_keys=True,
             allow_nan=False,
         )

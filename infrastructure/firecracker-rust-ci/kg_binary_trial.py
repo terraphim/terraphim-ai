@@ -15,10 +15,20 @@ from pathlib import Path
 from kg_full_verify import ROOT_KEY, DEPS_KEY
 import kg_workspace as w
 from kg_base import require, check_disk, disk_identity, sha
-from kg_full import SHA
+from kg_full import SHA, PINS
 from kg_baked import debug
 from kg_suite import suite
 from checkpoint_preflight import status_lock, check_mount, command
+
+
+def pretest_script(script):
+    copy = "cp -R /source/. /work/project/"
+    marker = "echo compiled > /work/marker"
+    require(script.count(copy) == script.count(marker) == 1, "script drift")
+    script = script.replace(
+        copy, "if [[ ! -f /work/marker ]]; then " + copy + "; fi"
+    ).replace(marker, "cargo test --workspace --no-run\n            " + marker)
+    return script
 
 
 def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, **kw):
@@ -31,9 +41,12 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, 
     )
     from kg_guest_cache import install, drive_metrics, cache_counts
 
-    require(mode in ("binary", "metrics", "mbx", "reads"), "unknown trial mode")
+    require(
+        mode in ("binary", "metrics", "mbx", "reads", "changed"), "unknown trial mode"
+    )
     metrics = mode != "binary"
-    mbx = mode == "mbx"
+    changed = mode == "changed"
+    mbx = mode == "mbx" or changed
     report["mode"] = mode
     guard()
     trial = cwd / "template.ext4"
@@ -41,12 +54,7 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, 
     debug(cwd, trial, "dump /kg-workspace before.sh")
     script = (w.HERE / "kg-full.sh").read_text()
     require((cwd / "before.sh").read_text() == script, "root drift")
-    copy = "cp -R /source/. /work/project/"
-    marker = "echo compiled > /work/marker"
-    require(script.count(copy) == script.count(marker) == 1, "script drift")
-    script = script.replace(
-        copy, "if [[ ! -f /work/marker ]]; then " + copy + "; fi"
-    ).replace(marker, "cargo test --workspace --no-run\n            " + marker)
+    script = pretest_script(script)
     if mbx:
         script = install(cwd, trial, script, debug)
     if mode == "reads":
@@ -73,6 +81,16 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, 
         if mbx
         else ("seed", "binary", "binary", "binary")
     )
+    if changed:
+        from kg_ram_trial import inputs, CASES
+
+        project = cwd / "changed"
+        w.checkout(PINS["b"][1], project)
+        require(
+            inputs(project) == report["baked"],
+            "changed pin needs different dependencies",
+        )
+        arms = ("seed", "cache")
     for i, arm in enumerate(arms):
         guard()
         start = time.monotonic()
@@ -86,6 +104,9 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, 
                     )
                 else:
                     w.clone(saved, folder / "live.ext4")
+            if changed and i:
+                source = folder / "changed.ext4"
+                w.image(project, source, 32)
             log = w.serial_run(
                 folder,
                 trial,
@@ -134,7 +155,7 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, 
                     "missing check",
                 )
                 require(
-                    suite(log)["cases"] == reference["cases"]
+                    (changed or suite(log)["cases"] == reference["cases"])
                     and disk_identity(saved) == identity,
                     "case or snapshot drift",
                 )
@@ -145,6 +166,12 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, 
                 == sorted(executables),
                 "test binary drift",
             )
+            if changed:
+                pin = "b" if i else "a"
+                require(
+                    w.fingerprint(suite(log)["cases"]) == CASES[pin],
+                    "changed-source case mismatch",
+                )
             ids = set(re.findall(r"KG_STATE phase=\w+ boot=([a-f0-9-]{36})", log))
             require(len(ids) == 1 and not boots.intersection(ids), "boot drift")
             boots.update(ids)
@@ -157,6 +184,15 @@ def run(cwd, root, source, warm, guard, diagnostics, *, report, revision, mode, 
                 records["block"] = drive_metrics(folder, log, arm == "cache")
             if mbx:
                 records["mbx"] = cache_counts(log, arm == "cache")
+            if changed:
+                from kg_mbx_trial import deltas
+
+                records.update(sha=PINS[pin][1], cases=suite(log)["cases"])
+                if i:
+                    # Import happens at the pre-test boundary, not at seed shutdown.
+                    records["delta"] = deltas(
+                        report["legs"][0]["mbx"][0], records["mbx"][-1]
+                    )
             report["legs"].append(
                 dict(seconds=elapsed, tests=suite(log)["tests"], **records)
             )
@@ -167,7 +203,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile-sha256", required=True)
     parser.add_argument(
-        "--mode", choices=("binary", "metrics", "mbx", "reads"), default="binary"
+        "--mode",
+        choices=("binary", "metrics", "mbx", "reads", "changed"),
+        default="binary",
     )
     args = parser.parse_args()
     os.umask(0o077)
