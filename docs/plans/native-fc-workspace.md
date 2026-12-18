@@ -855,3 +855,48 @@ local identities and receipts without a fetch or disk rehash. Verify exact
 native parity separately with `python3 -B catalog_pair.py --auto-sha SHA 57739 57738 53 GUEST_LOG`
 or `python3 -B meta_pair.py --auto-sha SHA 57741 57740 54 GUEST_LOG`.
 Private `SMALL_PAIR_FIXTURES` holds `PROJECT/{live,hit}` captures, not Git.
+
+### R29: Zed extension, offline native and WASI qualification
+
+`terraphim/zed-terraphim` is the next repository. Its real Gitea workflow
+covers a native and a `wasm32-wasip2` build without a browser or remote
+service. Editor is a separate candidate: its browser and Trunk checks are
+not covered here. Main `07924fb` had an incomplete failed run 51760; the
+available log ends after native Clippy, not a proven compiler failure.
+`task/zed-fc-offline` at `9111ad35ecd96663f8a9ab95050143ce88cbadf7` adds
+only `unsafe_code = "forbid"` for first-party Rust. No `ring` in Cargo.lock.
+This does not eliminate unsafe internals in third-party Zed API bindings.
+No change to main, release credentials, CI routes or runner registrations.
+
+Native #31 run 57746/job 104308 passed on this exact revision (47s provider,
+41.385s workflow). On `linux-laptop-gpu` the original networkless Firecracker
+root and kernel booted a 3 GiB work image. Catalog's Rust 1.99.0, rustdoc and
+component linker plus the installed 1.99.0 WASI target were reflinked; all
+96 locked archives were available locally. `zed_tools.stage` supplied 29 MiB
+of packaging and guard tools. No guest installation or registry access.
+
+The first 44.869s bake passed compilation. Its replay passed tests but failed
+artifact comparison: eight embedded vendor paths yielded a 357461-byte file
+instead of 357893. Preserve the rejected evidence. A release-only rustc
+path remap on a clone of this pre-test image reproduced the actual native
+artifact byte for byte. No host registry is mounted. The corrected bake took
+5.427s (29 release build events, 45.38 MiB exclusive to the clone, 1.56 GiB
+shared). Fresh replays took 2.013s and 2.004s with no compilation. Both
+passed fmt, locked offline fetch, Clippy for native and WASI, 75 named Rust
+tests, the empty doctest harness, release WASI build, architecture guards
+and all 34 Python packaging tests. These are guest times, **not** comparable
+provider timings. The WASM SHA-256 is
+`a4a153fd212b0534a91a88e9ec5f441116cd6f0cf1842597c2424a4825c014e8`.
+
+For a new private staging directory use the pinned Git archive in `src`,
+`kg_vendor.vendor` output in `vendor`, Catalog `tool` plus matching
+`lib/rustlib/wasm32-wasip2`, `zed_tools.stage(Path('tools'))`, and exact
+job log bytes in `native.log`. Require `zed_trial.INPUTS` digests. From
+`~/.local/share/fc-r29/final` with the R25 pilot, ACP and KG helper paths
+on PYTHONPATH, run `python3 -B -s zed_trial.py` for a fresh replay. Use
+`--bake` only in an empty candidate store; `--bake --from-seed ABSOLUTE_DIR`
+is restricted to the original R29 receipt. The verified final disk digest is
+`d1bbee704761349f400e86a3122ac8b16d029f9b32283adb2f236fdda9ff6d0f`.
+Keep `ZED_EVIDENCE_DIR` private (policy.log, bake.log, guest.log). Before
+routing, prove a workflow-only child of the policy revision and compare a
+live shadow push with same-SHA native CI. Retain native fallback.
