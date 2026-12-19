@@ -11,6 +11,8 @@
 # host-mode runner.
 [Unit]
 Description=Terraphim Gitea runner (local Firecracker)
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
@@ -18,12 +20,12 @@ Environment=RUNNER_VM_MODE=local-firecracker
 Environment=RUNNER_LABELS=terraphim-fc
 Environment=RUNNER_STATE_FILE=%h/.local/share/terraphim-gitea-runner/fc/.runner
 Environment=RUNNER_CHECKOUT_DIR=%h/.local/share/terraphim-gitea-runner/fc/work
-Environment=FCCTL_BIN=%h/.cargo/bin/fcctl
+Environment=FCCTL_BIN=%h/.local/bin/fcctl
 Environment=FCCTL_TIMEOUT_SECS=900
 Environment=RUST_LOG=info
 EnvironmentFile=%h/.config/terraphim-gitea-runner/env-fc
 ExecStartPre=/bin/mkdir -p %h/.local/share/terraphim-gitea-runner/fc/work
-ExecStart=%h/.cargo/bin/terraphim-gitea-runner
+ExecStart=%h/.local/bin/terraphim-gitea-runner
 Restart=on-failure
 RestartSec=10
 # A stop waits for the claimed job: checkout (git operations of 300 s each) plus
