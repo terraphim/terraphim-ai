@@ -1,0 +1,19 @@
+server_hostname = "127.0.0.1:8000"
+api_endpoint="http://localhost:8000/api"
+initialized = "${TERRAPHIM_INITIALIZED:-false}"
+default_data_path = "${TERRAPHIM_DATA_PATH:-${HOME}/.terraphim}"
+
+# Storage for local development (3.0: memory and file only; terraphim-ai#3756)
+# - Memory: Ultra-fast cache for hot data
+# - file: the plain-file store, one checksummed file per key, no locks
+
+# Primary - Ultra-fast in-memory cache
+[profiles.memory]
+type = "memory"
+
+# Persistent store: the plain-file store at <data>/store, shared by every
+# Terraphim process on this host (3.0; terraphim-ai#3756).
+[profiles.file]
+type = "file"
+root = "${TERRAPHIM_DATA_PATH:-${HOME}/.terraphim}/store"
+

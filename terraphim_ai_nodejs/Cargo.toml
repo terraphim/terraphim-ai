@@ -1,0 +1,42 @@
+[package]
+edition.workspace = true
+name = "terraphim_ai_nodejs"
+version.workspace = true
+rust-version.workspace = true
+description = "Node.js bindings for Terraphim AI"
+documentation = "https://terraphim.ai"
+homepage = "https://terraphim.ai"
+repository = "https://github.com/terraphim/terraphim-ai"
+keywords = ["ai", "nodejs", "bindings", "napi"]
+license = "MIT"
+readme = "../README.md"
+
+[lib]
+name = "terraphim_ai_nodejs"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Default enable napi4 feature, see https://nodejs.org/api/n-api.html#node-api-version-matrix
+napi = { version = "3.8.3", default-features = false, features = ["napi8", "tokio_rt"] }
+napi-derive = "3.5.2"
+serde_json = { workspace = true }
+terraphim_automata = { version = "=3.1.1", default-features = false }
+terraphim_service = { version = "=3.1.1" }
+terraphim_config = { version = "=3.1.1", default-features = false }
+terraphim_persistence = { version = "=3.1.1" }
+terraphim_settings = { version = "=3.1.1" }
+terraphim_types = { version = "=3.1.1", default-features = false }
+terraphim_rolegraph = { version = "=3.1.1" }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+ahash = "0.8.12"
+serde = { workspace = true }
+
+[dev-dependencies]
+
+[dev-dependencies.tempfile]
+workspace = true
+[build-dependencies]
+napi-build = "2.3.1"
+
+# NOTE: Profile configuration moved to workspace Cargo.toml for consistency

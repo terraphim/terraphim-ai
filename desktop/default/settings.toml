@@ -1,0 +1,8 @@
+server_hostname = "127.0.0.1:8000"
+api_endpoint="http://localhost:8000/api"
+initialized = "${TERRAPHIM_INITIALIZED:-false}"
+default_data_path = "${TERRAPHIM_DATA_PATH:-~/.terraphim}"
+
+# Volatile store, as before (dashmap was removed in 3.0.0; terraphim-ai#3756).
+[profiles.memory]
+type = "memory"

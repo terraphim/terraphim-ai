@@ -1,0 +1,55 @@
+# Lane for terraphim_rlm_firecracker, the registry-only crate that holds the
+# Firecracker executor. It was terraphim_rlm's optional `firecracker` feature
+# until terraphim-ai#3720 (decision 6) moved it out so that terraphim_rlm can go
+# to crates.io; the feature once rotted unnoticed (terraphim-ai#3601).
+#
+# The crate is a workspace member, so native-ci and native-clippy build it
+# too. This lane keeps its own build, unit tests and clippy so that a failure
+# here names the crate. It pulls fcctl-core + terraphim-firecracker from the
+# private `terraphim` registry.
+#
+# Command policy: the step's first token must not be a bare `cargo` — the
+# runner routes bare cargo commands to the remote farm and refuses shell-wrapped
+# invocation there with `[RCH-E301]` (terraphim/terraphim-ai#3598), so every
+# step is env-prefixed, matching native-ci.yml's convention.
+name: native-firecracker
+on:
+  # Only main: a PR branch is covered by its pull_request run, so a push run
+  # on the same commit would duplicate it (terraphim-ai#3711).
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+# A newer commit on a PR cancels that PR's previous run of this workflow.
+# Queued jobs never start. A job already running is marked cancelled on
+# the server, but terraphim_gitea_runner does not read that state, so it
+# runs to completion on its runner. Push and dispatch runs are keyed by
+# their own run_id, so no other run shares their group: a later push to
+# main never cancels or blocks an earlier one. The group includes the
+# workflow file, so the lanes never cancel each other (terraphim-ai#3711).
+concurrency:
+  group: ${{ gitea.workflow }}-${{ gitea.event_name }}-${{ gitea.event.pull_request.number || gitea.run_id }}
+  cancel-in-progress: ${{ gitea.event_name == 'pull_request' }}
+jobs:
+  build:
+    runs-on: terraphim-native
+    timeout-minutes: 90
+    steps:
+      # Top up the cache from Cargo.lock first: --locked fails rather than
+      # rewriting the lockfile. The runner's cargo shim rejects --locked on
+      # cargo clippy specifically (Unrecognized option), so clippy stays
+      # unlocked, exactly like native-ci.yml's clippy step.
+      - name: Fetch the locked dependency set
+        run: CARGO_HTTP_TIMEOUT=600 cargo fetch --locked
+      # The production build stays separate from the test build: a test
+      # compilation uses cfg(test) and does not prove the feature links in
+      # normal targets.
+      - name: Build terraphim_rlm_firecracker
+        run: CARGO_HTTP_TIMEOUT=600 cargo build -p terraphim_rlm_firecracker --locked
+      # Unfiltered library tests: a libtest name filter exits green when it
+      # matches zero tests, so a module rename would silently skip everything.
+      - name: Unit tests
+        run: CARGO_HTTP_TIMEOUT=600 cargo test -p terraphim_rlm_firecracker --lib --locked
+      - name: Clippy
+        run: CARGO_HTTP_TIMEOUT=600 cargo clippy -p terraphim_rlm_firecracker --all-targets -- -D warnings

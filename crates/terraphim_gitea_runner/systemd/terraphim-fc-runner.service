@@ -1,0 +1,41 @@
+# systemd user unit: Gitea Actions runner that executes each job in a local
+# Firecracker microVM through `fcctl ci run --json`.
+#
+# Install as ~/.config/systemd/user/terraphim-fc-runner.service.
+#
+# ~/.config/terraphim-gitea-runner/env-fc (mode 0600) must provide:
+#   RUNNER_ACTIVE_REPOS   comma-separated repositories served by this lane
+#   RUNNER_TOKEN          registration token, first start only
+#   RUNNER_STATUS_TOKEN   token for commit statuses
+# It overrides the Environment= lines below, so do not reuse the env file of a
+# host-mode runner.
+[Unit]
+Description=Terraphim Gitea runner (local Firecracker)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=RUNNER_VM_MODE=local-firecracker
+Environment=RUNNER_LABELS=terraphim-fc,terraphim-fc-browser
+Environment=RUNNER_STATE_FILE=%h/.local/share/terraphim-gitea-runner/fc/.runner
+Environment=RUNNER_CHECKOUT_DIR=%h/.local/share/terraphim-gitea-runner/fc/work
+Environment=RUNNER_TOOL_CACHE=%h/.local/share/terraphim-gitea-runner/tool-cache
+Environment=RUNNER_CGROUP_CLEANUP=1
+Environment=FCCTL_BIN=%h/.local/bin/fcctl
+Environment=FCCTL_TIMEOUT_SECS=900
+Environment=FCCTL_MAX_TIMEOUT_SECS=2700
+Environment=RUST_LOG=info
+EnvironmentFile=%h/.config/terraphim-gitea-runner/env-fc
+ExecStartPre=/bin/mkdir -p %h/.local/share/terraphim-gitea-runner/fc/work
+ExecStart=%h/.local/bin/terraphim-gitea-runner
+Restart=on-failure
+RestartSec=10
+# A stop waits for the claimed job: checkout (git operations of 300 s each) plus
+# FCCTL_MAX_TIMEOUT_SECS. After that systemd kills every process of the job.
+# WatchdogSec stays unset because the poller does not notify during a job.
+KillMode=control-group
+TimeoutStopSec=3600
+
+[Install]
+WantedBy=default.target

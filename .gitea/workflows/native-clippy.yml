@@ -1,0 +1,82 @@
+# Merge-authoritative clippy lane.
+#
+# Sister workflow to native-ci.yml. Produces a SEPARATE commit-status
+# context (`native-clippy / lint (push|...`) so that clippy regressions
+# can fail the merge gate independently of fmt/build/test failures.
+#
+# Why a separate workflow (not a separate job in native-ci.yml):
+#   Per crates/terraphim_gitea_runner/src/workflow_payload.rs:121-130,
+#   the commit-status context is derived as
+#       {workflow_name} / {first_job_id} ({event_name})
+#   A separate job inside native-ci.yml would still produce the same
+#   `native-ci / build (...)` context, because the runner picks the
+#   first job by YAML order and aggregates all steps under one status.
+#   Splitting the workflow file is the only way to produce an independent
+#   branch-protection context.
+#
+# Triggers
+#   push (main only)   -> emits commit-status context `native-clippy / lint (push)`
+#   pull_request       -> emits commit-status context `native-clippy / lint (pull_request)`
+#   workflow_dispatch  -> emits `native-clippy / lint (workflow_dispatch)`; used
+#                         to re-verify an exact SHA without pushing.
+#
+# Branch protection will be updated (separate concern; tracked in
+# .docs/phase-D-prevent-recurrence-2026-09-01.md) to require both:
+#   - native-ci / build (pull_request)             [existing]
+#   - native-clippy / lint (pull_request)           [NEW — added by this workflow]
+#
+# Scope note: this workflow runs clippy only — it deliberately skips fmt,
+# build, and test because those are already covered by native-ci. Running
+# them twice would double the runner time without adding signal.
+#
+# Mirrors the explicit `cargo clippy --workspace --all-targets -- -D warnings`
+# command that terraphim-ai#2558 would have needed. Refs that don't
+# introduce clippy regressions are unaffected; refs that do will fail the
+# merge gate on this context alone without blocking on unrelated fmt
+# drift elsewhere in the diff.
+#
+# Added: 2026-09-01, Phase D of the merge-queue unblock effort
+# (Refs #3314 root cause; see .docs/phase-D-prevent-recurrence-2026-09-01.md)
+name: native-clippy
+on:
+  # Only main: a PR branch is covered by its pull_request run, so a push run
+  # on the same commit would duplicate it (terraphim-ai#3711).
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+# A newer commit on a PR cancels that PR's previous run of this workflow.
+# Queued jobs never start. A job already running is marked cancelled on
+# the server, but terraphim_gitea_runner does not read that state, so it
+# runs to completion on its runner. Push and dispatch runs are keyed by
+# their own run_id, so no other run shares their group: a later push to
+# main never cancels or blocks an earlier one. The group includes the
+# workflow file, so the lanes never cancel each other (terraphim-ai#3711).
+concurrency:
+  group: ${{ gitea.workflow }}-${{ gitea.event_name }}-${{ gitea.event.pull_request.number || gitea.run_id }}
+  cancel-in-progress: ${{ gitea.event_name == 'pull_request' }}
+jobs:
+  lint:
+    runs-on: terraphim-native
+    # Bound at the Gitea Actions level. Clippy alone is faster than the full
+    # build lane; 20 min is generous for a workspace of ~30 crates.
+    timeout-minutes: 20
+    steps:
+      # No TinyClaw hermeticity preflight here -- that preflight only matters
+      # for the full build/test lane. Clippy is a pure source-level analysis.
+      # Environment-prefixed, exactly as the native-ci lane writes its cargo
+      # steps. The runner's command policy routes a BARE `cargo build | check |
+      # clippy | doc` step to the remote farm (`route_to:: rch, cargo, build
+      # check clippy doc`), and the farm refuses the shell-wrapped invocation
+      # the runner produces -- RCH-E301 -- so the step fails before any
+      # compilation. That is why this lane is red on main while native-ci is
+      # green: its cargo steps are environment-prefixed and therefore stay on
+      # the host. Refs #3598, where the runner-side fix that keeps the
+      # offload is tracked.
+      # RCH gives compilation five minutes by default. Cold workspace Clippy
+      # reached that limit on the native worker (#3658). Bound this compile
+      # separately from the Cargo tests and the outer workflow deadline.
+      - run: CARGO_HTTP_TIMEOUT=600 cargo clippy --workspace --all-targets -- -D warnings
+        env:
+          RCH_BUILD_TIMEOUT_SEC: "900"

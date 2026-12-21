@@ -1,0 +1,42 @@
+[package]
+name = "terraphim_bot_team"
+version = "0.1.0"
+# First tranche with no callable tools yet: not a release-train member.
+publish = false
+edition = "2024"
+rust-version = "1.91"
+authors = ["Terraphim Contributors"]
+description = "The bot-team capability surface for Terraphim: the MiniMax Bot tool contract, an unforgeable capability-token authority layer, and the six Grok Bot-inspired controls"
+documentation = "https://terraphim.ai"
+repository = "https://github.com/terraphim/terraphim-ai"
+keywords = ["mcp", "agents", "bot-team", "capability", "security"]
+license = "Apache-2.0"
+readme = "README.md"
+
+[dependencies]
+terraphim_tools = "=3.1.1"
+terraphim_mcp = "=3.1.1"
+terraphim_agent_messaging = "=3.1.1"
+terraphim_agent_registry = "=3.1.1"
+terraphim_agent_supervisor = "=3.1.1"
+terraphim_orchestrator = "=3.1.1"
+terraphim_spawner = "=3.1.1"
+
+tokio = { version = "1.0", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.21", features = ["v4", "serde"] }
+thiserror = "1.0"
+async-trait = "0.1"
+tracing = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+
+base64 = "0.22"
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2.5"
+zeroize = { version = "1.8", features = ["derive"] }
+rand = "0.8"
+
+[dev-dependencies]
+tempfile = "3.27"

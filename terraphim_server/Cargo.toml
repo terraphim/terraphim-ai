@@ -1,0 +1,137 @@
+[package]
+name = "terraphim_server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors = ["Terraphim Contributors"]
+description = "Terraphim service handling the core logic of the Terraphim AI."
+documentation = "https://terraphim.ai"
+homepage = "https://terraphim.ai"
+repository = "https://github.com/terraphim/terraphim-ai"
+keywords = ["personal-assistant", "ai", "privacy", "service", "core"]
+license = "Apache-2.0"
+readme = "../README.md"
+
+[dependencies]
+protocol-engine-events = { package = "terraphim-protocol-engine-events", version = "=3.1.1" }
+terraphim_persistence = { version = "=3.1.1", default-features = false, features = ["memory"] }
+terraphim_config = { version = "=3.1.1", default-features = false }
+terraphim_middleware = { version = "=3.1.1", default-features = false }
+# ConfigState stores this public RoleGraphSync in its map.
+terraphim_rolegraph = { version = "=3.1.1" }
+terraphim_settings = { version = "=3.1.1" }
+terraphim_types = { version = "=3.1.1", default-features = false }
+terraphim_automata = { version = "=3.1.1", default-features = false, features = ["tokio-runtime"] }
+terraphim_service = { version = "=3.1.1", default-features = false }
+terraphim_multi_agent = { version = "=3.1.1" }
+terraphim_update = { version = "=3.1.1" }
+rustls = { workspace = true }
+
+
+anyhow = { workspace = true }
+axum = { version = "0.8.7", features = ["macros", "ws"] }
+clap = { version = "4.5.60", features = ["derive"] }
+log = { workspace = true }
+portpicker = "0.1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { version = "0.7", features = ["rt"] }
+tower-http = { version = "0.6.8", features = ["cors", "fs", "trace"] }
+ulid = { version = "1.0.0", features = ["serde", "uuid"] }
+mime_guess = "2.0.4"
+rust-embed = { version = "8.2.0", features = ["axum", "axum-ex", "mime-guess"], optional = true }
+env_logger = "0.11.9"
+ahash = "0.8.11"
+schemars = { version = "0.8.22", optional = true }
+regex = "1.12.3"
+walkdir = "2.4"
+chrono = { workspace = true }
+uuid = { workspace = true }
+futures-util = "0.3"
+rand = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+
+[features]
+# Minimal default. Storage needs no feature: terraphim_persistence 3.0.0
+# always compiles its `file` and `memory` profiles (ADR-3756 revision 2).
+default = ["embedded-assets"]
+
+# LLM providers
+openrouter = ["terraphim_service/openrouter", "terraphim_config/openrouter", "llm"]
+ollama = ["terraphim_service/ollama", "llm"]
+proxy = ["terraphim_service/proxy", "llm"]
+llm = []
+
+# Database backends
+s3 = ["terraphim_persistence/s3"]
+# Deprecated: these do nothing in 3.0.0. They forward to the empty features
+# of the same name in terraphim_persistence, kept only so builds that name
+# them still resolve. A `redb` or `dashmap` profile is a start-up error; move
+# redb or sqlite data once with terraphim-store-migrate.
+dashmap = ["terraphim_persistence/dashmap"]
+redb = ["terraphim_persistence/redb"]
+# redis and ipfs were removed with terraphim_persistence 3.0.0 (no estate
+# config used them; owner decision, terraphim-ai#3720).
+full-db = ["s3"]
+
+# Middleware features
+grepapp = ["terraphim_middleware/grepapp"]
+ai-assistant = ["terraphim_middleware/ai-assistant"]
+mcp = ["terraphim_middleware/mcp"]
+mcp-rust-sdk = ["terraphim_middleware/mcp-rust-sdk"]
+
+# Advanced features
+vm-execution = []
+workflows = []
+
+# Server utilities
+embedded-assets = ["dep:rust-embed"]
+schema = ["dep:schemars", "terraphim_config/typescript"]
+
+# Convenience features
+full = ["full-db", "openrouter", "ollama", "proxy", "grepapp", "ai-assistant", "mcp", "workflows", "schema"]
+
+# Legacy aliases for backward compatibility
+# Note: full-db is defined above
+
+[dev-dependencies]
+serial_test = "3.3.1"
+# Keep the published replacement in the workspace test graph after removing the local crate.
+terraphim_sessions = { version = "=3.1.1" }
+urlencoding = "2.1.3"
+tokio = { workspace = true }
+reqwest = { workspace = true, features = ["query"] }
+axum-test = "21"
+futures-util = "0.3"
+# Config parity test: parse twin default TOMLs into JSON tables for comparison.
+toml = "0.8"
+serde_json = { workspace = true }
+
+# Config security test: a real redb write failure through RLIMIT_FSIZE.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
+[dev-dependencies.tempfile]
+workspace = true
+
+# Keep this metadata as the cargo-deb parity oracle for managed package
+# rollout. The nFPM producer wraps qualified MUSL release bytes and must not
+# replace this path until the native install/upgrade/remove gates pass.
+[package.metadata.deb]
+maintainer = "Terraphim Contributors <team@terraphim.ai>"
+copyright = "2024, Terraphim Contributors"
+license-file = ["../LICENSE-Apache-2.0", "4"]
+extended-description = """
+Terraphim AI Server - Privacy-first AI assistant backend.
+Provides HTTP API for semantic search and knowledge graphs.
+Operates locally with support for multiple knowledge repositories."""
+depends = "$auto"
+section = "utility"
+priority = "optional"
+assets = [
+    ["target/release/terraphim_server", "usr/bin/", "755"],
+    ["default/*.json", "etc/terraphim-ai/", "644"],
+    ["../README.md", "usr/share/doc/terraphim-ai/README", "644"],
+]

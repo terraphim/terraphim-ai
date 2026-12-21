@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Capture as linked task · Terraphim</title><link rel="stylesheet" href="capture.css"><script src="capture.js" defer></script></head>
+<body><main><header><img src="assets/search.png" width="26" height="26" alt=""><span>Terraphim AI Context</span></header>
+<h1>Capture as linked task</h1>
+<form id="editor" hidden>
+<label>Task title<input id="title" maxlength="240" required></label>
+<label>Selected passage<textarea id="quotation" rows="4" readonly></textarea></label>
+<div class="row"><label>Source<select id="sourceKind"><option value="page">Page link</option><option value="message">Message permalink</option></select></label><label>Link<input id="sourceUrl" type="url" required></label></div>
+<label>Destination note<select id="destination" required><option value="">Choose a note</option></select></label>
+<label>Context tag <small>(optional)</small><input id="context" placeholder="e.g. #release" maxlength="100"></label>
+<footer><button type="submit" id="save"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg><span>Save linked task</span></button><button type="button" id="retry"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 7v5h-5 M4 17v-5h5 M5 9a8 8 0 0 1 13-4l2 2 M19 15a8 8 0 0 1-13 4l-2-2"/></svg><span>Reconnect to Desktop</span></button><button type="button" id="discard"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 10v7 M14 10v7"/></svg><span>Discard</span></button></footer></form>
+<p role="status" id="status"></p>
+<section id="pending" hidden><h2>Pending drafts</h2><ul></ul></section>
+<details><summary>Connect to Desktop</summary><p>In Desktop, open the command palette, choose <strong>Task settings</strong>, then pair this extension ID under <strong>Chrome capture</strong>.</p><code id="extension-id"></code></details>
+</main></body></html>

@@ -1,0 +1,9 @@
+server_hostname = "${TERRAPHIM_SERVER_HOSTNAME:-127.0.0.1:8000}"
+api_endpoint="${TERRAPHIM_SERVER_API_ENDPOINT:-http://localhost:8000/api}"
+initialized = "${TERRAPHIM_INITIALIZED:-false}"
+default_data_path = "${TERRAPHIM_DATA_PATH:-~/.terraphim}"
+
+# 1.x served this file's profiles from memory; 3.0 keeps that
+# (no persistent store is added here).
+[profiles.memory]
+type = "memory"

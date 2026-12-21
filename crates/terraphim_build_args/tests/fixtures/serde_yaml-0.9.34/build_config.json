@@ -1,0 +1,629 @@
+{
+  "cases": [
+    {
+      "config": {
+        "custom_args": {
+          "0755": "yes",
+          "RUSTFLAGS": "-C target-cpu=native",
+          "on": "1.50",
+          "quote": "it's \"quoted\"\nand: multi-line"
+        },
+        "docker_args": {
+          "base_image": null,
+          "build_args": {},
+          "cache_from": [],
+          "cache_to": [],
+          "context": null,
+          "dockerfile": null,
+          "platform": null,
+          "target_stage": null
+        },
+        "environment": {
+          "description": null,
+          "name": "production",
+          "variables": {}
+        },
+        "features": {
+          "constraints": {
+            "dependencies": {},
+            "environment_specific": {},
+            "mutually_exclusive": [],
+            "target_specific": {}
+          },
+          "default_features": false,
+          "enabled": []
+        },
+        "metadata": {
+          "build_id": "5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60",
+          "commit_hash": null,
+          "estimated_duration": null,
+          "initiator": "local",
+          "tags": [],
+          "timestamp": "2026-12-12T21:00:00.500Z"
+        },
+        "target": "NativeRelease",
+        "workspace": {
+          "build_all": false,
+          "default_member": null,
+          "exclude": [],
+          "members": [],
+          "root": ""
+        }
+      },
+      "ours": "target: NativeRelease\nfeatures:\n  enabled: []\n  default_features: false\n  constraints:\n    mutually_exclusive: []\n    dependencies: {}\n    target_specific: {}\n    environment_specific: {}\nenvironment:\n  name: production\n  variables: {}\n  description: null\ncustom_args:\n  \"0755\": \"yes\"\n  \"on\": \"1.50\"\n  RUSTFLAGS: \"-C target-cpu=native\"\n  quote: \"it's \\\"quoted\\\"\\nand: multi-line\"\ndocker_args:\n  base_image: null\n  context: null\n  dockerfile: null\n  build_args: {}\n  target_stage: null\n  platform: null\n  cache_from: []\n  cache_to: []\nworkspace:\n  root: \"\"\n  members: []\n  exclude: []\n  default_member: null\n  build_all: false\nmetadata:\n  build_id: \"5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60\"\n  timestamp: \"2026-12-12T21:00:00.500Z\"\n  commit_hash: null\n  initiator: local\n  tags: []\n  estimated_duration: null\n",
+      "serde_yaml_reads_ours": {
+        "custom_args": {
+          "0755": "yes",
+          "RUSTFLAGS": "-C target-cpu=native",
+          "on": "1.50",
+          "quote": "it's \"quoted\"\nand: multi-line"
+        },
+        "docker_args": {
+          "base_image": null,
+          "build_args": {},
+          "cache_from": [],
+          "cache_to": [],
+          "context": null,
+          "dockerfile": null,
+          "platform": null,
+          "target_stage": null
+        },
+        "environment": {
+          "description": null,
+          "name": "production",
+          "variables": {}
+        },
+        "features": {
+          "constraints": {
+            "dependencies": {},
+            "environment_specific": {},
+            "mutually_exclusive": [],
+            "target_specific": {}
+          },
+          "default_features": false,
+          "enabled": []
+        },
+        "metadata": {
+          "build_id": "5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60",
+          "commit_hash": null,
+          "estimated_duration": null,
+          "initiator": "local",
+          "tags": [],
+          "timestamp": "2026-12-12T21:00:00.500Z"
+        },
+        "target": "NativeRelease",
+        "workspace": {
+          "build_all": false,
+          "default_member": null,
+          "exclude": [],
+          "members": [],
+          "root": ""
+        }
+      },
+      "serde_yaml_wrote": "target: NativeRelease\nfeatures:\n  enabled: []\n  default_features: false\n  constraints:\n    mutually_exclusive: []\n    dependencies: {}\n    target_specific: {}\n    environment_specific: {}\nenvironment:\n  name: production\n  variables: {}\n  description: null\ncustom_args:\n  '0755': yes\n  on: '1.50'\n  RUSTFLAGS: -C target-cpu=native\n  quote: |-\n    it's \"quoted\"\n    and: multi-line\ndocker_args:\n  base_image: null\n  context: null\n  dockerfile: null\n  build_args: {}\n  target_stage: null\n  platform: null\n  cache_from: []\n  cache_to: []\nworkspace:\n  root: ''\n  members: []\n  exclude: []\n  default_member: null\n  build_all: false\nmetadata:\n  build_id: 5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60\n  timestamp: 2026-12-12T21:00:00.500Z\n  commit_hash: null\n  initiator: local\n  tags: []\n  estimated_duration: null\n"
+    },
+    {
+      "config": {
+        "custom_args": {
+          "0755": "yes",
+          "RUSTFLAGS": "-C target-cpu=native",
+          "on": "1.50",
+          "quote": "it's \"quoted\"\nand: multi-line"
+        },
+        "docker_args": {
+          "base_image": null,
+          "build_args": {},
+          "cache_from": [],
+          "cache_to": [],
+          "context": null,
+          "dockerfile": null,
+          "platform": null,
+          "target_stage": null
+        },
+        "environment": {
+          "description": null,
+          "name": "production",
+          "variables": {}
+        },
+        "features": {
+          "constraints": {
+            "dependencies": {},
+            "environment_specific": {},
+            "mutually_exclusive": [],
+            "target_specific": {}
+          },
+          "default_features": false,
+          "enabled": []
+        },
+        "metadata": {
+          "build_id": "5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60",
+          "commit_hash": null,
+          "estimated_duration": null,
+          "initiator": "local",
+          "tags": [],
+          "timestamp": "2026-12-12T21:00:00.500Z"
+        },
+        "target": "NativeDebug",
+        "workspace": {
+          "build_all": false,
+          "default_member": null,
+          "exclude": [],
+          "members": [],
+          "root": ""
+        }
+      },
+      "ours": "target: NativeDebug\nfeatures:\n  enabled: []\n  default_features: false\n  constraints:\n    mutually_exclusive: []\n    dependencies: {}\n    target_specific: {}\n    environment_specific: {}\nenvironment:\n  name: production\n  variables: {}\n  description: null\ncustom_args:\n  \"0755\": \"yes\"\n  \"on\": \"1.50\"\n  RUSTFLAGS: \"-C target-cpu=native\"\n  quote: \"it's \\\"quoted\\\"\\nand: multi-line\"\ndocker_args:\n  base_image: null\n  context: null\n  dockerfile: null\n  build_args: {}\n  target_stage: null\n  platform: null\n  cache_from: []\n  cache_to: []\nworkspace:\n  root: \"\"\n  members: []\n  exclude: []\n  default_member: null\n  build_all: false\nmetadata:\n  build_id: \"5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60\"\n  timestamp: \"2026-12-12T21:00:00.500Z\"\n  commit_hash: null\n  initiator: local\n  tags: []\n  estimated_duration: null\n",
+      "serde_yaml_reads_ours": {
+        "custom_args": {
+          "0755": "yes",
+          "RUSTFLAGS": "-C target-cpu=native",
+          "on": "1.50",
+          "quote": "it's \"quoted\"\nand: multi-line"
+        },
+        "docker_args": {
+          "base_image": null,
+          "build_args": {},
+          "cache_from": [],
+          "cache_to": [],
+          "context": null,
+          "dockerfile": null,
+          "platform": null,
+          "target_stage": null
+        },
+        "environment": {
+          "description": null,
+          "name": "production",
+          "variables": {}
+        },
+        "features": {
+          "constraints": {
+            "dependencies": {},
+            "environment_specific": {},
+            "mutually_exclusive": [],
+            "target_specific": {}
+          },
+          "default_features": false,
+          "enabled": []
+        },
+        "metadata": {
+          "build_id": "5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60",
+          "commit_hash": null,
+          "estimated_duration": null,
+          "initiator": "local",
+          "tags": [],
+          "timestamp": "2026-12-12T21:00:00.500Z"
+        },
+        "target": "NativeDebug",
+        "workspace": {
+          "build_all": false,
+          "default_member": null,
+          "exclude": [],
+          "members": [],
+          "root": ""
+        }
+      },
+      "serde_yaml_wrote": "target: NativeDebug\nfeatures:\n  enabled: []\n  default_features: false\n  constraints:\n    mutually_exclusive: []\n    dependencies: {}\n    target_specific: {}\n    environment_specific: {}\nenvironment:\n  name: production\n  variables: {}\n  description: null\ncustom_args:\n  '0755': yes\n  on: '1.50'\n  RUSTFLAGS: -C target-cpu=native\n  quote: |-\n    it's \"quoted\"\n    and: multi-line\ndocker_args:\n  base_image: null\n  context: null\n  dockerfile: null\n  build_args: {}\n  target_stage: null\n  platform: null\n  cache_from: []\n  cache_to: []\nworkspace:\n  root: ''\n  members: []\n  exclude: []\n  default_member: null\n  build_all: false\nmetadata:\n  build_id: 5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60\n  timestamp: 2026-12-12T21:00:00.500Z\n  commit_hash: null\n  initiator: local\n  tags: []\n  estimated_duration: null\n"
+    },
+    {
+      "config": {
+        "custom_args": {
+          "0755": "yes",
+          "RUSTFLAGS": "-C target-cpu=native",
+          "on": "1.50",
+          "quote": "it's \"quoted\"\nand: multi-line"
+        },
+        "docker_args": {
+          "base_image": null,
+          "build_args": {},
+          "cache_from": [],
+          "cache_to": [],
+          "context": null,
+          "dockerfile": null,
+          "platform": null,
+          "target_stage": null
+        },
+        "environment": {
+          "description": null,
+          "name": "production",
+          "variables": {}
+        },
+        "features": {
+          "constraints": {
+            "dependencies": {},
+            "environment_specific": {},
+            "mutually_exclusive": [],
+            "target_specific": {}
+          },
+          "default_features": false,
+          "enabled": []
+        },
+        "metadata": {
+          "build_id": "5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60",
+          "commit_hash": null,
+          "estimated_duration": null,
+          "initiator": "local",
+          "tags": [],
+          "timestamp": "2026-12-12T21:00:00.500Z"
+        },
+        "target": {
+          "CrossCompile": "x86_64-unknown-linux-gnu"
+        },
+        "workspace": {
+          "build_all": false,
+          "default_member": null,
+          "exclude": [],
+          "members": [],
+          "root": ""
+        }
+      },
+      "ours": "target: !CrossCompile x86_64-unknown-linux-gnu\nfeatures:\n  enabled: []\n  default_features: false\n  constraints:\n    mutually_exclusive: []\n    dependencies: {}\n    target_specific: {}\n    environment_specific: {}\nenvironment:\n  name: production\n  variables: {}\n  description: null\ncustom_args:\n  \"0755\": \"yes\"\n  \"on\": \"1.50\"\n  RUSTFLAGS: \"-C target-cpu=native\"\n  quote: \"it's \\\"quoted\\\"\\nand: multi-line\"\ndocker_args:\n  base_image: null\n  context: null\n  dockerfile: null\n  build_args: {}\n  target_stage: null\n  platform: null\n  cache_from: []\n  cache_to: []\nworkspace:\n  root: \"\"\n  members: []\n  exclude: []\n  default_member: null\n  build_all: false\nmetadata:\n  build_id: \"5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60\"\n  timestamp: \"2026-12-12T21:00:00.500Z\"\n  commit_hash: null\n  initiator: local\n  tags: []\n  estimated_duration: null\n",
+      "serde_yaml_reads_ours": {
+        "custom_args": {
+          "0755": "yes",
+          "RUSTFLAGS": "-C target-cpu=native",
+          "on": "1.50",
+          "quote": "it's \"quoted\"\nand: multi-line"
+        },
+        "docker_args": {
+          "base_image": null,
+          "build_args": {},
+          "cache_from": [],
+          "cache_to": [],
+          "context": null,
+          "dockerfile": null,
+          "platform": null,
+          "target_stage": null
+        },
+        "environment": {
+          "description": null,
+          "name": "production",
+          "variables": {}
+        },
+        "features": {
+          "constraints": {
+            "dependencies": {},
+            "environment_specific": {},
+            "mutually_exclusive": [],
+            "target_specific": {}
+          },
+          "default_features": false,
+          "enabled": []
+        },
+        "metadata": {
+          "build_id": "5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60",
+          "commit_hash": null,
+          "estimated_duration": null,
+          "initiator": "local",
+          "tags": [],
+          "timestamp": "2026-12-12T21:00:00.500Z"
+        },
+        "target": {
+          "CrossCompile": "x86_64-unknown-linux-gnu"
+        },
+        "workspace": {
+          "build_all": false,
+          "default_member": null,
+          "exclude": [],
+          "members": [],
+          "root": ""
+        }
+      },
+      "serde_yaml_wrote": "target: !CrossCompile x86_64-unknown-linux-gnu\nfeatures:\n  enabled: []\n  default_features: false\n  constraints:\n    mutually_exclusive: []\n    dependencies: {}\n    target_specific: {}\n    environment_specific: {}\nenvironment:\n  name: production\n  variables: {}\n  description: null\ncustom_args:\n  '0755': yes\n  on: '1.50'\n  RUSTFLAGS: -C target-cpu=native\n  quote: |-\n    it's \"quoted\"\n    and: multi-line\ndocker_args:\n  base_image: null\n  context: null\n  dockerfile: null\n  build_args: {}\n  target_stage: null\n  platform: null\n  cache_from: []\n  cache_to: []\nworkspace:\n  root: ''\n  members: []\n  exclude: []\n  default_member: null\n  build_all: false\nmetadata:\n  build_id: 5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60\n  timestamp: 2026-12-12T21:00:00.500Z\n  commit_hash: null\n  initiator: local\n  tags: []\n  estimated_duration: null\n"
+    },
+    {
+      "config": {
+        "custom_args": {
+          "0755": "yes",
+          "RUSTFLAGS": "-C target-cpu=native",
+          "on": "1.50",
+          "quote": "it's \"quoted\"\nand: multi-line"
+        },
+        "docker_args": {
+          "base_image": null,
+          "build_args": {},
+          "cache_from": [],
+          "cache_to": [],
+          "context": null,
+          "dockerfile": null,
+          "platform": null,
+          "target_stage": null
+        },
+        "environment": {
+          "description": null,
+          "name": "production",
+          "variables": {}
+        },
+        "features": {
+          "constraints": {
+            "dependencies": {},
+            "environment_specific": {},
+            "mutually_exclusive": [],
+            "target_specific": {}
+          },
+          "default_features": false,
+          "enabled": []
+        },
+        "metadata": {
+          "build_id": "5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60",
+          "commit_hash": null,
+          "estimated_duration": null,
+          "initiator": "local",
+          "tags": [],
+          "timestamp": "2026-12-12T21:00:00.500Z"
+        },
+        "target": "Docker",
+        "workspace": {
+          "build_all": false,
+          "default_member": null,
+          "exclude": [],
+          "members": [],
+          "root": ""
+        }
+      },
+      "ours": "target: Docker\nfeatures:\n  enabled: []\n  default_features: false\n  constraints:\n    mutually_exclusive: []\n    dependencies: {}\n    target_specific: {}\n    environment_specific: {}\nenvironment:\n  name: production\n  variables: {}\n  description: null\ncustom_args:\n  \"0755\": \"yes\"\n  \"on\": \"1.50\"\n  RUSTFLAGS: \"-C target-cpu=native\"\n  quote: \"it's \\\"quoted\\\"\\nand: multi-line\"\ndocker_args:\n  base_image: null\n  context: null\n  dockerfile: null\n  build_args: {}\n  target_stage: null\n  platform: null\n  cache_from: []\n  cache_to: []\nworkspace:\n  root: \"\"\n  members: []\n  exclude: []\n  default_member: null\n  build_all: false\nmetadata:\n  build_id: \"5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60\"\n  timestamp: \"2026-12-12T21:00:00.500Z\"\n  commit_hash: null\n  initiator: local\n  tags: []\n  estimated_duration: null\n",
+      "serde_yaml_reads_ours": {
+        "custom_args": {
+          "0755": "yes",
+          "RUSTFLAGS": "-C target-cpu=native",
+          "on": "1.50",
+          "quote": "it's \"quoted\"\nand: multi-line"
+        },
+        "docker_args": {
+          "base_image": null,
+          "build_args": {},
+          "cache_from": [],
+          "cache_to": [],
+          "context": null,
+          "dockerfile": null,
+          "platform": null,
+          "target_stage": null
+        },
+        "environment": {
+          "description": null,
+          "name": "production",
+          "variables": {}
+        },
+        "features": {
+          "constraints": {
+            "dependencies": {},
+            "environment_specific": {},
+            "mutually_exclusive": [],
+            "target_specific": {}
+          },
+          "default_features": false,
+          "enabled": []
+        },
+        "metadata": {
+          "build_id": "5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60",
+          "commit_hash": null,
+          "estimated_duration": null,
+          "initiator": "local",
+          "tags": [],
+          "timestamp": "2026-12-12T21:00:00.500Z"
+        },
+        "target": "Docker",
+        "workspace": {
+          "build_all": false,
+          "default_member": null,
+          "exclude": [],
+          "members": [],
+          "root": ""
+        }
+      },
+      "serde_yaml_wrote": "target: Docker\nfeatures:\n  enabled: []\n  default_features: false\n  constraints:\n    mutually_exclusive: []\n    dependencies: {}\n    target_specific: {}\n    environment_specific: {}\nenvironment:\n  name: production\n  variables: {}\n  description: null\ncustom_args:\n  '0755': yes\n  on: '1.50'\n  RUSTFLAGS: -C target-cpu=native\n  quote: |-\n    it's \"quoted\"\n    and: multi-line\ndocker_args:\n  base_image: null\n  context: null\n  dockerfile: null\n  build_args: {}\n  target_stage: null\n  platform: null\n  cache_from: []\n  cache_to: []\nworkspace:\n  root: ''\n  members: []\n  exclude: []\n  default_member: null\n  build_all: false\nmetadata:\n  build_id: 5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60\n  timestamp: 2026-12-12T21:00:00.500Z\n  commit_hash: null\n  initiator: local\n  tags: []\n  estimated_duration: null\n"
+    },
+    {
+      "config": {
+        "custom_args": {
+          "0755": "yes",
+          "RUSTFLAGS": "-C target-cpu=native",
+          "on": "1.50",
+          "quote": "it's \"quoted\"\nand: multi-line"
+        },
+        "docker_args": {
+          "base_image": null,
+          "build_args": {},
+          "cache_from": [],
+          "cache_to": [],
+          "context": null,
+          "dockerfile": null,
+          "platform": null,
+          "target_stage": null
+        },
+        "environment": {
+          "description": null,
+          "name": "production",
+          "variables": {}
+        },
+        "features": {
+          "constraints": {
+            "dependencies": {},
+            "environment_specific": {},
+            "mutually_exclusive": [],
+            "target_specific": {}
+          },
+          "default_features": false,
+          "enabled": []
+        },
+        "metadata": {
+          "build_id": "5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60",
+          "commit_hash": null,
+          "estimated_duration": null,
+          "initiator": "local",
+          "tags": [],
+          "timestamp": "2026-12-12T21:00:00.500Z"
+        },
+        "target": {
+          "Earthly": "+build"
+        },
+        "workspace": {
+          "build_all": false,
+          "default_member": null,
+          "exclude": [],
+          "members": [],
+          "root": ""
+        }
+      },
+      "ours": "target: !Earthly \"+build\"\nfeatures:\n  enabled: []\n  default_features: false\n  constraints:\n    mutually_exclusive: []\n    dependencies: {}\n    target_specific: {}\n    environment_specific: {}\nenvironment:\n  name: production\n  variables: {}\n  description: null\ncustom_args:\n  \"0755\": \"yes\"\n  \"on\": \"1.50\"\n  RUSTFLAGS: \"-C target-cpu=native\"\n  quote: \"it's \\\"quoted\\\"\\nand: multi-line\"\ndocker_args:\n  base_image: null\n  context: null\n  dockerfile: null\n  build_args: {}\n  target_stage: null\n  platform: null\n  cache_from: []\n  cache_to: []\nworkspace:\n  root: \"\"\n  members: []\n  exclude: []\n  default_member: null\n  build_all: false\nmetadata:\n  build_id: \"5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60\"\n  timestamp: \"2026-12-12T21:00:00.500Z\"\n  commit_hash: null\n  initiator: local\n  tags: []\n  estimated_duration: null\n",
+      "serde_yaml_reads_ours": {
+        "custom_args": {
+          "0755": "yes",
+          "RUSTFLAGS": "-C target-cpu=native",
+          "on": "1.50",
+          "quote": "it's \"quoted\"\nand: multi-line"
+        },
+        "docker_args": {
+          "base_image": null,
+          "build_args": {},
+          "cache_from": [],
+          "cache_to": [],
+          "context": null,
+          "dockerfile": null,
+          "platform": null,
+          "target_stage": null
+        },
+        "environment": {
+          "description": null,
+          "name": "production",
+          "variables": {}
+        },
+        "features": {
+          "constraints": {
+            "dependencies": {},
+            "environment_specific": {},
+            "mutually_exclusive": [],
+            "target_specific": {}
+          },
+          "default_features": false,
+          "enabled": []
+        },
+        "metadata": {
+          "build_id": "5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60",
+          "commit_hash": null,
+          "estimated_duration": null,
+          "initiator": "local",
+          "tags": [],
+          "timestamp": "2026-12-12T21:00:00.500Z"
+        },
+        "target": {
+          "Earthly": "+build"
+        },
+        "workspace": {
+          "build_all": false,
+          "default_member": null,
+          "exclude": [],
+          "members": [],
+          "root": ""
+        }
+      },
+      "serde_yaml_wrote": "target: !Earthly +build\nfeatures:\n  enabled: []\n  default_features: false\n  constraints:\n    mutually_exclusive: []\n    dependencies: {}\n    target_specific: {}\n    environment_specific: {}\nenvironment:\n  name: production\n  variables: {}\n  description: null\ncustom_args:\n  '0755': yes\n  on: '1.50'\n  RUSTFLAGS: -C target-cpu=native\n  quote: |-\n    it's \"quoted\"\n    and: multi-line\ndocker_args:\n  base_image: null\n  context: null\n  dockerfile: null\n  build_args: {}\n  target_stage: null\n  platform: null\n  cache_from: []\n  cache_to: []\nworkspace:\n  root: ''\n  members: []\n  exclude: []\n  default_member: null\n  build_all: false\nmetadata:\n  build_id: 5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60\n  timestamp: 2026-12-12T21:00:00.500Z\n  commit_hash: null\n  initiator: local\n  tags: []\n  estimated_duration: null\n"
+    },
+    {
+      "config": {
+        "custom_args": {
+          "0755": "yes",
+          "RUSTFLAGS": "-C target-cpu=native",
+          "on": "1.50",
+          "quote": "it's \"quoted\"\nand: multi-line"
+        },
+        "docker_args": {
+          "base_image": null,
+          "build_args": {},
+          "cache_from": [],
+          "cache_to": [],
+          "context": null,
+          "dockerfile": null,
+          "platform": null,
+          "target_stage": null
+        },
+        "environment": {
+          "description": null,
+          "name": "production",
+          "variables": {}
+        },
+        "features": {
+          "constraints": {
+            "dependencies": {},
+            "environment_specific": {},
+            "mutually_exclusive": [],
+            "target_specific": {}
+          },
+          "default_features": false,
+          "enabled": []
+        },
+        "metadata": {
+          "build_id": "5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60",
+          "commit_hash": null,
+          "estimated_duration": null,
+          "initiator": "local",
+          "tags": [],
+          "timestamp": "2026-12-12T21:00:00.500Z"
+        },
+        "target": {
+          "Custom": "0755"
+        },
+        "workspace": {
+          "build_all": false,
+          "default_member": null,
+          "exclude": [],
+          "members": [],
+          "root": ""
+        }
+      },
+      "ours": "target: !Custom \"0755\"\nfeatures:\n  enabled: []\n  default_features: false\n  constraints:\n    mutually_exclusive: []\n    dependencies: {}\n    target_specific: {}\n    environment_specific: {}\nenvironment:\n  name: production\n  variables: {}\n  description: null\ncustom_args:\n  \"0755\": \"yes\"\n  \"on\": \"1.50\"\n  RUSTFLAGS: \"-C target-cpu=native\"\n  quote: \"it's \\\"quoted\\\"\\nand: multi-line\"\ndocker_args:\n  base_image: null\n  context: null\n  dockerfile: null\n  build_args: {}\n  target_stage: null\n  platform: null\n  cache_from: []\n  cache_to: []\nworkspace:\n  root: \"\"\n  members: []\n  exclude: []\n  default_member: null\n  build_all: false\nmetadata:\n  build_id: \"5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60\"\n  timestamp: \"2026-12-12T21:00:00.500Z\"\n  commit_hash: null\n  initiator: local\n  tags: []\n  estimated_duration: null\n",
+      "serde_yaml_reads_ours": {
+        "custom_args": {
+          "0755": "yes",
+          "RUSTFLAGS": "-C target-cpu=native",
+          "on": "1.50",
+          "quote": "it's \"quoted\"\nand: multi-line"
+        },
+        "docker_args": {
+          "base_image": null,
+          "build_args": {},
+          "cache_from": [],
+          "cache_to": [],
+          "context": null,
+          "dockerfile": null,
+          "platform": null,
+          "target_stage": null
+        },
+        "environment": {
+          "description": null,
+          "name": "production",
+          "variables": {}
+        },
+        "features": {
+          "constraints": {
+            "dependencies": {},
+            "environment_specific": {},
+            "mutually_exclusive": [],
+            "target_specific": {}
+          },
+          "default_features": false,
+          "enabled": []
+        },
+        "metadata": {
+          "build_id": "5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60",
+          "commit_hash": null,
+          "estimated_duration": null,
+          "initiator": "local",
+          "tags": [],
+          "timestamp": "2026-12-12T21:00:00.500Z"
+        },
+        "target": {
+          "Custom": "0755"
+        },
+        "workspace": {
+          "build_all": false,
+          "default_member": null,
+          "exclude": [],
+          "members": [],
+          "root": ""
+        }
+      },
+      "serde_yaml_wrote": "target: !Custom '0755'\nfeatures:\n  enabled: []\n  default_features: false\n  constraints:\n    mutually_exclusive: []\n    dependencies: {}\n    target_specific: {}\n    environment_specific: {}\nenvironment:\n  name: production\n  variables: {}\n  description: null\ncustom_args:\n  '0755': yes\n  on: '1.50'\n  RUSTFLAGS: -C target-cpu=native\n  quote: |-\n    it's \"quoted\"\n    and: multi-line\ndocker_args:\n  base_image: null\n  context: null\n  dockerfile: null\n  build_args: {}\n  target_stage: null\n  platform: null\n  cache_from: []\n  cache_to: []\nworkspace:\n  root: ''\n  members: []\n  exclude: []\n  default_member: null\n  build_all: false\nmetadata:\n  build_id: 5c0b2e7a-9d41-4f3e-8a6c-1b2d3e4f5a60\n  timestamp: 2026-12-12T21:00:00.500Z\n  commit_hash: null\n  initiator: local\n  tags: []\n  estimated_duration: null\n"
+    }
+  ],
+  "recorded_from": "serde_yaml 0.9.34"
+}

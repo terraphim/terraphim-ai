@@ -1,0 +1,21 @@
+server_hostname = "127.0.0.1:8000"
+api_endpoint="http://localhost:8000/api"
+initialized = "${TERRAPHIM_INITIALIZED:-false}"
+default_data_path = "${TERRAPHIM_DATA_PATH:-~/.terraphim}"
+
+# Storage for local development (3.0: memory and file only; terraphim-ai#3756)
+# - file: the plain-file store, one checksummed file per key, no locks
+
+# Persistent store: the plain-file store at <data>/store, shared by every
+# Terraphim process on this host (3.0; terraphim-ai#3756).
+[profiles.file]
+type = "file"
+root = "${TERRAPHIM_DATA_PATH:-~/.terraphim}/store"
+
+# Path to a JSON role configuration file (supports ~, $HOME, ${VAR:-default})
+# On first run, roles are loaded from this file and saved to persistence.
+# Subsequent runs use persistence (so CLI changes stick). Use `config reload` to re-read.
+# role_config = "~/.config/terraphim/multi_repo_roles.json"
+
+# Default role to select on first load (must exist in the role_config file)
+# default_role = "LearningCapture"

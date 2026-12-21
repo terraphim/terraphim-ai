@@ -1,0 +1,10 @@
+[Unit]
+Description=Reap stale CI target dirs every 6 hours (Refs #3736)
+
+[Timer]
+OnCalendar=*-*-* 00/6:15:00
+Persistent=true
+RandomizedDelaySec=20m
+
+[Install]
+WantedBy=timers.target

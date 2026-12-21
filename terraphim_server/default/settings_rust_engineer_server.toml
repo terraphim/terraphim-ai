@@ -1,0 +1,30 @@
+server_hostname = "${TERRAPHIM_SERVER_HOSTNAME:-127.0.0.1:8000}"
+api_endpoint="${TERRAPHIM_SERVER_API_ENDPOINT:-http://localhost:8000/api}"
+initialized = "${TERRAPHIM_INITIALIZED:-false}"
+default_data_path = "${TERRAPHIM_DATA_PATH:-~/.terraphim}"
+
+[profiles.memory]
+type = "memory"
+
+# Rust Engineer role configuration - specialized for Rust development with external API
+[roles.RustEngineer]
+shortname = "rust-engineer"
+name = "Rust Engineer"
+relevance_function = "title-scorer"
+terraphim_it = false
+theme = "cosmo"
+
+[[roles.RustEngineer.haystacks]]
+location = "https://query.rs"
+service = "QueryRs"
+read_only = true
+
+[roles.RustEngineer.haystacks.extra_parameters]
+
+# Fallback local haystack for Rust Engineer
+[[roles.RustEngineer.haystacks]]
+location = "docs/src"
+service = "Ripgrep"
+read_only = true
+
+[roles.RustEngineer.haystacks.extra_parameters]

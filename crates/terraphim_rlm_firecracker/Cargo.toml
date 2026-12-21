@@ -1,0 +1,43 @@
+[package]
+name = "terraphim_rlm_firecracker"
+# Release train 3.0.0 (terraphim-ai#3720): one version for every member.
+version = "3.1.1"
+edition.workspace = true
+rust-version.workspace = true
+authors = ["Terraphim AI Team <team@terraphim.ai>"]
+description = "Firecracker microVM execution backend for terraphim_rlm"
+documentation = "https://terraphim.ai"
+homepage = "https://terraphim.ai"
+# Apache-2.0 (owner decision, 2026-12-11). Its terraphim-firecracker
+# dependency is AGPL-3.0-or-later, so a binary that links this crate is subject
+# to the AGPL; Apache-2.0 code may be combined into an AGPLv3 binary.
+license = "Apache-2.0"
+repository = "https://github.com/terraphim/terraphim-ai"
+keywords = ["rlm", "firecracker", "microvm", "sandbox", "ai"]
+categories = ["development-tools", "asynchronous"]
+readme = "README.md"
+# Registry-only (terraphim-ai#3720, decision 6): fcctl-core and
+# terraphim-firecracker are only on the private `terraphim` registry, so this
+# crate cannot go to crates.io. terraphim_rlm itself must never depend on it.
+publish = ["terraphim"]
+
+[dependencies]
+# The executor trait, config, error and validator types stay in terraphim_rlm.
+# `kg-validation` provides `terraphim_rlm::validator`, which the executor's
+# constructor takes. `registry` is required for publishing to `terraphim`.
+terraphim_rlm = { version = "=3.1.1", path = "../terraphim_rlm", registry = "terraphim", default-features = false, features = ["kg-validation"] }
+
+# Firecracker-rust core for VM and snapshot management, published to the
+# private `terraphim` registry from terraphim/firecracker-rust (terraphim-ai#3601).
+fcctl-core = { version = "=3.1.1", registry = "terraphim" }
+# The in-tree train member, published to the `terraphim` registry.
+terraphim-firecracker = { path = "../../terraphim_firecracker", version = "=3.1.1", registry = "terraphim" }
+
+async-trait.workspace = true
+log.workspace = true
+tokio.workspace = true
+parking_lot = "0.12"
+
+[dev-dependencies]
+# tests/e2e_validation.rs probes a local Ollama before its LLM tests.
+reqwest.workspace = true

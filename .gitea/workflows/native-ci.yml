@@ -1,0 +1,100 @@
+# Merge-authoritative build lane (ADR docs-internal/decisions/0001-gitea-actions-authoritative-ci.md).
+#
+# Triggers
+#   push (main only)   -> emits commit-status context `native-ci / build (push)`
+#   pull_request       -> emits commit-status context `native-ci / build (pull_request)`
+#   workflow_dispatch  -> emits `native-ci / build (workflow_dispatch)`; used to
+#                         re-verify an exact SHA without pushing to the candidate.
+# The exact context string is derived by the runner from the workflow name, the
+# first job id, and the event name. Never guess it in branch protection -- read it
+# back from the Gitea status API after a run (Refs #3222 Task 7).
+#
+# Command policy
+#   Steps are classified by the literal first token of `run:`, after leading
+#   environment assignments are stripped. Repository scripts must therefore be
+#   invoked through an allowlisted interpreter (`bash ./scripts/x.sh`); naming a
+#   script path directly is rejected before execution. See
+#   crates/terraphim_gitea_runner/default_policy.md.
+name: native-ci
+on:
+  # Only main: a PR branch is covered by its pull_request run, so a push run
+  # on the same commit would duplicate it (terraphim-ai#3711).
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+# A newer commit on a PR cancels that PR's previous run of this workflow.
+# Queued jobs never start. A job already running is marked cancelled on
+# the server, but terraphim_gitea_runner does not read that state, so it
+# runs to completion on its runner. Push and dispatch runs are keyed by
+# their own run_id, so no other run shares their group: a later push to
+# main never cancels or blocks an earlier one. The group includes the
+# workflow file, so the lanes never cancel each other (terraphim-ai#3711).
+concurrency:
+  group: ${{ gitea.workflow }}-${{ gitea.event_name }}-${{ gitea.event.pull_request.number || gitea.run_id }}
+  cancel-in-progress: ${{ gitea.event_name == 'pull_request' }}
+jobs:
+  build:
+    runs-on: terraphim-native
+    # Bound the job at the Gitea Actions level. The runner enforces its own
+    # independent bounds (WorkflowExecutorConfig: 1800s per step, 7200s total),
+    # so a job cannot outlive both regardless of which layer notices first.
+    timeout-minutes: 90
+    steps:
+      # Optional preflight. The hermeticity script exists only on refs that carry
+      # the TinyClaw integration work, so the step must be a no-op on refs where
+      # it is absent rather than a hard failure. The first token is `bash`, which
+      # is allowlisted; the file test lives inside the shell, not in the policy.
+      - name: Optional TinyClaw hermeticity preflight
+        run: bash -c 'if [ -f ./scripts/check-tinyclaw-test-hermeticity.sh ]; then bash ./scripts/check-tinyclaw-test-hermeticity.sh; else echo preflight-script-absent-on-this-ref-skipping; fi'
+      # The host-side liveness script (scripts/runner-health-ping.sh) replaced
+      # the deleted runner-health workflow. Its contract is asserted here so a
+      # regression in the token-scope handling cannot merge: the runner's own
+      # repo-scoped token gets HTTP 403 from the runner-list endpoint, and the
+      # check must skip that rather than report a live fleet as dead (#3733).
+      # The test is hermetic -- systemctl, ss, pgrep and curl are stubbed
+      # through PATH, so no host state is read and no network is touched.
+      - name: Runner health ping contract
+        run: bash ./scripts/tests/test-runner-health-ping.sh
+      # CARGO_HTTP_TIMEOUT=600 (10 min) + --offline makes cargo run purely
+      # against the cache. The image (rust-ci.ext4) has the registry cache
+      # pre-populated via the Dockerfile's `cargo fetch --locked` step.
+      # Without --offline, cargo refreshes the crates.io index even with
+      # --locked, which fails on the FC VM's TAP-bridge DNS (observed
+      # 'Could not resolve host: index.crates.io' on commit ee04ffcc7).
+      # --offline forces cargo to use the on-disk cache only. fmt keeps its
+      # established form: cargo fmt does not accept --offline (Refs f2ca532e3).
+      - run: CARGO_HTTP_TIMEOUT=600 cargo fmt --all -- --check
+      # Top up the cache from Cargo.lock before the --offline steps, so a lock
+      # change (new crate, new version, terraphim registry crate) no longer
+      # needs a rust-ci.ext4 rebuild (Refs #3431). --locked fails rather than
+      # rewriting the lockfile. native-clippy on the same terraphim-native
+      # runner already resolves both registries online, so the resolver issue
+      # above no longer applies; the --offline steps below stay unchanged.
+      - run: CARGO_HTTP_TIMEOUT=600 CARGO_NET_RETRY=5 cargo fetch --locked
+      # Release train (on train-3.1 without --release, which refuses the branch-only patches): every train crate at the train version, exact
+      # requirements between train crates, no unused patches, checked against
+      # terraphim-release-train's release-train.toml at a pinned revision
+      # (Refs #3720). Online: it clones release-train and builds train-check.
+      - run: bash ./scripts/train-check.sh
+      # Deliberate scope: the workspace `--lib` command remains the stable baseline.
+      # Targeted package-default runner/companion commands close known deterministic contract gaps.
+      # Broad workspace `--all-targets` remains excluded from this merge gate (Refs #3222).
+      # Keep debug assertions, but omit test-profile symbols in this isolated native
+      # lane to bound generated storage (#3697). Build/release and developer profiles stay unchanged.
+      # Library tests do not link normal binary targets, so the workspace
+      # production build stays as its own step: a broken binary or a
+      # cfg(not(test)) production path must not pass this merge gate.
+      - run: CARGO_PROFILE_TEST_DEBUG=0 CARGO_HTTP_TIMEOUT=600 cargo build --workspace --offline
+      - run: CARGO_PROFILE_TEST_DEBUG=0 CARGO_HTTP_TIMEOUT=600 cargo test --workspace --offline --lib --no-fail-fast
+      # Each runner integration scenario starts real processes and HTTP servers.
+      # Keep scenarios separate on the shared worker so the short lease and
+      # shutdown deadlines measure the runner under test (#3658). Name the
+      # integration targets explicitly: Cargo's `--tests` still includes the
+      # lib target, whose tests already run in the workspace `--lib` step
+      # above (#3730). The explicit list is validated against the integration
+      # targets on disk by native_ci_workflow_contract, so a newly added test
+      # target fails the contract test instead of being silently skipped.
+      - run: CARGO_PROFILE_TEST_DEBUG=0 CARGO_HTTP_TIMEOUT=600 cargo test -p terraphim_gitea_runner --offline --test live_tls --test local_fc_credentials --test local_firecracker --test native_ci_workflow_contract --test poller_reliability --test protocol_smoke --test seeded_faults --test step_timeout_cgroup_cleanup --test task_context_environment --test task_heartbeat --test task_terminalization --test watchdog --no-fail-fast -- --test-threads=1
+      - run: CARGO_PROFILE_TEST_DEBUG=0 CARGO_HTTP_TIMEOUT=600 CARGO_REGISTRIES_TERRAPHIM_INDEX=sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/ cargo test -p terraphim_llm_runner --offline --no-fail-fast

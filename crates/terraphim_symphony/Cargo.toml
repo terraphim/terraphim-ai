@@ -1,0 +1,75 @@
+[package]
+name = "terraphim_symphony"
+version = "1.13.0"
+edition = "2024"
+rust-version = "1.91"
+authors = ["Terraphim Team <team@terraphim.ai>"]
+description = "Symphony orchestration service - reads issues from trackers and dispatches coding agent sessions"
+documentation = "https://terraphim.ai"
+homepage = "https://terraphim.ai"
+repository = "https://github.com/terraphim/terraphim-ai"
+keywords = ["ai", "orchestration", "agents", "coding", "workflow"]
+license = "Apache-2.0"
+readme = "../../README.md"
+
+[dependencies]
+tokio = { version = "1.0", features = ["full"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "query"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.21", features = ["v4", "serde"] }
+async-trait = "0.1"
+thiserror = "1.0"
+
+# YAML parsing (same version used across workspace)
+# Workflow front matter with serde_yaml 0.9 semantics and no unsafe-libyaml (#3678).
+terraphim_yaml = { version = "=3.1.1" }
+
+# Liquid-compatible template rendering
+liquid = "0.26"
+
+# Structured logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+# Error handling for CLI binary
+anyhow = "1"
+
+# Process management (Unix signals)
+nix = { version = "0.27", features = ["process", "signal"] }
+
+# Issue tracker abstraction
+terraphim_tracker = { version = "=3.1.1" }
+
+# File watching (for WORKFLOW.md hot-reload)
+notify = { version = "6.1", optional = true }
+
+# HTTP server (optional observability API)
+axum = { version = "0.8", optional = true }
+tower-http = { version = "0.6", features = ["cors", "trace"], optional = true }
+
+[features]
+default = ["file-watch"]
+file-watch = ["dep:notify"]
+api = ["dep:axum", "dep:tower-http"]
+
+[dev-dependencies]
+tokio-test = "0.4"
+tempfile = "3.8"
+
+[[bin]]
+name = "symphony"
+path = "bin/symphony.rs"
+
+[patch.crates-io]
+# Branch-only (train-3.1): lower-layer train crates at 3.1.1, before they
+# publish. Removed in the release merge to main; train-check --release
+# enforces it.
+terraphim_tracker = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
+terraphim_yaml = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
+terraphim_types = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }

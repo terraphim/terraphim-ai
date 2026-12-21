@@ -1,0 +1,8 @@
+[toolchain]
+# Fleet standard §1.4: toolchain pin with rustfmt + clippy components.
+# ADR-0006 records the original decision; private/cto-executive-system#188
+# supersedes its 1.96 pin with the fleet-wide 1.99.0 baseline.
+# Workspace rust-version remains the independently documented MSRV floor.
+channel = "1.99.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

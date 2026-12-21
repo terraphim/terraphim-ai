@@ -1,0 +1,12 @@
+[Unit]
+Description=Reap stale per-PR/per-agent CI target dirs in /var/tmp/alex-i3670 (Refs #3736)
+After=default.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/ci-target-reaper
+Nice=19
+IOSchedulingClass=idle
+# Hardening consistent with other one-shot hygiene units on this host.
+ProtectSystem=full
+NoNewPrivileges=true

@@ -1,0 +1,185 @@
+
+[workspace]
+resolver = "2"
+members = ["crates/*", "terraphim_server", "terraphim_firecracker", "terraphim_ai_nodejs"]
+# Note: terraphim_usage and terraphim_ccusage are new crates in crates/*
+exclude = [
+    # terraphim_core / config-persistence / service / agents / kg-agents
+    # crates were extracted to standalone polyrepos during the #1910
+    # decomposition and are consumed from the `terraphim` registry.
+    #
+    # terraphim_orchestrator was also extracted to terraphim-agents in #1910 and
+    # has been fully removed from this repo (Gitea #3090); see
+    # docs/crates-relocated.md. The deployed binary is built from
+    # /home/alex/projects/terraphim/terraphim-agents (AGENTS.md rule #3).
+    #
+    # Empty / residual directories left after polyrepo extraction. They no
+    # longer contain a top-level Cargo.toml and must be excluded so `crates/*`
+    # does not match them (#2260).
+    # Orphaned eval directory: Cargo.toml never merged into main, only tests/ subdir remains.
+    # Removed by #3090
+    "crates/terraphim_orchestrator",
+    "crates/terraphim_eval",
+    "crates/terraphim_agent",
+    "crates/terraphim_agent_evolution",
+    "crates/terraphim_automata",
+    "crates/terraphim_cli",
+    "crates/terraphim_multi_agent",
+    "crates/terraphim_service",
+    "crates/terraphim_settings",
+    # Experimental crates
+    "crates/terraphim_agent_application",
+    # Python bindings (need `maturin develop`)
+    "crates/terraphim_automata_py",
+    "crates/terraphim_rolegraph_py",
+    # Desktop built separately via Tauri CLI
+    "desktop/src-tauri",
+    # Planned future use, not needed for workspace builds
+    "crates/terraphim_build_args",
+    # Unused haystack providers (kept for future integration)
+    "crates/haystack_atlassian",
+    "crates/haystack_discourse",
+    # Superseded by terraphim_agent
+    "crates/terraphim_repl",
+    # Symphony orchestrator (build separately: cd crates/terraphim_symphony && cargo build)
+    "crates/terraphim_symphony",
+    # Firecracker-based crates (fcctl-core is optional and commented out;
+    # crate publishes to crates.io without firecracker feature)
+    # "crates/terraphim_rlm",
+    # Host-only runners (omitted from Docker build context)
+    # "crates/terraphim_github_runner",  -- re-added to workspace for CI testing (#2953)
+    "crates/terraphim_github_runner_server",
+    # "crates/terraphim_gitea_runner",  -- re-added to workspace for CI testing (#3097)
+]
+default-members = ["terraphim_server"]
+
+[workspace.package]
+version = "3.1.1"
+edition = "2024"
+rust-version = "1.91"
+authors = ["Terraphim Team <team@terraphim.ai>"]
+documentation = "https://terraphim.ai"
+homepage = "https://terraphim.ai"
+repository = "https://github.com/terraphim/terraphim-ai"
+license = "Apache-2.0"
+readme = "README.md"
+
+[workspace.dependencies]
+# OpenRouter AI integration dependencies
+tokio = { version = "1.0", features = ["full"] }
+# Kernel-held cross-process lease locks (flock) for singleton agents (#3295).
+# fs4 0.13.x returns Ok(false) on contention from try_lock_exclusive; it
+# replaces fs2 in the shared lease primitive (no stealing, no unlinking).
+fs4 = "0.13.1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+reqwest-middleware = { version = "0.5" }
+reqwest-retry = { version = "0.9" }
+
+# Direct HTTP LLM client approach (removed rig-core)
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.21", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+async-trait = "0.1"
+thiserror = "1.0"
+anyhow = "1.0"
+log = "0.4"
+tracing = "0.1"
+tempfile = "3.27"
+# Shared kernel-held cross-process lease primitive (flock) used by both
+# terraphim_orchestrator and terraphim_merge_coordinator (#3295).
+# The canonical crate is owned by terraphim-agents and consumed from
+# crates.io; this repository's former path copy was reconciled into it (#3720).
+terraphim_lockfile = "=3.1.1"
+
+# Workspace rustls configuration with aws-lc-rs + prefer-post-quantum so every
+# binary target prefers X25519MLKEM768 (terraphim-ai#3721).
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-webpki = "0.103.17"
+
+# LLM Router integration
+
+# terraphim-core types (provider convention: `provider: String`, mirrors `terraphim_types::llm_usage`)
+terraphim_types = { version = "=3.1.1" }
+
+[patch.crates-io]
+# Branch-only (train-3.1): lower-layer train crates at 3.1.1, before they
+# publish. Removed in the release merge to main; train-check --release
+# enforces it.
+terraphim_types = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
+terraphim-markdown-parser = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
+terraphim_automata = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
+terraphim_rolegraph = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
+terraphim_rolegraph_core = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
+terraphim_config = { git = "https://git.terraphim.cloud/terraphim/terraphim-config-persistence", branch = "train-3.1" }
+terraphim_persistence = { git = "https://git.terraphim.cloud/terraphim/terraphim-config-persistence", branch = "train-3.1" }
+terraphim_settings = { git = "https://git.terraphim.cloud/terraphim/terraphim-config-persistence", branch = "train-3.1" }
+terraphim_store_core = { git = "https://git.terraphim.cloud/terraphim/terraphim-config-persistence", branch = "train-3.1" }
+terraphim_store = { git = "https://git.terraphim.cloud/terraphim/terraphim-config-persistence", branch = "train-3.1" }
+terraphim_service = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
+terraphim_middleware = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
+grepapp_haystack = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
+haystack_core = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
+terraphim-session-analyzer = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
+terraphim_file_search = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
+terraphim_router = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
+terraphim_spawner = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
+terraphim_usage = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
+terraphim_ccusage = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
+terraphim_multi_agent = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
+terraphim_agent_evolution = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
+terraphim_agent_registry = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
+terraphim_agent_messaging = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
+terraphim_agent_supervisor = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
+terraphim_tracker = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
+terraphim_orchestrator = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
+terraphim_lockfile = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
+terraphim_hooks = { git = "https://git.terraphim.cloud/terraphim/terraphim-clients", branch = "train-3.1" }
+terraphim_update = { git = "https://git.terraphim.cloud/terraphim/terraphim-clients", branch = "train-3.1" }
+terraphim_sessions = { git = "https://git.terraphim.cloud/terraphim/terraphim-clients", branch = "train-3.1" }
+terraphim_negative_contribution = { git = "https://git.terraphim.cloud/terraphim/terraphim-clients", branch = "train-3.1" }
+terraphim_mcp = { git = "https://git.terraphim.cloud/terraphim/terraphim-clients", branch = "train-3.1" }
+terraphim_tools = { git = "https://git.terraphim.cloud/terraphim/terraphim-clients", branch = "train-3.1" }
+terraphim_lsp_core = { git = "https://git.terraphim.cloud/terraphim/terraphim-editor", branch = "train-3.1" }
+terraphim_mcp_search = { git = "https://git.terraphim.cloud/terraphim/terraphim-mcp-search", branch = "train-3.1" }
+terraphim_alternatives = { git = "https://git.terraphim.cloud/terraphim/terraphim-editor", branch = "train-3.1" }
+terraphim_lab = { git = "https://git.terraphim.cloud/terraphim/terraphim-editor", branch = "train-3.1" }
+terraphim_yaml = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
+terraphim-protocol-core = { git = "https://git.terraphim.cloud/terraphim/agent-communication-protocol", branch = "train-3.1" }
+terraphim-protocol-engine-events = { git = "https://git.terraphim.cloud/terraphim/agent-communication-protocol", branch = "train-3.1" }
+# genai patch temporarily disabled to test crates.io 0.6.0 compatibility for v1.20.0 publish chain.
+# genai = { git = "https://github.com/terraphim/rust-genai.git", branch = "merge-upstream-20251103" }
+
+[profile.release]
+panic = "unwind"
+lto = false
+codegen-units = 1
+opt-level = 3
+
+[profile.release-lto]
+inherits = "release"
+lto = true
+codegen-units = 1
+opt-level = 3
+panic = "abort"
+
+# CI-optimized profiles for faster builds with less disk usage
+[profile.ci]
+inherits = "dev"
+incremental = false
+codegen-units = 16
+split-debuginfo = "off"
+debug = false
+strip = true
+
+[profile.ci-release]
+inherits = "release"
+lto = "thin"
+codegen-units = 8
+strip = "symbols"
+
+[patch."sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"]
+# Branch-only (train-3.1): lower-layer train crates at 3.1.1, before they
+# publish. Removed in the release merge to main; train-check --release
+# enforces it.
+fcctl-core = { git = "https://git.terraphim.cloud/terraphim/firecracker-rust", branch = "train-3.1" }

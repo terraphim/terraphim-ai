@@ -1,0 +1,48 @@
+{
+  "input": "id: \"6b1e2f40-9c3d-4e8a-b7f2-0d5c1a9e8f36\"\nversion: \"1.0.0\"\ngenerated_at: \"2026-12-12T21:00:02Z\"\nsummary:\n  id: \"0f3c7a52-1d9e-4b6a-8c21-5e7f9a0b3c4d\"\n  version: \"1.0.0\"\n  start_time: \"2026-12-12T21:00:00.123456789Z\"\n  end_time: \"2026-12-12T21:00:01.500Z\"\n  total_duration_ms: 1376\n  results: {}\n  overall_status: Pending\nmetadata:\n  environment: unknown\n  validator_version: \"1.0.0\"\n  hostname: \"host: with a colon\"\n  user: \"yes\"\n  os_version: \"0755\"\n  rust_version: \"1.91.0\"\n",
+  "recorded_from": "serde_yaml 0.9.34",
+  "serde_yaml_report": {
+    "generated_at": "2026-12-12T21:00:02Z",
+    "id": "6b1e2f40-9c3d-4e8a-b7f2-0d5c1a9e8f36",
+    "metadata": {
+      "environment": "unknown",
+      "hostname": "host: with a colon",
+      "os_version": "0755",
+      "rust_version": "1.91.0",
+      "user": "yes",
+      "validator_version": "1.0.0"
+    },
+    "summary": {
+      "end_time": "2026-12-12T21:00:01.500Z",
+      "id": "0f3c7a52-1d9e-4b6a-8c21-5e7f9a0b3c4d",
+      "overall_status": "Pending",
+      "results": {},
+      "start_time": "2026-12-12T21:00:00.123456789Z",
+      "total_duration_ms": 1376,
+      "version": "1.0.0"
+    },
+    "version": "1.0.0"
+  },
+  "serde_yaml_value": {
+    "generated_at": "2026-12-12T21:00:02Z",
+    "id": "6b1e2f40-9c3d-4e8a-b7f2-0d5c1a9e8f36",
+    "metadata": {
+      "environment": "unknown",
+      "hostname": "host: with a colon",
+      "os_version": "0755",
+      "rust_version": "1.91.0",
+      "user": "yes",
+      "validator_version": "1.0.0"
+    },
+    "summary": {
+      "end_time": "2026-12-12T21:00:01.500Z",
+      "id": "0f3c7a52-1d9e-4b6a-8c21-5e7f9a0b3c4d",
+      "overall_status": "Pending",
+      "results": {},
+      "start_time": "2026-12-12T21:00:00.123456789Z",
+      "total_duration_ms": 1376,
+      "version": "1.0.0"
+    },
+    "version": "1.0.0"
+  }
+}

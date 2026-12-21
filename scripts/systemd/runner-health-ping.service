@@ -1,0 +1,16 @@
+[Unit]
+Description=Terraphim runner health ping (healthchecks.io + Gitea runner count)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# Bound the run. Every network call in the script carries its own connect
+# timeout and total deadline, so this is a backstop: a wedged run must not
+# stay active and stop the 15-minute timer from firing again.
+TimeoutStartSec=120
+EnvironmentFile=%h/.config/terraphim-gitea-runner/env
+ExecStart=%h/.config/terraphim-gitea-runner/runner-health-ping.sh
+
+[Install]
+WantedBy=default.target

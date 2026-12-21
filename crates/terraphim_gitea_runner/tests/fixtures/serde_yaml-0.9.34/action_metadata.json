@@ -1,0 +1,90 @@
+{
+  "cases": [
+    {
+      "input": "name: Gitea Backporter\ndescription: Run the Gitea backporter maintenance tasks as a GitHub Action\nauthor: GiteaBot\ninputs:\n  github_token:\n    description: GitHub token with access to go-gitea/gitea and your fork\n    required: true\n  gitea_fork:\n    description: Fork of go-gitea/gitea used to push backport branches (owner/repo); required when the backport check is enabled\n    required: false\n  checks:\n    description: Comma-separated list of checks to run. Use all or none, or select from backport, labels, merge_queue, lock, feedback, last_call, milestones, lgtm, translation_comment, pr_actions.\n    required: false\n    default: all\nruns:\n  using: composite\n  steps:\n    - name: Setup Deno\n      uses: denoland/setup-deno@11b63cf76cfcafb4e43f97b6cad24d8e8438f62d # v1.5.2\n      with:\n        deno-version: v1.x\n    - name: Run backporter\n      shell: bash\n      env:\n        BACKPORTER_GITHUB_TOKEN: ${{ inputs.github_token }}\n        BACKPORTER_GITEA_FORK: ${{ inputs.gitea_fork }}\n        BACKPORTER_CHECKS: ${{ inputs.checks }}\n      run: |\n        deno run --allow-env --allow-net --allow-run --allow-read --allow-write --allow-sys ${{ github.action_path }}/src/action.ts\n",
+      "name": "giteabot.yml",
+      "serde_yaml": "inputs: [(\"checks\", ActionInput { default: Some(String(\"all\")), required: false }), (\"gitea_fork\", ActionInput { default: None, required: false }), (\"github_token\", ActionInput { default: None, required: true })]\nruns: ActionRuns { using: \"composite\", main: None, pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "name: 'Labeler'\ndescription: 'Automatically label new pull requests based on the paths of files being changed'\nauthor: 'GitHub'\ninputs:\n  repo-token:\n    description: 'The GitHub token used to manage labels'\n    required: false\n    default: ${{ github.token }}\n  configuration-path:\n    description: 'The path for the label configurations'\n    default: '.github/labeler.yml'\n    required: false\n  sync-labels:\n    description: 'Whether or not to remove labels when matching files are reverted'\n    default: false\n    required: false\n  dot:\n    description: 'Whether or not to auto-include paths starting with dot (e.g. `.github`)'\n    default: true\n    required: false\n  pr-number:\n    description: 'The pull request number(s)'\n    required: false\n\noutputs:\n  new-labels:\n    description: 'A comma-separated list of all new labels'\n  all-labels:\n    description: 'A comma-separated list of all labels that the PR contains'\nruns:\n  using: 'node24'\n  main: 'dist/index.js'\n",
+      "name": "labeler.yml",
+      "serde_yaml": "inputs: [(\"configuration-path\", ActionInput { default: Some(String(\".github/labeler.yml\")), required: false }), (\"dot\", ActionInput { default: Some(Bool(true)), required: false }), (\"pr-number\", ActionInput { default: None, required: false }), (\"repo-token\", ActionInput { default: Some(String(\"${{ github.token }}\")), required: false }), (\"sync-labels\", ActionInput { default: Some(Bool(false)), required: false })]\nruns: ActionRuns { using: \"node24\", main: Some(\"dist/index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "name: 'Setup Node.js environment'\ndescription: 'Setup a Node.js environment by adding problem matchers and optionally downloading and adding it to the PATH.'\nauthor: 'GitHub'\ninputs:\n  node-version:\n    description: 'Version Spec of the version to use. Examples: 12.x, 10.15.1, >=10.15.0.'\n  node-version-file:\n    description: 'File containing the version Spec of the version to use.  Examples: package.json, .nvmrc, .node-version, .tool-versions.'\n  architecture:\n    description: 'Target architecture for Node to use. Examples: x86, x64. Will use system architecture by default.'\n  check-latest:\n    description: 'Set this option if you want the action to check for the latest available version that satisfies the version spec.'\n    default: false\n  registry-url:\n    description: 'Optional registry to set up for auth. Will set the registry in a project level .npmrc and .yarnrc file, and set up auth to read in from env.NODE_AUTH_TOKEN.'\n  scope:\n    description: 'Optional scope for authenticating against scoped registries. Will fall back to the repository owner when using the GitHub Packages registry (https://npm.pkg.github.com/).'\n  token:\n    description: Used to pull node distributions from node-versions. Since there's a default, this is typically not supplied by the user. When running this action on github.com, the default value is sufficient. When running on GHES, you can pass a personal access token for github.com if you are experiencing rate limiting.\n    default: ${{ github.server_url == 'https://github.com' && github.token || '' }}\n  cache:\n    description: 'Used to specify a package manager for caching in the default directory. Supported values: npm, yarn, pnpm.'\n  package-manager-cache:\n    description: 'Set to false to disable automatic caching. By default, caching is enabled when either devEngines.packageManager or the top-level packageManager field in package.json specifies npm as the package manager.'\n    default: true\n  cache-dependency-path:\n    description: 'Used to specify the path to a dependency file: package-lock.json, yarn.lock, etc. Supports wildcards or a list of file names for caching multiple dependencies.'\n  mirror:\n    description: 'Used to specify an alternative mirror to download Node.js binaries from'\n  mirror-token:\n    description: 'The token used as Authorization header when fetching from the mirror'\n# TODO: add input to control forcing to pull from cloud or dist.\n#       escape valve for someone having issues or needing the absolute latest which isn't cached yet\noutputs:\n  cache-hit:\n    description: 'A boolean value to indicate if a cache was hit.'\n  node-version:\n    description: 'The installed node version.'\nruns:\n  using: 'node24'\n  main: 'dist/setup/index.js'\n  post: 'dist/cache-save/index.js'\n  post-if: success()\n",
+      "name": "setup-node.yml",
+      "serde_yaml": "inputs: [(\"architecture\", ActionInput { default: None, required: false }), (\"cache\", ActionInput { default: None, required: false }), (\"cache-dependency-path\", ActionInput { default: None, required: false }), (\"check-latest\", ActionInput { default: Some(Bool(false)), required: false }), (\"mirror\", ActionInput { default: None, required: false }), (\"mirror-token\", ActionInput { default: None, required: false }), (\"node-version\", ActionInput { default: None, required: false }), (\"node-version-file\", ActionInput { default: None, required: false }), (\"package-manager-cache\", ActionInput { default: Some(Bool(true)), required: false }), (\"registry-url\", ActionInput { default: None, required: false }), (\"scope\", ActionInput { default: None, required: false }), (\"token\", ActionInput { default: Some(String(\"${{ github.server_url == 'https://github.com' && github.token || '' }}\")), required: false })]\nruns: ActionRuns { using: \"node24\", main: Some(\"dist/setup/index.js\"), pre: None, post: Some(\"dist/cache-save/index.js\"), post_if: Some(\"success()\") }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: 0755\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: 0755",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: Some(String(\"0755\")), required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: yes\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: yes",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: Some(String(\"yes\")), required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: on\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: on",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: Some(String(\"on\")), required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: true\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: true",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: Some(Bool(true)), required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: \"true\"\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: \"true\"",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: Some(String(\"true\")), required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: 1.50\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: 1.50",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: Some(Number(Number(1.5))), required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: 10\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: 10",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: Some(Number(Number(10))), required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: 0x1A\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: 0x1A",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: Some(Number(Number(26))), required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: ~\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: ~",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: None, required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: \n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: ",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: None, required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: !custom x\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: !custom x",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: Some(Tagged(TaggedValue { tag: !custom, value: String(\"x\") })), required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: '${{ github.token }}'\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: '${{ github.token }}'",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: Some(String(\"${{ github.token }}\")), required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: [a, b]\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: [a, b]",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: Some(Sequence([String(\"a\"), String(\"b\")])), required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    },
+    {
+      "input": "inputs:\n  v:\n    default: {k: v}\n    required: false\nruns:\n  using: node20\n  main: index.js\n",
+      "name": "default: {k: v}",
+      "serde_yaml": "inputs: [(\"v\", ActionInput { default: Some(Mapping(Mapping {String(\"k\"): String(\"v\")})), required: false })]\nruns: ActionRuns { using: \"node20\", main: Some(\"index.js\"), pre: None, post: None, post_if: None }"
+    }
+  ],
+  "recorded_from": "serde_yaml 0.9.34"
+}

@@ -1,0 +1,38 @@
+[package]
+name = "terraphim_merge_coordinator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Merge coordinator for Terraphim AI - coordinates code merge operations"
+documentation = "https://terraphim.ai"
+homepage = "https://terraphim.ai"
+repository = "https://github.com/terraphim/terraphim-ai"
+keywords = ["ai", "merge", "git", "coordination"]
+license = "Apache-2.0"
+readme = "../../README.md"
+
+[dependencies]
+# HTTPS clients that work without a system CA store.
+terraphim_types = { version = "=3.1.1", default-features = false, features = ["http-client"] }
+thiserror.workspace = true
+# Shared kernel-held lease primitive (#3295): project-scoped (owner,repo)
+# flock lease with no stealing and no unlinking. The legacy in-crate fs2
+# pid_lock (global /tmp path + timestamp stealing) was removed with it.
+terraphim_lockfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+tracing = { workspace = true }
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27"
+# lock_tests.rs simulates a foreign lease holder to assert no-steal semantics.
+fs4.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
+
+[[bin]]
+name = "merge-coordinator"
+path = "src/main.rs"

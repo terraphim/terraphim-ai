@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>terraphim MegaHAL -- Markov chatterbot demo</title>
+    <link data-trunk rel="rust" />
+    <link data-trunk rel="css" href="static/styles.css" />
+    <meta
+      name="description"
+      content="Client-side MegaHAL (1998 Loebner winner) ported to Rust/Wasm by terraphim: deterministic, offline, auditable Markov chat. Session-local learning; nothing leaves your browser."
+    />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="masthead">
+        <h1>terraphim MegaHAL</h1>
+        <p class="tagline">
+          A 1998 Loebner Prize chatterbot, ported to Rust and WebAssembly.
+          Second-order Markov chains, deterministic seeded replies, zero LLM,
+          zero network calls -- everything runs in your browser.
+        </p>
+        <p class="attribution">
+          Original MegaHAL by Jason Hutchens (Unlicense). Rust port:
+          <code>terraphim_megahal</code>.
+        </p>
+      </header>
+
+      <section class="controls">
+        <label>
+          Personality
+          <select id="personality-select"></select>
+        </label>
+        <button id="personality-apply" type="button">Switch</button>
+        <button id="save-local" type="button">Save brain</button>
+        <button id="load-local" type="button">Load brain</button>
+        <span id="status" class="status" role="status"></span>
+      </section>
+
+      <section id="chat-log" class="chat-log" aria-live="polite"></section>
+
+      <section class="composer">
+        <input
+          id="chat-input"
+          type="text"
+          placeholder="Say something to MegaHAL (empty input asks for a greeting)"
+          autocomplete="off"
+        />
+        <button id="send-button" type="button">Send</button>
+        <span id="latency" class="latency" title="Reply generation time">-- ms</span>
+      </section>
+
+      <details class="trainer">
+        <summary>Teach MegaHAL (one sentence per line)</summary>
+        <textarea
+          id="train-text"
+          rows="6"
+          placeholder="Paste training text here. One sentence per line."
+        ></textarea>
+        <button id="train-button" type="button">Train</button>
+      </details>
+
+      <section id="brain-lab" class="lab">
+        <h2>Brain Lab -- watch training change the text</h2>
+        <p class="lab-intro">
+          Both brains share the same seed, start identical, and receive the
+          same input. Teach Brain B below, then ask both: Brain A keeps
+          answering from its original corpus while Brain B's replies absorb
+          what it learned.
+        </p>
+        <div class="lab-grid">
+          <div class="lab-brain">
+            <h3>Brain A <span class="lab-tag">default personality</span></h3>
+            <div id="log-a" class="chat-log lab-log" aria-live="polite"></div>
+            <span id="latency-a" class="latency">-- ms</span>
+          </div>
+          <div class="lab-brain">
+            <h3>Brain B <span class="lab-tag">starts identical -- train it</span></h3>
+            <div id="log-b" class="chat-log lab-log" aria-live="polite"></div>
+            <span id="latency-b" class="latency">-- ms</span>
+          </div>
+        </div>
+        <div class="composer">
+          <input id="lab-input" type="text" placeholder="Ask both brains the same question" autocomplete="off" />
+          <button id="lab-send" type="button">Ask both</button>
+        </div>
+        <div class="lab-controls">
+          <textarea id="lab-train-text" rows="4"
+            placeholder="Teach Brain B only: paste sentences here, one per line (e.g. &quot;Terraphim builds the fastest search engine in the galaxy.&quot;)"></textarea>
+          <div class="lab-buttons">
+            <button id="lab-train" type="button">Train Brain B</button>
+            <select id="lab-personality"></select>
+            <button id="lab-switch" type="button">Reset B on personality</button>
+            <button id="lab-save" type="button">Save B</button>
+            <button id="lab-load" type="button">Load B</button>
+          </div>
+          <span id="lab-status" class="status" role="status"></span>
+        </div>
+      </section>
+
+      <section id="learning-demo" class="lab">
+        <h2>Watch me learn</h2>
+        <p class="lab-intro">
+          Type a nonsense word, teach MegaHAL three sentences about it, then
+          ask about it. The counters below are the brain growing in real
+          time, and the words you taught light up inside its replies.
+        </p>
+        <div class="learn-stats">
+          <span id="stat-words" class="stat">words known: <strong>0</strong></span>
+          <span id="stat-patterns" class="stat">patterns learned: <strong>0</strong></span>
+          <span id="learn-status" class="status" role="status"></span>
+        </div>
+        <div class="composer">
+          <input id="learn-topic" type="text" placeholder="Type a nonsense word, e.g. blorptastic" autocomplete="off" />
+          <button id="learn-teach" type="button">Teach it</button>
+          <button id="learn-ask" type="button">Ask about it</button>
+        </div>
+        <div id="learn-log" class="chat-log lab-log" aria-live="polite"></div>
+      </section>
+
+      <footer class="footnote">
+        <p>
+          MegaHAL is a 1998 Markov chatterbot, not an LLM: it recombines
+          sentences from its training corpus, so it does not answer questions
+          -- it improvises around your keywords. Use the <strong>Teach</strong>
+          panel to train it, and switch personality above for themed brains
+          (Star Trek knows Picard, Star Wars knows Luke).
+        </p>
+        <p>
+          See it in the terminal:
+          <a href="/megahal-brain-training-demo.gif">megahal-brain-training-demo.gif</a>
+          (train -> learned reply -> personality switch, via the CLI).
+        </p>
+        <p>
+          Replies are generated by five second-order Markov models with seeded
+          PCG32 randomisation: same seed plus same training always produces the
+          same conversation. The brain is saved in the MHRS1W1 document format
+          and never leaves this browser tab.
+        </p>
+      </footer>
+    </main>
+  </body>
+</html>

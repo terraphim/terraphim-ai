@@ -1,0 +1,128 @@
+[package]
+name = "terraphim_rlm"
+# Own version, not the workspace one: 2.0.0 because the `mcp` feature's API
+# moved from rmcp 0.9 types to terraphim_tools types (terraphim-ai#3633).
+version = "3.1.1"
+edition.workspace = true
+rust-version.workspace = true
+authors = ["Terraphim AI Team <team@terraphim.ai>"]
+description = "Recursive Language Model (RLM) orchestration for Terraphim AI"
+documentation = "https://terraphim.ai"
+homepage = "https://terraphim.ai"
+license = "MIT"
+repository = "https://github.com/terraphim/terraphim-ai"
+keywords = ["rlm", "llm", "code-execution", "sandbox", "ai"]
+categories = ["development-tools", "asynchronous"]
+readme = "../../README.md"
+
+[dependencies]
+# Workspace dependencies
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+ulid = { version = "1.1", features = ["serde"] }
+jiff = { version = "0.2", features = ["serde"] }
+async-trait.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+log.workspace = true
+
+# Terraphim crates — all pinned to the Gitea `terraphim` registry so that the
+# Cargo workspace `[patch.crates-io]` can collapse the transitive crates.io
+# copies (which use owned `Thesaurus`/`Role` types) onto the Gitea copies
+# (which use borrowed `&Thesaurus`).
+terraphim_service = { version = "=3.1.1", optional = true, features = ["openrouter"] }
+terraphim_config = { version = "=3.1.1", optional = true }
+terraphim_automata = { version = "=3.1.1", optional = true }
+terraphim_types = { version = "=3.1.1", optional = true }
+terraphim_rolegraph = { version = "=3.1.1", optional = true }
+terraphim_agent_supervisor = { version = "=3.1.1", optional = true }
+# Local MCP search engine. Used by the mcp_search_tools tool to look up tools
+# from a caller-supplied corpus. Gated under the `mcp` feature so it only
+# compiles when MCP is enabled.
+# `registry` is required for publishing: without it cargo resolves this against
+# crates.io, whose 0.2.0 does not match `=0.1.4`.
+# The `terraphim` registry carries 0.1.0-0.1.4.
+# Registry 0.1.4 until terraphim-ai moves to crates.io lines: the in-tree
+# crate is now its own workspace on crates.io deps (terraphim-ai#3745).
+terraphim_mcp_search = { version = "=3.1.1", optional = true }
+
+# The Firecracker executor moved to the registry-only crate
+# terraphim_rlm_firecracker (terraphim-ai#3720, decision 6): this crate goes to
+# crates.io and must not depend on fcctl-core, terraphim-firecracker or it.
+
+# Async utilities
+tokio-util = "0.7"
+futures = "0.3"
+
+# HTTP for LLM bridge
+genai = { version = "0.6.5", optional = true }
+tracing = { workspace = true, optional = true }
+hyper = { version = "1.0", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+
+# Alternative execution backends
+bollard = { version = "0.21", optional = true }
+reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+
+# MCP (Model Context Protocol). The tools are protocol-free terraphim_tools
+# `Tool`s (feature `mcp`); terraphim_mcp, the only crate importing rmcp, serves
+# them over stdio for the `terraphim_rlm mcp` subcommand (feature `mcp-server`).
+# `registry` is required for publishing, as for terraphim_mcp_search above.
+terraphim_tools = { version = "=3.1.1", default-features = false, features = ["pure"], optional = true }
+terraphim_mcp = { version = "=3.1.1", default-features = false, optional = true }
+
+# Utilities
+parking_lot = "0.12"
+dashmap = "6.1"
+tar = { version = "0.4", optional = true }
+rustix = { version = "1", features = ["fs", "process"], optional = true }
+libc = { version = "0.2", optional = true }
+# Used in auto_configure_llm to bound the 1Password CLI call so that
+# non-tty contexts (CI, agent shells) don't hang on biometric approval
+# that can never arrive. 5s is generous; op read is normally <500ms.
+wait-timeout = "0.2"
+
+# CLI
+clap = { version = "4.5", features = ["derive"], optional = true }
+env_logger = { version = "0.11", optional = true }
+
+[[bin]]
+name = "terraphim_rlm"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[[bin]]
+name = "terraphim_rlm_remote"
+path = "src/bin/terraphim_rlm_remote.rs"
+required-features = ["managed-remote"]
+
+[features]
+default = ["full"]
+full = ["llm", "kg-validation", "supervision", "llm-bridge", "docker-backend", "apple-container-backend", "e2b-backend", "mcp", "mcp-server", "cli"]
+llm = ["dep:terraphim_service", "dep:terraphim_config", "dep:reqwest", "dep:rustls", "dep:hyper", "dep:genai", "dep:tracing", "dep:terraphim_types", "terraphim_types/http-client"]
+kg-validation = ["dep:terraphim_automata", "dep:terraphim_types", "dep:terraphim_rolegraph"]
+supervision = ["dep:terraphim_agent_supervisor"]
+llm-bridge = ["dep:hyper", "dep:hyper-util"]
+docker-backend = ["dep:bollard"]
+# Apple `container` CLI backend (macOS 26 / Apple silicon at runtime).
+# Pure CLI adapter: compiles everywhere, no extra third-party dependency.
+apple-container-backend = []
+e2b-backend = ["dep:reqwest", "dep:rustls"]
+mcp = ["dep:terraphim_tools", "dep:terraphim_mcp_search", "dep:terraphim_types"]
+# `terraphim_rlm mcp`: serve the `mcp` tools over stdio through terraphim_mcp.
+mcp-server = ["mcp", "cli", "dep:terraphim_mcp"]
+cli = ["dep:clap", "dep:env_logger"]
+managed-remote = ["cli", "dep:tar", "dep:rustix", "dep:libc"]
+
+[dev-dependencies]
+tokio-test = "0.4"
+tempfile = "3.0"
+test-log = "0.2"
+ahash = "0.8"
+# Pin to the Gitea registry so dev-deps and normal deps share a canonical
+# source path (Cargo errors out on "different source paths depending on
+# the build target" otherwise).
+terraphim_config = { version = "=3.1.1" }

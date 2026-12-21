@@ -1,0 +1,15 @@
+:root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+body { margin: 0; background: Canvas; color: CanvasText; }
+main { max-width: 42rem; margin: 3rem auto; padding: 0 1.25rem; }
+header, footer, .row { display: flex; gap: .65rem; align-items: center; flex-wrap: wrap; }
+header { font-weight: 600; } h1 { font-size: 1.85rem; line-height: 1.2; }
+label { display: block; margin: .8rem 0; font-weight: 600; }
+.row label:last-child { flex: 1; min-width: 13rem; }
+input, select, textarea { box-sizing: border-box; width: 100%; margin-top: .25rem; padding: .55rem; border: 1px solid GrayText; border-radius: .35rem; font: inherit; }
+textarea { resize: vertical; } footer { margin-top: 1.2rem; }
+button { padding: .55rem .9rem; border: 1px solid GrayText; border-radius: .45rem; font: inherit; font-weight: 600; cursor: pointer; }
+button[type=submit] { background: #265b48; color: white; border-color: #265b48; }
+:focus-visible { outline: 3px solid Highlight; outline-offset: 2px; } button:disabled { opacity: .65; }
+code { user-select: all; } details { margin-top: 1.5rem; } summary { cursor: pointer; }
+button { display: inline-flex; align-items: center; gap: .4rem; }
+button svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
