@@ -2,7 +2,7 @@
 name = "terraphim_rlm"
 # Own version, not the workspace one: 2.0.0 because the `mcp` feature's API
 # moved from rmcp 0.9 types to terraphim_tools types (terraphim-ai#3633).
-version = "3.1.1"
+version = "3.1.2"
 edition.workspace = true
 rust-version.workspace = true
 authors = ["Terraphim AI Team <team@terraphim.ai>"]
@@ -32,12 +32,12 @@ log.workspace = true
 # Cargo workspace `[patch.crates-io]` can collapse the transitive crates.io
 # copies (which use owned `Thesaurus`/`Role` types) onto the Gitea copies
 # (which use borrowed `&Thesaurus`).
-terraphim_service = { version = "=3.1.1", optional = true, features = ["openrouter"] }
-terraphim_config = { version = "=3.1.1", optional = true }
-terraphim_automata = { version = "=3.1.1", optional = true }
-terraphim_types = { version = "=3.1.1", optional = true }
-terraphim_rolegraph = { version = "=3.1.1", optional = true }
-terraphim_agent_supervisor = { version = "=3.1.1", optional = true }
+terraphim_service = { version = "=3.1.2", optional = true, features = ["openrouter"] }
+terraphim_config = { version = "=3.1.2", optional = true }
+terraphim_automata = { version = "=3.1.2", optional = true }
+terraphim_types = { version = "=3.1.2", optional = true }
+terraphim_rolegraph = { version = "=3.1.2", optional = true }
+terraphim_agent_supervisor = { version = "=3.1.2", optional = true }
 # Local MCP search engine. Used by the mcp_search_tools tool to look up tools
 # from a caller-supplied corpus. Gated under the `mcp` feature so it only
 # compiles when MCP is enabled.
@@ -46,7 +46,7 @@ terraphim_agent_supervisor = { version = "=3.1.1", optional = true }
 # The `terraphim` registry carries 0.1.0-0.1.4.
 # Registry 0.1.4 until terraphim-ai moves to crates.io lines: the in-tree
 # crate is now its own workspace on crates.io deps (terraphim-ai#3745).
-terraphim_mcp_search = { version = "=3.1.1", optional = true }
+terraphim_mcp_search = { version = "=3.1.2", optional = true }
 
 # The Firecracker executor moved to the registry-only crate
 # terraphim_rlm_firecracker (terraphim-ai#3720, decision 6): this crate goes to
@@ -71,8 +71,8 @@ rustls = { workspace = true, optional = true }
 # `Tool`s (feature `mcp`); terraphim_mcp, the only crate importing rmcp, serves
 # them over stdio for the `terraphim_rlm mcp` subcommand (feature `mcp-server`).
 # `registry` is required for publishing, as for terraphim_mcp_search above.
-terraphim_tools = { version = "=3.1.1", default-features = false, features = ["pure"], optional = true }
-terraphim_mcp = { version = "=3.1.1", default-features = false, optional = true }
+terraphim_tools = { version = "=3.1.2", default-features = false, features = ["pure"], optional = true }
+terraphim_mcp = { version = "=3.1.2", default-features = false, optional = true }
 
 # Utilities
 parking_lot = "0.12"
@@ -125,4 +125,4 @@ ahash = "0.8"
 # Pin to the Gitea registry so dev-deps and normal deps share a canonical
 # source path (Cargo errors out on "different source paths depending on
 # the build target" otherwise).
-terraphim_config = { version = "=3.1.1" }
+terraphim_config = { version = "=3.1.2" }

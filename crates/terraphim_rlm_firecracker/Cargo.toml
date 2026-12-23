@@ -1,7 +1,7 @@
 [package]
 name = "terraphim_rlm_firecracker"
 # Release train 3.0.0 (terraphim-ai#3720): one version for every member.
-version = "3.1.1"
+version = "3.1.2"
 edition.workspace = true
 rust-version.workspace = true
 authors = ["Terraphim AI Team <team@terraphim.ai>"]
@@ -25,13 +25,13 @@ publish = ["terraphim"]
 # The executor trait, config, error and validator types stay in terraphim_rlm.
 # `kg-validation` provides `terraphim_rlm::validator`, which the executor's
 # constructor takes. `registry` is required for publishing to `terraphim`.
-terraphim_rlm = { version = "=3.1.1", path = "../terraphim_rlm", registry = "terraphim", default-features = false, features = ["kg-validation"] }
+terraphim_rlm = { version = "=3.1.2", path = "../terraphim_rlm", registry = "terraphim", default-features = false, features = ["kg-validation"] }
 
 # Firecracker-rust core for VM and snapshot management, published to the
 # private `terraphim` registry from terraphim/firecracker-rust (terraphim-ai#3601).
-fcctl-core = { version = "=3.1.1", registry = "terraphim" }
+fcctl-core = { version = "=3.1.2", registry = "terraphim" }
 # The in-tree train member, published to the `terraphim` registry.
-terraphim-firecracker = { path = "../../terraphim_firecracker", version = "=3.1.1", registry = "terraphim" }
+terraphim-firecracker = { path = "../../terraphim_firecracker", version = "=3.1.2", registry = "terraphim" }
 
 async-trait.workspace = true
 log.workspace = true

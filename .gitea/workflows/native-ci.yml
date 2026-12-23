@@ -73,11 +73,11 @@ jobs:
       # runner already resolves both registries online, so the resolver issue
       # above no longer applies; the --offline steps below stay unchanged.
       - run: CARGO_HTTP_TIMEOUT=600 CARGO_NET_RETRY=5 cargo fetch --locked
-      # Release train (on train-3.1 without --release, which refuses the branch-only patches): every train crate at the train version, exact
+      # Release train 3.0.0: every train crate at the train version, exact
       # requirements between train crates, no unused patches, checked against
       # terraphim-release-train's release-train.toml at a pinned revision
       # (Refs #3720). Online: it clones release-train and builds train-check.
-      - run: bash ./scripts/train-check.sh
+      - run: bash ./scripts/train-check.sh --release
       # Deliberate scope: the workspace `--lib` command remains the stable baseline.
       # Targeted package-default runner/companion commands close known deterministic contract gaps.
       # Broad workspace `--all-targets` remains excluded from this merge gate (Refs #3222).

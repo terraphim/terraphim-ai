@@ -137,7 +137,7 @@ services:
   s3:
     image: minio
     ports:
-      - "100.106.66.7:9000:9000"
+      - "100.64.0.1:9000:9000"
 YAML
 assert_exit 0 "private-IP-prefixed port -> exit 0" "$T3"
 

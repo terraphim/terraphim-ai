@@ -28,9 +28,9 @@ reqwest = { workspace = true }
 rustls = { workspace = true }
 
 # Terraphim crates for testing
-terraphim_config = { version = "=3.1.1" }
-terraphim_types = { version = "=3.1.1", features = ["http-client"] }
-terraphim_server = { version = "=3.1.1", path = "../../terraphim_server" }
+terraphim_config = { version = "=3.1.2" }
+terraphim_types = { version = "=3.1.2", features = ["http-client"] }
+terraphim_server = { version = "=3.1.2", path = "../../terraphim_server" }
 
 # Configuration and CLI
 clap = { version = "4.0", features = ["derive", "env"] }
@@ -66,7 +66,7 @@ term_size = "0.3"
  os_info = "3.0"
  rustc_version = "0.4"
  # YAML with serde_yaml 0.9 semantics and no unsafe-libyaml (#3678).
- terraphim_yaml = { version = "=3.1.1" }
+ terraphim_yaml = { version = "=3.1.2" }
 
  # Desktop UI testing dependencies
  image = "0.24"

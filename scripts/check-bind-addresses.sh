@@ -98,7 +98,7 @@ COMPOSE_NAMES = (
 DOCKERFILE_PREFIX = "Dockerfile"
 
 # A port mapping like "8000:8000" or "80:80" (no host-IP prefix) binds 0.0.0.0.
-# A prefixed mapping "127.0.0.1:8000:8000" or "100.106.66.7:8333:8333" is safe.
+# A prefixed mapping "127.0.0.1:8000:8000" or "100.64.0.1:8333:8333" is safe.
 # We match the docker-compose list-item form: optional quote, optional ip:,
 # then port:port or port.
 UNPREFIXED_PORT = re.compile(

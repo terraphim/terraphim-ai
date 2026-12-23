@@ -163,7 +163,7 @@ git push private private_tf
 
 #### "Sensitive keyword found"
 ```bash
-✗ Sensitive keyword 'client-name' found in file changes
+✗ Sensitive keyword 'clientapp' found in file changes
 Remove sensitive content before pushing to public remote.
 ```
 

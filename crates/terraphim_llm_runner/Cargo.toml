@@ -13,7 +13,7 @@ readme = "../../README.md"
 
 [dependencies]
 thiserror.workspace = true
-terraphim_rlm = { version = "=3.1.1", path = "../terraphim_rlm", default-features = false, features = ["llm", "kg-validation", "docker-backend"] }
+terraphim_rlm = { version = "=3.1.2", path = "../terraphim_rlm", default-features = false, features = ["llm", "kg-validation", "docker-backend"] }
 
 [dev-dependencies]
 serde.workspace = true

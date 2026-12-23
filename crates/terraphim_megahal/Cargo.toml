@@ -32,7 +32,7 @@ persistence = ["dep:terraphim_persistence", "dep:async-trait"]
 [dependencies]
 # path for the workspace; version+registry so the crate publishes to the
 # internal terraphim registry.
-terraphim_sooth = { path = "../terraphim_sooth", version = "=3.1.1" }
+terraphim_sooth = { path = "../terraphim_sooth", version = "=3.1.2" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -40,8 +40,8 @@ thiserror = { workspace = true }
 rand_core = { version = "0.10", default-features = false }
 # Resolved through the workspace's [patch.crates-io] onto the terraphim
 # registry (1.21.0 automata / =1.20.2 persistence).
-terraphim_automata = { version = "=3.1.1", optional = true }
-terraphim_persistence = { version = "=3.1.1", optional = true }
+terraphim_automata = { version = "=3.1.2", optional = true }
+terraphim_persistence = { version = "=3.1.2", optional = true }
 terraphim_types = { workspace = true, optional = true }
 async-trait = { version = "0.1", optional = true }
 

@@ -9,6 +9,7 @@ Workspace-active members from `cargo metadata` count: **49** (includes `crates/t
 | # | Path | Comment | Classification | Rationale |
 |---|------|---------|----------------|-----------|
 | 1 | `crates/terraphim_agent_application` | "Experimental crates" | **deferred** | Experimental; await graduation. Re-evaluate at Phase 2 §13 topology decision. |
+| 2 | `crates/terraphim_clientapp` | "Experimental crates" | **deferred** | Experimental; await graduation. |
 | 3 | `crates/terraphim_automata_py` | listed TWICE in exclude block (Cargo.toml ll. 4 & 8) — first as "Experimental", second as "Python bindings" | **awaiting-graduation** + housekeeping fix | Real classification is Python binding; needs `maturin develop`. **Action: dedupe the entry in Cargo.toml** as part of Stage A housekeeping. |
 | 4 | `crates/terraphim_rolegraph_py` | "Python bindings (need `maturin develop`)" | **awaiting-graduation** | Python binding; lifecycle differs from Rust crates; may move to its own repo when split alongside any future Rust-FFI strategy. |
 | 5 | `desktop/src-tauri` | "Desktop built separately via Tauri CLI" | **already-extracted** | Lives in `terraphim-ai-desktop` repo per `docs-internal/reports/desktop-extraction-crate-architecture-review-2026-02-25.md`. |

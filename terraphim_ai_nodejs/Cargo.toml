@@ -20,13 +20,13 @@ crate-type = ["cdylib"]
 napi = { version = "3.8.3", default-features = false, features = ["napi8", "tokio_rt"] }
 napi-derive = "3.5.2"
 serde_json = { workspace = true }
-terraphim_automata = { version = "=3.1.1", default-features = false }
-terraphim_service = { version = "=3.1.1" }
-terraphim_config = { version = "=3.1.1", default-features = false }
-terraphim_persistence = { version = "=3.1.1" }
-terraphim_settings = { version = "=3.1.1" }
-terraphim_types = { version = "=3.1.1", default-features = false }
-terraphim_rolegraph = { version = "=3.1.1" }
+terraphim_automata = { version = "=3.1.2", default-features = false }
+terraphim_service = { version = "=3.1.2" }
+terraphim_config = { version = "=3.1.2", default-features = false }
+terraphim_persistence = { version = "=3.1.2" }
+terraphim_settings = { version = "=3.1.2" }
+terraphim_types = { version = "=3.1.2", default-features = false }
+terraphim_rolegraph = { version = "=3.1.2" }
 anyhow = { workspace = true }
 tokio = { workspace = true }
 ahash = "0.8.12"

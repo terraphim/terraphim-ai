@@ -304,7 +304,7 @@ Throughout all user interactions, maintain three key files:
 For comprehensive project knowledge, patterns, and best practices, refer to:
 - **`.docs/agents_instructions.json`**: Machine-readable consolidated instructions combining all knowledge from memories, lessons learned, and scratchpad
   - Contains project context, status, and active features
-  - Critical lessons on deployment patterns, UI development, security, and Rust development
+  - Critical lessons on deployment patterns, UI development, security, Rust development, and ClientApp
   - Complete architecture overview with all crates and components
   - Development commands and workflows
   - Best practices for Rust, frontend, deployment, testing, and security

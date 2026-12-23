@@ -13,7 +13,7 @@ readme = "../../README.md"
 
 [dependencies]
 # HTTPS clients that work without a system CA store.
-terraphim_types = { version = "=3.1.1", default-features = false, features = ["http-client"] }
+terraphim_types = { version = "=3.1.2", default-features = false, features = ["http-client"] }
 thiserror.workspace = true
 # Shared kernel-held lease primitive (#3295): project-scoped (owner,repo)
 # flock lease with no stealing and no unlinking. The legacy in-crate fs2

@@ -2,7 +2,7 @@
 name = "terraphim_lsp"
 # This crate owns the consolidated terraphim-lsp package name. Keep its
 # release version independent of the wider workspace.
-version = "3.1.1"
+version = "3.1.2"
 edition.workspace = true
 rust-version.workspace = true
 authors = ["Terraphim Team <team@terraphim.ai>"]
@@ -16,10 +16,10 @@ readme = "README.md"
 
 [dependencies]
 same-file = "1.0.6"
-terraphim_negative_contribution = { version = "=3.1.1" }
+terraphim_negative_contribution = { version = "=3.1.2" }
 # Pure analysis core (also consumed in-process by terraphim-editor as WASM).
-terraphim_lsp_core = { version = "=3.1.1" }
-terraphim_types = { version = "=3.1.1" }
+terraphim_lsp_core = { version = "=3.1.2" }
+terraphim_types = { version = "=3.1.2" }
 tower-lsp = "0.20"
 tokio = { workspace = true }
 # The `Service` trait for the exit watcher; the util features are for tests.
@@ -34,7 +34,7 @@ tempfile = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 futures = "0.3"
 # Reads back the blocks the add-alternative command writes.
-terraphim_alternatives = { version = "=3.1.1" }
+terraphim_alternatives = { version = "=3.1.2" }
 criterion = "0.8"
 
 [[bench]]

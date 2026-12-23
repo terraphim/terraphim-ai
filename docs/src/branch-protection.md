@@ -73,7 +73,7 @@ The hook scans commit messages for private markers:
 **Sensitive Keywords Detected:**
 - `customer_api_key`, `client_secret`, `private_key_prod`
 - `internal_endpoint`, `zestic.*api`, `customer.*password`
-- `client-name`, `private.*cloud`, `internal.*api`
+- `clientapp`, `private.*cloud`, `internal.*api`
 
 **File Pattern Validation:**
 - Uses `.gitprivateignore` file for custom patterns
@@ -199,7 +199,7 @@ git push private private_tf
 
 #### "Sensitive keyword found"
 ```bash
-✗ Sensitive keyword 'client-name' found in file changes
+✗ Sensitive keyword 'clientapp' found in file changes
 Remove sensitive content before pushing to public remote.
 ```
 
@@ -295,7 +295,7 @@ sensitive_keywords=(
     "internal_endpoint"
     "zestic.*api"
     "customer.*password"
-    "client-name"
+    "clientapp"
     "private.*cloud"
     "internal.*api"
     # Add your custom keywords here

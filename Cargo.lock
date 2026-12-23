@@ -1925,8 +1925,9 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "fcctl-core"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/firecracker-rust?branch=train-3.1#8c0c35eb5c99a537ed06325341e3340554b56075"
+version = "3.1.2"
+source = "sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"
+checksum = "96fff8eb1625d2f07855b4e34a37882b2b536627b79fe755e2e5751d4729fa40"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2420,8 +2421,9 @@ dependencies = [
 
 [[package]]
 name = "grepapp_haystack"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-service?branch=train-3.1#cf9ea59e5166f7f1c43e808403b2ec51d684d58b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaeba1e37fc6932daf69eb09aa3c1d1b965306b554beee39aa102e1778237826"
 dependencies = [
  "anyhow",
  "haystack_core",
@@ -2542,8 +2544,9 @@ dependencies = [
 
 [[package]]
 name = "haystack_core"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-service?branch=train-3.1#cf9ea59e5166f7f1c43e808403b2ec51d684d58b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a340299cd1d797c22b2856b49a30beba7f333020496823e1bb0e5d0ab5d1e8cf"
 dependencies = [
  "terraphim_types",
 ]
@@ -6513,7 +6516,7 @@ checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
 
 [[package]]
 name = "terraphim-firecracker"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6551,8 +6554,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim-markdown-parser"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-core?branch=train-3.1#4668333d4bd6325b571795ddfea6179683847db2"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "55821f880e8d8ad9a921f7b45fc8734263eb2cc0f9da1cc02411f5e868640e42"
 dependencies = [
  "markdown",
  "serde",
@@ -6563,8 +6567,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim-protocol-core"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/agent-communication-protocol?branch=train-3.1#9afdfadfb10727359113fa4eb1042c5d1468a7b0"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "132975f1f91f742125b519d287d93bdbcdf112a8657314b1cfbb87c078436160"
 dependencies = [
  "chrono",
  "serde",
@@ -6576,8 +6581,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim-protocol-engine-events"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/agent-communication-protocol?branch=train-3.1#9afdfadfb10727359113fa4eb1042c5d1468a7b0"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a53532c0365146083cf487a1ec3fb396dcc8706fff1eee9fdbefa149eeaa5a8"
 dependencies = [
  "serde",
  "terraphim-protocol-core",
@@ -6585,8 +6591,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim-session-analyzer"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-service?branch=train-3.1#cf9ea59e5166f7f1c43e808403b2ec51d684d58b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c5484c1aa2254dcd0c5d5c8588c37fb22c1dcf39ebce8a31373397dad7a32f8"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -6618,8 +6625,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_agent_evolution"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-agents?branch=train-3.1#4516a8f25c6435958b9e3fcea33d46687c14a85b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c183aba28383ccc211b4e874bdbe837c87f511f5bc5789f5626a4591c8b192a7"
 dependencies = [
  "async-trait",
  "chrono",
@@ -6637,8 +6645,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_agent_messaging"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-agents?branch=train-3.1#4516a8f25c6435958b9e3fcea33d46687c14a85b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9abd364cf693b7273e48040cd3b39c65c2783075931eb12e5a1f14d2909110a"
 dependencies = [
  "ahash",
  "async-trait",
@@ -6657,8 +6666,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_agent_registry"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-agents?branch=train-3.1#4516a8f25c6435958b9e3fcea33d46687c14a85b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25bfd2cc70d8323c0c786714129e94af8c90ec9a546ba4f33cdca9698c7af447"
 dependencies = [
  "ahash",
  "async-trait",
@@ -6680,8 +6690,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_agent_supervisor"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-agents?branch=train-3.1#4516a8f25c6435958b9e3fcea33d46687c14a85b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "328cd3e555e8092a48759319cad69792ce7455dc6c820faa8a1b776fcc06425b"
 dependencies = [
  "ahash",
  "async-trait",
@@ -6699,7 +6710,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_ai_nodejs"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "ahash",
  "anyhow",
@@ -6721,8 +6732,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_alternatives"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-editor?branch=train-3.1#1fe4c6a163f829a437659c443a86c90c0c3ea720"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab2891a5c3805a972ed307ae6d77e28ffadd706b8aa471abb80fae4c94b2611b"
 dependencies = [
  "serde",
  "serde_json",
@@ -6734,8 +6746,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_automata"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-core?branch=train-3.1#4668333d4bd6325b571795ddfea6179683847db2"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b13a7b26de353a92010c6b0806b373b15619e59aea98d2a8732c7067ca6aa7c"
 dependencies = [
  "ahash",
  "aho-corasick",
@@ -6787,8 +6800,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_ccusage"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-service?branch=train-3.1#cf9ea59e5166f7f1c43e808403b2ec51d684d58b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7361630e8e7387e9c7ccd14cd5fcdcd4174a62945b9361adf2954155b813eb97"
 dependencies = [
  "chrono",
  "serde",
@@ -6801,8 +6815,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_config"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-config-persistence?branch=train-3.1#ea2b97c9429039620a2e7690bf028bf64ae733c3"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86d7c1ca845f2b8f9b4a2b4d023208b6c28d741de092d39d996c7122a890ecfb"
 dependencies = [
  "ahash",
  "anyhow",
@@ -6832,7 +6847,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_dsm"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -6848,7 +6863,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_engine_events"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "serde_json",
  "terraphim-protocol-core",
@@ -6857,7 +6872,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_eval_check"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "clap",
  "serde",
@@ -6867,8 +6882,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_file_search"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-service?branch=train-3.1#cf9ea59e5166f7f1c43e808403b2ec51d684d58b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3451d53b74f1cf22110664d0b4282872738d56622391f0a6dc53179e050bf6a5"
 dependencies = [
  "ahash",
  "fff-search",
@@ -6937,8 +6953,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_hooks"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-clients?branch=train-3.1#44233023eeedcd038d0d8d043596a6bf06f94799"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb5d779d85d0f62715aaec4a89d1720728a707e26a615e60527f3d3702f04db4"
 dependencies = [
  "dirs 5.0.1",
  "serde",
@@ -6950,8 +6967,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_lab"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-editor?branch=train-3.1#1fe4c6a163f829a437659c443a86c90c0c3ea720"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f962226e51a9ff9f13dc824bded8fd74e598fcbb2bb40bedb2f12a05abf1d344"
 dependencies = [
  "ahash",
  "markdown",
@@ -6965,7 +6983,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_llm_runner"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -6978,8 +6996,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_lockfile"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-agents?branch=train-3.1#4516a8f25c6435958b9e3fcea33d46687c14a85b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc6a7a26a458867c4a6f6abcfa8aba81739c1f74831fa0458ecd8036da1eab47"
 dependencies = [
  "fs4",
  "thiserror 1.0.69",
@@ -6988,7 +7007,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_lsp"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "criterion",
  "env_logger",
@@ -7009,8 +7028,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_lsp_core"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-editor?branch=train-3.1#1fe4c6a163f829a437659c443a86c90c0c3ea720"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60d2e6c6fcc33d5cdc958f22e872e05c9546f061d1edb55db185e655f2008bfb"
 dependencies = [
  "serde",
  "serde_json",
@@ -7023,8 +7043,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_mcp"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-clients?branch=train-3.1#44233023eeedcd038d0d8d043596a6bf06f94799"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "839740155d2a8cb01c6b3519689d7e7be4b141dfcba0dbe65164940ba1bdd0c5"
 dependencies = [
  "async-trait",
  "axum",
@@ -7048,8 +7069,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_mcp_search"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-mcp-search?branch=train-3.1#940a1d4356d4d23c2a0ba29ade73b585dbf5fc2d"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9dfea7fcb2a85613ec37a6d73a7b05d6d21bfe18d8c23992d55892c30e27a7ad"
 dependencies = [
  "serde",
  "serde_json",
@@ -7059,7 +7081,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_megahal"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "async-trait",
  "rand_core 0.10.1",
@@ -7076,7 +7098,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_megahal_wasm"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
@@ -7092,7 +7114,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_merge_coordinator"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "chrono",
  "fs4",
@@ -7110,8 +7132,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_middleware"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-service?branch=train-3.1#cf9ea59e5166f7f1c43e808403b2ec51d684d58b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca8c63a745da39df0fd3cf2babc88d6eabef7d42a3d3df0d9ba07e6c5758917d"
 dependencies = [
  "ahash",
  "async-trait",
@@ -7143,8 +7166,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_multi_agent"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-agents?branch=train-3.1#4516a8f25c6435958b9e3fcea33d46687c14a85b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d2d3111d67dfa591bae3519c38be8d094b715abde36e1a9df259a334e262fcb"
 dependencies = [
  "ahash",
  "anyhow",
@@ -7175,8 +7199,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_negative_contribution"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-clients?branch=train-3.1#44233023eeedcd038d0d8d043596a6bf06f94799"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7ca2181d89e072c9e47bea754f590441ebee28b559c5c9b8edb17da491d665c"
 dependencies = [
  "log",
  "terraphim_automata",
@@ -7185,8 +7210,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_orchestrator"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-agents?branch=train-3.1#4516a8f25c6435958b9e3fcea33d46687c14a85b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c6bb79cae7b64479170abcb96417248dc82c32251bf57a6b9a52bcc14e96665"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7231,8 +7257,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_persistence"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-config-persistence?branch=train-3.1#ea2b97c9429039620a2e7690bf028bf64ae733c3"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "248b33e2eeabf077007323f3dabbfe90622a5c94560f52d123a66fd6ed386f1d"
 dependencies = [
  "async-once-cell",
  "async-trait",
@@ -7251,7 +7278,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_platform_runtime"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "async-trait",
  "jiff 0.2.35",
@@ -7263,7 +7290,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_rlm"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "ahash",
  "anyhow",
@@ -7309,7 +7336,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_rlm_firecracker"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "async-trait",
  "fcctl-core",
@@ -7323,8 +7350,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_rolegraph"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-core?branch=train-3.1#4668333d4bd6325b571795ddfea6179683847db2"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc714d9d58132d86bc2383422ca2465c7e015bcbca401f2f49cb04669faa7003"
 dependencies = [
  "ahash",
  "aho-corasick",
@@ -7346,8 +7374,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_rolegraph_core"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-core?branch=train-3.1#4668333d4bd6325b571795ddfea6179683847db2"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc9217f858e25991e2819e26f478dacceaff5d3938b69f7fd0dcb0c667c858c4"
 dependencies = [
  "ahash",
  "serde",
@@ -7358,8 +7387,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_router"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-service?branch=train-3.1#cf9ea59e5166f7f1c43e808403b2ec51d684d58b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e0f54f359ee41fe4f51d3b25e8c2044d96d5ab00cb7a30bec03aa5b0f6080f4"
 dependencies = [
  "async-trait",
  "chrono",
@@ -7375,7 +7405,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_server"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "ahash",
  "anyhow",
@@ -7425,8 +7455,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_service"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-service?branch=train-3.1#cf9ea59e5166f7f1c43e808403b2ec51d684d58b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0cd794b279a0c58e1641a3743b97964019c70044ede0cf83d06de58e259964c"
 dependencies = [
  "ahash",
  "async-trait",
@@ -7457,8 +7488,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_sessions"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-clients?branch=train-3.1#44233023eeedcd038d0d8d043596a6bf06f94799"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "574012eb50aac2847a8ba037ee75b36906ec9b2b26c97d3b5379005a65667d49"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7483,8 +7515,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_settings"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-config-persistence?branch=train-3.1#ea2b97c9429039620a2e7690bf028bf64ae733c3"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3fe09646d8d25e5cf6cbb4cdcc3adb5e5471aec4f8c55413209fc16533ca2af"
 dependencies = [
  "directories",
  "log",
@@ -7496,7 +7529,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_sooth"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "rand_core 0.10.1",
  "rand_pcg",
@@ -7507,8 +7540,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_spawner"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-service?branch=train-3.1#cf9ea59e5166f7f1c43e808403b2ec51d684d58b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73c168bad0d713f4db25df37f1076ccfa92d037ec749e8684fa458d03b684b02"
 dependencies = [
  "chrono",
  "nix 0.27.1",
@@ -7525,21 +7559,24 @@ dependencies = [
 
 [[package]]
 name = "terraphim_store"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-config-persistence?branch=train-3.1#ea2b97c9429039620a2e7690bf028bf64ae733c3"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da5e749705d3a1c16ef6398ba88499a96d5d861e4faf76fd57ed98a8493afd75"
 dependencies = [
  "terraphim_store_core",
 ]
 
 [[package]]
 name = "terraphim_store_core"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-config-persistence?branch=train-3.1#ea2b97c9429039620a2e7690bf028bf64ae733c3"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec45c97acff0d1d4fef2a98a5441372e70338c36f7007cf5790d36387e03db30"
 
 [[package]]
 name = "terraphim_tools"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-clients?branch=train-3.1#44233023eeedcd038d0d8d043596a6bf06f94799"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4647b4c3ec8e1582fd2eae4e371a8b47fa5bd9e5df09edc5040b7051d0d975b"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -7565,8 +7602,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_tracker"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-agents?branch=train-3.1#4516a8f25c6435958b9e3fcea33d46687c14a85b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "651830c9ee901ad1449c8a086f4be73c4561910ed3966e3a7d0cb37fa6e83d49"
 dependencies = [
  "async-trait",
  "jiff 0.2.35",
@@ -7582,8 +7620,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_types"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-core?branch=train-3.1#4668333d4bd6325b571795ddfea6179683847db2"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac545fb700df46b604e1114b14dc3eeb57ac43888bca652b0e460528ca098769"
 dependencies = [
  "ahash",
  "anyhow",
@@ -7604,7 +7643,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_ui_core"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "proptest",
  "serde",
@@ -7615,8 +7654,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_update"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-clients?branch=train-3.1#44233023eeedcd038d0d8d043596a6bf06f94799"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5dfb6651845e5b12da1f6777655f124e5cd735552c74b69cd1f8b3334112982e"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -7643,8 +7683,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_usage"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-service?branch=train-3.1#cf9ea59e5166f7f1c43e808403b2ec51d684d58b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8351e483c01a46b8ca2b4d247257eb740fbf7b2358e91a5fff3e6d0a0061fccc"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7667,7 +7708,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_validation"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "ahash",
  "anyhow",
@@ -7733,7 +7774,7 @@ dependencies = [
 
 [[package]]
 name = "terraphim_workspace"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "jiff 0.2.35",
  "serde",
@@ -7746,8 +7787,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_yaml"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-core?branch=train-3.1#4668333d4bd6325b571795ddfea6179683847db2"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc37df70ffaeb4ea081e2e7df9cb4cdea453007ddcc5749424c57fb5b0f33b58"
 dependencies = [
  "indexmap 2.14.1",
  "saphyr",

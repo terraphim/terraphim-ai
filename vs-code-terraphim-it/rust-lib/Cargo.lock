@@ -529,8 +529,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim-markdown-parser"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-core?branch=train-3.1#4668333d4bd6325b571795ddfea6179683847db2"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "55821f880e8d8ad9a921f7b45fc8734263eb2cc0f9da1cc02411f5e868640e42"
 dependencies = [
  "markdown",
  "serde",
@@ -541,8 +542,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_automata"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-core?branch=train-3.1#4668333d4bd6325b571795ddfea6179683847db2"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b13a7b26de353a92010c6b0806b373b15619e59aea98d2a8732c7067ca6aa7c"
 dependencies = [
  "ahash",
  "aho-corasick",
@@ -570,8 +572,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_types"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-core?branch=train-3.1#4668333d4bd6325b571795ddfea6179683847db2"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac545fb700df46b604e1114b14dc3eeb57ac43888bca652b0e460528ca098769"
 dependencies = [
  "ahash",
  "anyhow",

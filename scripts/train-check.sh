@@ -4,7 +4,7 @@
 # main passes --release: no [patch] for train crates is allowed there.
 set -euo pipefail
 REPO_NAME="terraphim-ai"
-RT_REV="${TRAIN_REV:-631edb0803309d6f57d367d7dcc90a3b94c3ecfc}"
+RT_REV="${TRAIN_REV:-99f00693261e5a05d1c2ae970f03275366704d6d}"
 dir="$(mktemp -d "${TMPDIR:-/tmp}/release-train.XXXXXX")"
 trap 'rm -rf "$dir"' EXIT
 git clone -q https://git.terraphim.cloud/terraphim/terraphim-release-train.git "$dir"

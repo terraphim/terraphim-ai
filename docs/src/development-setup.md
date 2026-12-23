@@ -116,7 +116,7 @@ experimental/new-algorithm
 
 #### Content Validation
 - **Commit message scanning**: Blocks `[PRIVATE]`, `[INTERNAL]`, `private:`, etc.
-- **Sensitive keyword detection**: Scans for `client-name`, `private.*cloud`, etc.
+- **Sensitive keyword detection**: Scans for `clientapp`, `private.*cloud`, etc.
 - **File pattern validation**: Uses `.gitprivateignore` for custom patterns
 
 ### Working with Private Code
@@ -166,7 +166,7 @@ git push private private_tf
 
 #### "Sensitive keyword found" Error
 ```bash
-✗ Sensitive keyword 'client-name' found in file changes
+✗ Sensitive keyword 'clientapp' found in file changes
 Remove sensitive content before pushing to public remote.
 ```
 

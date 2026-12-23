@@ -25,7 +25,7 @@ thiserror = "1.0"
 
 # YAML parsing (same version used across workspace)
 # Workflow front matter with serde_yaml 0.9 semantics and no unsafe-libyaml (#3678).
-terraphim_yaml = { version = "=3.1.1" }
+terraphim_yaml = { version = "=3.1.2" }
 
 # Liquid-compatible template rendering
 liquid = "0.26"
@@ -44,7 +44,7 @@ anyhow = "1"
 nix = { version = "0.27", features = ["process", "signal"] }
 
 # Issue tracker abstraction
-terraphim_tracker = { version = "=3.1.1" }
+terraphim_tracker = { version = "=3.1.2" }
 
 # File watching (for WORKFLOW.md hot-reload)
 notify = { version = "6.1", optional = true }
@@ -65,11 +65,3 @@ tempfile = "3.8"
 [[bin]]
 name = "symphony"
 path = "bin/symphony.rs"
-
-[patch.crates-io]
-# Branch-only (train-3.1): lower-layer train crates at 3.1.1, before they
-# publish. Removed in the release merge to main; train-check --release
-# enforces it.
-terraphim_tracker = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
-terraphim_yaml = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
-terraphim_types = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }

@@ -28,12 +28,12 @@ fault-injection = []
 
 [dependencies]
 # HTTPS clients that work without a system CA store.
-terraphim_types = { version = "=3.1.1", default-features = false, features = ["http-client"] }
+terraphim_types = { version = "=3.1.2", default-features = false, features = ["http-client"] }
 tokio = { workspace = true, features = ["full"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 # Workflow and action YAML with serde_yaml 0.9 semantics and no unsafe-libyaml (#3678).
-terraphim_yaml = { version = "=3.1.1" }
+terraphim_yaml = { version = "=3.1.2" }
 async-trait = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }

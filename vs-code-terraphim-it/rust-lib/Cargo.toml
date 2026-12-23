@@ -8,18 +8,10 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 wasm-bindgen = "=0.2.114"
-terraphim_automata = { version = "=3.1.1", default-features = false }
+terraphim_automata = { version = "=3.1.2", default-features = false }
 
 [workspace]
 resolver = "2"
 
 [package.metadata.wasm-pack.profile.release]
 wasm-opt = false
-
-[patch.crates-io]
-# Branch-only (train-3.1): lower-layer train crates at 3.1.1, before they
-# publish. Removed in the release merge to main; train-check --release
-# enforces it.
-terraphim_types = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
-terraphim-markdown-parser = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
-terraphim_automata = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }

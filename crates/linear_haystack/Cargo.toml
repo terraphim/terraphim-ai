@@ -13,8 +13,8 @@ license = "Apache-2.0"
 readme = "../../README.md"
 
 [dependencies]
-haystack_core           = { version = "=3.1.1" }
-terraphim_types         = { version = "=3.1.1", features = ["http-client"] }
+haystack_core           = { version = "=3.1.2" }
+terraphim_types         = { version = "=3.1.2", features = ["http-client"] }
 # terraphim-linear-auth is the shared API-key resolver. Originally a path dep
 # on ../../../terraphim-linear/crates/terraphim-linear-auth, but that crate
 # isn't always present in the runner's filesystem (FC VMs, container

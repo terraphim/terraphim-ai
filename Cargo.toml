@@ -54,7 +54,7 @@ exclude = [
 default-members = ["terraphim_server"]
 
 [workspace.package]
-version = "3.1.1"
+version = "3.1.2"
 edition = "2024"
 rust-version = "1.91"
 authors = ["Terraphim Team <team@terraphim.ai>"]
@@ -90,7 +90,7 @@ tempfile = "3.27"
 # terraphim_orchestrator and terraphim_merge_coordinator (#3295).
 # The canonical crate is owned by terraphim-agents and consumed from
 # crates.io; this repository's former path copy was reconciled into it (#3720).
-terraphim_lockfile = "=3.1.1"
+terraphim_lockfile = "=3.1.2"
 
 # Workspace rustls configuration with aws-lc-rs + prefer-post-quantum so every
 # binary target prefers X25519MLKEM768 (terraphim-ai#3721).
@@ -100,53 +100,9 @@ rustls-webpki = "0.103.17"
 # LLM Router integration
 
 # terraphim-core types (provider convention: `provider: String`, mirrors `terraphim_types::llm_usage`)
-terraphim_types = { version = "=3.1.1" }
+terraphim_types = { version = "=3.1.2" }
 
 [patch.crates-io]
-# Branch-only (train-3.1): lower-layer train crates at 3.1.1, before they
-# publish. Removed in the release merge to main; train-check --release
-# enforces it.
-terraphim_types = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
-terraphim-markdown-parser = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
-terraphim_automata = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
-terraphim_rolegraph = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
-terraphim_rolegraph_core = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
-terraphim_config = { git = "https://git.terraphim.cloud/terraphim/terraphim-config-persistence", branch = "train-3.1" }
-terraphim_persistence = { git = "https://git.terraphim.cloud/terraphim/terraphim-config-persistence", branch = "train-3.1" }
-terraphim_settings = { git = "https://git.terraphim.cloud/terraphim/terraphim-config-persistence", branch = "train-3.1" }
-terraphim_store_core = { git = "https://git.terraphim.cloud/terraphim/terraphim-config-persistence", branch = "train-3.1" }
-terraphim_store = { git = "https://git.terraphim.cloud/terraphim/terraphim-config-persistence", branch = "train-3.1" }
-terraphim_service = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
-terraphim_middleware = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
-grepapp_haystack = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
-haystack_core = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
-terraphim-session-analyzer = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
-terraphim_file_search = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
-terraphim_router = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
-terraphim_spawner = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
-terraphim_usage = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
-terraphim_ccusage = { git = "https://git.terraphim.cloud/terraphim/terraphim-service", branch = "train-3.1" }
-terraphim_multi_agent = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
-terraphim_agent_evolution = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
-terraphim_agent_registry = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
-terraphim_agent_messaging = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
-terraphim_agent_supervisor = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
-terraphim_tracker = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
-terraphim_orchestrator = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
-terraphim_lockfile = { git = "https://git.terraphim.cloud/terraphim/terraphim-agents", branch = "train-3.1" }
-terraphim_hooks = { git = "https://git.terraphim.cloud/terraphim/terraphim-clients", branch = "train-3.1" }
-terraphim_update = { git = "https://git.terraphim.cloud/terraphim/terraphim-clients", branch = "train-3.1" }
-terraphim_sessions = { git = "https://git.terraphim.cloud/terraphim/terraphim-clients", branch = "train-3.1" }
-terraphim_negative_contribution = { git = "https://git.terraphim.cloud/terraphim/terraphim-clients", branch = "train-3.1" }
-terraphim_mcp = { git = "https://git.terraphim.cloud/terraphim/terraphim-clients", branch = "train-3.1" }
-terraphim_tools = { git = "https://git.terraphim.cloud/terraphim/terraphim-clients", branch = "train-3.1" }
-terraphim_lsp_core = { git = "https://git.terraphim.cloud/terraphim/terraphim-editor", branch = "train-3.1" }
-terraphim_mcp_search = { git = "https://git.terraphim.cloud/terraphim/terraphim-mcp-search", branch = "train-3.1" }
-terraphim_alternatives = { git = "https://git.terraphim.cloud/terraphim/terraphim-editor", branch = "train-3.1" }
-terraphim_lab = { git = "https://git.terraphim.cloud/terraphim/terraphim-editor", branch = "train-3.1" }
-terraphim_yaml = { git = "https://git.terraphim.cloud/terraphim/terraphim-core", branch = "train-3.1" }
-terraphim-protocol-core = { git = "https://git.terraphim.cloud/terraphim/agent-communication-protocol", branch = "train-3.1" }
-terraphim-protocol-engine-events = { git = "https://git.terraphim.cloud/terraphim/agent-communication-protocol", branch = "train-3.1" }
 # genai patch temporarily disabled to test crates.io 0.6.0 compatibility for v1.20.0 publish chain.
 # genai = { git = "https://github.com/terraphim/rust-genai.git", branch = "merge-upstream-20251103" }
 
@@ -177,9 +133,3 @@ inherits = "release"
 lto = "thin"
 codegen-units = 8
 strip = "symbols"
-
-[patch."sparse+https://git.terraphim.cloud/api/packages/terraphim/cargo/"]
-# Branch-only (train-3.1): lower-layer train crates at 3.1.1, before they
-# publish. Removed in the release merge to main; train-check --release
-# enforces it.
-fcctl-core = { git = "https://git.terraphim.cloud/terraphim/firecracker-rust", branch = "train-3.1" }

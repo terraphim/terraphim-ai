@@ -18,9 +18,9 @@ name = "terraphim_weather_report"
 path = "src/lib.rs"
 
 [dependencies]
-terraphim_automata = { version = "=3.1.1" }
-terraphim_orchestrator = { version = "=3.1.1" }
-terraphim_types = { version = "=3.1.1" }
+terraphim_automata = { version = "=3.1.2" }
+terraphim_orchestrator = { version = "=3.1.2" }
+terraphim_types = { version = "=3.1.2" }
 
 anyhow = "1.0"
 clap = { version = "4", features = ["derive", "env"] }

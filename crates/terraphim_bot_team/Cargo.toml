@@ -14,13 +14,13 @@ license = "Apache-2.0"
 readme = "README.md"
 
 [dependencies]
-terraphim_tools = "=3.1.1"
-terraphim_mcp = "=3.1.1"
-terraphim_agent_messaging = "=3.1.1"
-terraphim_agent_registry = "=3.1.1"
-terraphim_agent_supervisor = "=3.1.1"
-terraphim_orchestrator = "=3.1.1"
-terraphim_spawner = "=3.1.1"
+terraphim_tools = "=3.1.2"
+terraphim_mcp = "=3.1.2"
+terraphim_agent_messaging = "=3.1.2"
+terraphim_agent_registry = "=3.1.2"
+terraphim_agent_supervisor = "=3.1.2"
+terraphim_orchestrator = "=3.1.2"
+terraphim_spawner = "=3.1.2"
 
 tokio = { version = "1.0", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }

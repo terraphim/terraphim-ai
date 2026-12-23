@@ -2160,8 +2160,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_tracker"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-agents?branch=train-3.1#4516a8f25c6435958b9e3fcea33d46687c14a85b"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "651830c9ee901ad1449c8a086f4be73c4561910ed3966e3a7d0cb37fa6e83d49"
 dependencies = [
  "async-trait",
  "jiff",
@@ -2177,8 +2178,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_types"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-core?branch=train-3.1#4668333d4bd6325b571795ddfea6179683847db2"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac545fb700df46b604e1114b14dc3eeb57ac43888bca652b0e460528ca098769"
 dependencies = [
  "ahash",
  "anyhow",
@@ -2199,8 +2201,9 @@ dependencies = [
 
 [[package]]
 name = "terraphim_yaml"
-version = "3.1.1"
-source = "git+https://git.terraphim.cloud/terraphim/terraphim-core?branch=train-3.1#4668333d4bd6325b571795ddfea6179683847db2"
+version = "3.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc37df70ffaeb4ea081e2e7df9cb4cdea453007ddcc5749424c57fb5b0f33b58"
 dependencies = [
  "indexmap",
  "saphyr",
