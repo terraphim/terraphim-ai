@@ -1201,6 +1201,36 @@ async fn transient_heartbeat_transport_failures_do_not_terminate_a_healthy_workf
     assert_heartbeat_lifecycle(&recorded, 3393, SUCCESS, 3);
 }
 
+/// The deployment file is tracked on the Gitea origin but not on the GitHub
+/// mirror, so it is read at run time: `include_str!` would stop the whole test
+/// target from compiling there. Only a missing file on github.com is skipped.
+#[test]
+fn deployed_gitea_image_matches_the_lease_contract_version() {
+    use terraphim_gitea_runner::config::GITEA_LEASE_CONTRACT_VERSION;
+
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docker-compose-resilient.yml"
+    );
+    let compose = match std::fs::read_to_string(path) {
+        Ok(compose) => compose,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && std::env::var("GITHUB_SERVER_URL").as_deref() == Ok("https://github.com") =>
+        {
+            eprintln!("skipped: {path} is not part of the GitHub mirror");
+            return;
+        }
+        Err(error) => panic!("cannot read {path}: {error}"),
+    };
+    assert!(
+        compose.contains(&format!(
+            "git.terraphim.cloud/terraphim/gitea:{GITEA_LEASE_CONTRACT_VERSION}"
+        )),
+        "the tested lease contract version must match the deployed image pin"
+    );
+}
+
 #[test]
 fn production_heartbeat_defaults_encode_the_gitea_1_26_lease_contract() {
     use terraphim_gitea_runner::config::{
@@ -1210,11 +1240,6 @@ fn production_heartbeat_defaults_encode_the_gitea_1_26_lease_contract() {
 
     assert_eq!(GITEA_LEASE_CONTRACT_VERSION, "1.26.0");
     assert_eq!(GITEA_LEASE_TIMESTAMP_FIELD, "action_task.updated");
-    assert!(
-        include_str!("../../../docker-compose-resilient.yml")
-            .contains("git.terraphim.cloud/terraphim/gitea:1.26.0"),
-        "the tested lease contract version must match the deployed image pin"
-    );
     assert_eq!(GITEA_ZOMBIE_TASK_TIMEOUT, Duration::from_secs(10 * 60));
     assert_eq!(
         terraphim_gitea_runner::config::DEFAULT_HEARTBEAT_INTERVAL,
