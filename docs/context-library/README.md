@@ -205,4 +205,4 @@ See existing context in:
 
 - [Conare Comparison](../conare-comparison.md) - Feature comparison with Conare AI
 - [Knowledge Graph System](../src/kg/knowledge-graph-system.md) - How indexing works
-- [Vibe Rules](../vibe-rules/README.md) - Actionable coding rules
+- Vibe Rules - Actionable coding rules

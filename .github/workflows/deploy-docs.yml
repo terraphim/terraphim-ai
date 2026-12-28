@@ -8,12 +8,19 @@ on:
     paths:
       - 'docs/**'
       - '.github/workflows/deploy-docs.yml'
+      - 'scripts/llms_md.py'
+      - 'scripts/test_llms_md.py'
+      - 'scripts/llms-docs.sh'
   pull_request:
     branches:
       - main
       - develop
     paths:
       - 'docs/**'
+      - '.github/workflows/deploy-docs.yml'
+      - 'scripts/llms_md.py'
+      - 'scripts/test_llms_md.py'
+      - 'scripts/llms-docs.sh'
   workflow_dispatch:
     inputs:
       environment:
@@ -35,20 +42,30 @@ env:
 jobs:
   build:
     name: Build Documentation
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-latest
     steps:
-      - name: Pre-checkout cleanup
-        run: |
-          sudo rm -rf "${{ github.workspace }}/target" "${{ github.workspace }}/desktop/dist" "${{ github.workspace }}/desktop/node_modules" "${{ github.workspace }}/terraphim_server/dist" 2>/dev/null || true
       - name: Checkout repository
         uses: actions/checkout@v6
 
       - name: Clone md-book fork
+        id: md-book
         run: |
           rm -rf /tmp/md-book || true
           git clone https://github.com/terraphim/md-book.git /tmp/md-book
-          cd /tmp/md-book
-          cargo build --release
+          echo "sha=$(git -C /tmp/md-book rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the md-book build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            /tmp/md-book/target
+          key: md-book-${{ runner.os }}-${{ steps.md-book.outputs.sha }}
+          restore-keys: md-book-${{ runner.os }}-
+
+      - name: Build md-book
+        run: cargo build --release --manifest-path /tmp/md-book/Cargo.toml
 
       - name: Install Pagefind CLI
         run: |
@@ -70,6 +87,11 @@ jobs:
           cp templates/_headers book/_headers
           echo "DEBUG: Build completed with exit code: $?"
 
+      # Every page needs a Markdown version linked from llms.txt (KTC-146).
+      # Both deploy jobs need this job, so a failure here blocks deployment.
+      - name: Generate and check Markdown versions and llms.txt
+        run: bash scripts/llms-docs.sh docs/book
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v5
         with:
@@ -80,8 +102,8 @@ jobs:
   deploy-preview:
     name: Deploy Preview
     needs: build
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'preview')
-    runs-on: [self-hosted, linux, x64]
+    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'preview')
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       deployments: write
@@ -142,7 +164,7 @@ jobs:
     name: Deploy Production
     needs: build
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.event.inputs.environment == 'production')
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       deployments: write
@@ -194,7 +216,7 @@ jobs:
   purge-cache:
     name: Purge CDN Cache
     needs: deploy-production
-    runs-on: [self-hosted, linux, x64]
+    runs-on: ubuntu-latest
     permissions:
       id-token: write
     steps:

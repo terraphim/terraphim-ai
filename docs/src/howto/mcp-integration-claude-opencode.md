@@ -155,5 +155,5 @@ For the search-across-roles flow, CLI is enough. Add MCP when the model needs au
 ## Related
 
 - [Personal Assistant role](./personal-assistant-role.md) -- the JMAP + Obsidian role this integration exposes
-- [System Operator README](../../terraphim_server/README_SYSTEM_OPERATOR.md) -- the Logseq MBSE KG
+- [System Operator README](https://github.com/terraphim/terraphim-ai/blob/main/terraphim_server/README_SYSTEM_OPERATOR.md) -- the Logseq MBSE KG
 - [Command Rewriting How-To](../command-rewriting-howto.md) -- the hooks-based knowledge-graph integration that runs alongside this search integration

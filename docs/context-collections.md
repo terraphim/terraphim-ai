@@ -740,6 +740,6 @@ Includes:
 ## See Also
 
 - [Conare Comparison](./conare-comparison.md) - Context engineering comparison
-- [Vibe Rules](./vibe-rules/README.md) - Coding rules and patterns
-- [Context Library](./context-library/README.md) - Reference documentation
+- Vibe Rules - Coding rules and patterns
+- [Context Library](./context-library/) - Reference documentation
 - [MCP File Context](./mcp-file-context-tools.md) - File-based context tools

@@ -296,5 +296,5 @@ This would replace all synonyms with "Bun Install" instead of "bun".
 
 - [Knowledge Graph System](./knowledge-graph-system.md)
 - [Thesaurus Documentation](./thesaurus.md)
-- [TUI REPL Commands](../../tui.md)
-- [Automata Matcher](../../components/terraphim-automata.md)
+- [TUI REPL Commands](../tui.md)
+- [Automata Matcher](../components/terraphim-automata.md)

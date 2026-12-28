@@ -249,4 +249,4 @@ If a release needs to be rolled back:
 - [Apple Notarization Guide](https://developer.apple.com/documentation/security/notarizing_macos_software_before_distribution)
 - [Homebrew Formula Cookbook](https://docs.brew.sh/Formula-Cookbook)
 - [GitHub Actions Self-Hosted Runners](https://docs.github.com/en/actions/hosting-your-own-runners)
-- [Code Signing Guide](../.docs/guide-apple-developer-setup.md)
+- Code Signing Guide

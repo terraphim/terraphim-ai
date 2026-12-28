@@ -203,6 +203,13 @@ find crates/ -name "*.toml" -not -path "*/target/*"
 - Use `tmux` to spin off background tasks, read their output, and drive interaction
 - Use `tmux` instead of `sleep` to continue working on a project and then read log output
 
+## Markdown Versions and llms.txt
+
+Every page of a published website must have a Markdown version linked from `llms.txt`.
+For docs.terraphim.ai, `.github/workflows/deploy-docs.yml` enforces this with `scripts/llms_md.py`.
+Do not exclude content pages; if the generated Markdown is wrong, fix the tool and add a test.
+A broken link fails the check: repair or unlink it. There is no allow-list.
+
 ## Documentation Management
 
 ### File Summaries

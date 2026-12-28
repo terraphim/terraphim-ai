@@ -127,24 +127,24 @@ languages = ["rust", "python", "javascript"]
 ### For Different User Types
 
 #### 🔬 Researchers & Data Scientists
-- [Data Processing Guide](developer-guide/data-processing.md)
-- [Advanced Search Techniques](user-guide/advanced-usage.md)
-- [API Reference](developer-guide/api-reference.md)
+- Data Processing Guide
+- Advanced Search Techniques
+- API Reference
 
 #### 🌐 Web Developers  
-- [Node.js Integration](developer-guide/nodejs-integration.md)
-- [REST API Guide](developer-guide/api-reference.md)
-- [Browser Extension Setup](developer-guide/browser-extensions.md)
+- [Node.js Integration](https://github.com/terraphim/terraphim-ai/tree/main/terraphim_ai_nodejs)
+- REST API Guide
+- [Browser Extension Setup](https://github.com/terraphim/terraphim-ai/tree/main/browser_extensions)
 
 #### 👥‍💼 Business Users
-- [Team Deployment Guide](user-guide/team-deployment.md)
-- [Configuration Management](user-guide/configuration.md)
-- [Troubleshooting](user-guide/troubleshooting.md)
+- Team Deployment Guide
+- Configuration Management
+- [Troubleshooting](troubleshooting.md)
 
 #### 🔧 System Administrators
-- [Server Installation](user-guide/installation.md)
-- [Desktop Deployment](user-guide/desktop-app.md)
-- [Security Configuration](user-guide/security-setup.md)
+- [Server Installation](installation.md)
+- Desktop Deployment
+- Security Configuration
 
 ---
 
@@ -160,7 +160,7 @@ A:
 - **GUI Users**: Desktop application
 
 **Q: How do I add my own data?**
-A: See [Configuration Guide](user-guide/configuration.md) for detailed instructions
+A: See Configuration Guide for detailed instructions
 
 **Q: Can I use Terraphim offline?**
 A: Yes! Terraphim is privacy-first and works completely offline with embedded defaults

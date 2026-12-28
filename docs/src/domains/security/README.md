@@ -15,4 +15,4 @@ checklist:: what belongs here, case studies
 ## Case studies
 
 - [Security Testing Lessons Learned](./case-studies/security-testing-lessons-learned.md)
-- [Case Studies Index](../../case-studies/README.md)
+- [Case Studies Index](../../case-studies/)

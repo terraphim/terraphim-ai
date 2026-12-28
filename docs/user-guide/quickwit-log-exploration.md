@@ -349,8 +349,8 @@ See [Troubleshooting Guide](troubleshooting.md#quickwit-log-search-issues) for c
 ## Related Documentation
 
 - [Quickwit Integration Guide](../quickwit-integration.md)
-- [Quickwit Search Skill](../../skills/quickwit-search/skill.md)
-- [Example: Log Search Walkthrough](../../examples/quickwit-log-search.md)
+- [Quickwit Search Skill](https://github.com/terraphim/terraphim-ai/blob/main/skills/quickwit-search/skill.md)
+- [Example: Log Search Walkthrough](https://github.com/terraphim/terraphim-ai/blob/main/examples/quickwit-log-search.md)
 
 ---
 

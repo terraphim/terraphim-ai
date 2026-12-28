@@ -615,8 +615,8 @@ crates/terraphim_github_runner_server/
 
 ## Contributing
 
-See [CONTRIBUTING.md](../../CONTRIBUTING.md) for guidelines.
+See [CONTRIBUTING.md](https://github.com/terraphim/terraphim-ai/blob/main/CONTRIBUTING.md) for guidelines.
 
 ## License
 
-See [LICENSE](../../LICENSE) for details.
+See [LICENSE](https://github.com/terraphim/terraphim-ai/blob/main/LICENSE-Apache-2.0) for details.

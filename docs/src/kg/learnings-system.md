@@ -236,8 +236,8 @@ ls -la ~/.local/share/terraphim/learnings/
 ## See Also
 
 - [Knowledge Graph Documentation](knowledge-graph.md)
-- [Terraphim Agent CLI](../reference/cli.md)
-- [Hook System](../reference/hooks.md)
+- Terraphim Agent CLI
+- Hook System
 
 ---
 
@@ -306,5 +306,5 @@ This matrix maps all documented examples to their implementation status and test
 
 ### Verification Reports
 
-- [Phase 4 Verification Report](../../verification/learning-capture-verification-report.md)
-- [Phase 5 Validation Report](../../validation/learning-capture-validation-report.md)
+- Phase 4 Verification Report
+- Phase 5 Validation Report

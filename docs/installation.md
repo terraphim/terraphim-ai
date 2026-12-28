@@ -619,9 +619,9 @@ sudo crontab -e
 
 - [User Guide](https://github.com/terraphim/terraphim-ai/wiki)
 - [API Documentation](https://docs.terraphim.ai)
-- [Development Setup](development-setup.md)
-- [Configuration Reference](configuration.md)
-- [Troubleshooting Guide](troubleshooting.md)
+- [Development Setup](src/development-setup.md)
+- Configuration Reference
+- [Troubleshooting Guide](user-guide/troubleshooting.md)
 
 ## 🤝 Getting Help
 

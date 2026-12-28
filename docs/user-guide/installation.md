@@ -309,24 +309,24 @@ export http_proxy=http://proxy.company.com:8080
 ## 🎯 Next Steps After Installation
 
 ### 1. Configure Data Sources
-- [Add local documents](user-guide/configuration.md)
-- [Connect GitHub repositories](user-guide/team-integration.md)
-- [Set up team knowledge bases](user-guide/advanced-usage.md)
+- Add local documents
+- Connect GitHub repositories
+- Set up team knowledge bases
 
 ### 2. Explore Features
-- [Semantic search capabilities](user-guide/advanced-usage.md)
-- [AI chat features](user-guide/ai-chat.md)
-- [Knowledge graph exploration](user-guide/knowledge-graph.md)
+- Semantic search capabilities
+- AI chat features
+- Knowledge graph exploration
 
 ### 3. Integration Examples
-- [Node.js integration](developer-guide/nodejs-integration.md)
-- [Python data processing](developer-guide/data-processing.md)
-- [Desktop application](user-guide/desktop-app.md)
+- [Node.js integration](https://github.com/terraphim/terraphim-ai/tree/main/terraphim_ai_nodejs)
+- Python data processing
+- Desktop application
 
 ### 4. Advanced Configuration
-- [Multiple data sources](user-guide/configuration.md)
-- [Custom scorers](user-guide/advanced-usage.md)
-- [LLM provider setup](user-guide/ai-setup.md)
+- Multiple data sources
+- Custom scorers
+- LLM provider setup
 
 ---
 
@@ -334,7 +334,7 @@ export http_proxy=http://proxy.company.com:8080
 
 ### Documentation
 - [Full Documentation](https://docs.terraphim.ai)
-- [API Reference](https://docs.terraphim.ai/api)
+- API Reference
 - [Community Examples](https://github.com/terraphim/terraphim-ai/examples)
 
 ### Community Support

@@ -20,4 +20,4 @@ checklist:: what belongs here, reports, case studies
 
 - [Deployment Lessons: Vanilla JS UI + Caddy + 1Password](./case-studies/deployment-lessons-vanilla-js-caddy.md)
 - [v1.0.0 CI + Validation Case Study](https://terraphim.ai/posts/v1-0-0-ci-validation-case-study/)
-- [Case Studies Index](../../case-studies/README.md)
+- [Case Studies Index](../../case-studies/)

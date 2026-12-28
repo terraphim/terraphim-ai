@@ -6,11 +6,11 @@ synonyms:: case studies, readme
 checklist:: symphony orchestration
 
 
-- VM: [VM](../domains/vm/README.md)
-- Security: [Security](../domains/security/README.md)
-- CI/CD: [CI/CD](../domains/ci/README.md)
-- Release: [Release](../domains/release/README.md)
-- Desktop: [Desktop](../domains/desktop/README.md)
+- VM: [VM](../domains/vm/)
+- Security: [Security](../domains/security/)
+- CI/CD: [CI/CD](../domains/ci/)
+- Release: [Release](../domains/release/)
+- Desktop: [Desktop](../domains/desktop/)
 
 ## Symphony Orchestration
 

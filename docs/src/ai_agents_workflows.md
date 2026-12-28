@@ -17,8 +17,6 @@ checklist:: workflows 1 prompt chaining, workflows 2 routing, workflows 3 parall
 ---
 [
 
-![Paolo Perrone](5%20AI%20Agent%20Workflows%20for%20Consistent%20Results%20(with%20Code)%20%20Data%20Science%20Collective/15Kqwkdo17C2ogGxLCJJ13Q.jpeg)
-
 
 
 ](https://medium.com/@paoloperrone?source=post_page---byline--1b8726d17d4c---------------------------------------)
@@ -43,8 +41,6 @@ Prompt chaining means using the output of one LLM call as the input to the next.
 
 Press enter or click to view image in full size
 
-![](5%20AI%20Agent%20Workflows%20for%20Consistent%20Results%20(with%20Code)%20%20Data%20Science%20Collective/0Ck5r45PHogdC11aI.png)
-
 The idea is simple: smaller steps reduce confusion and errors. A chain guides the model instead of leaving it to guess.
 
 Skipping chaining often leads to long, messy outputs, inconsistent tone, and more mistakes. By chaining, you can review each step before moving on, making the process more reliable.
@@ -62,8 +58,6 @@ Routing decides where each input goes.
 Not every query deserves your largest, slowest, or most expensive model. Routing makes sure simple tasks go to lightweight models, while complex tasks reach heavyweight ones.
 
 Press enter or click to view image in full size
-
-![](5%20AI%20Agent%20Workflows%20for%20Consistent%20Results%20(with%20Code)%20%20Data%20Science%20Collective/0SSjdq7Yf2qMcbd1P.png)
 
 Without routing, you risk overspending on easy tasks or giving poor results on hard ones.
 
@@ -88,8 +82,6 @@ Parallelization breaks a large task into smaller, independent parts that run sim
 
 Press enter or click to view image in full size
 
-![](5%20AI%20Agent%20Workflows%20for%20Consistent%20Results%20(with%20Code)%20%20Data%20Science%20Collective/0M8YNorPP3A96qPSn.png)
-
 **Examples**:
 
 -   **Code review**: one model checks security, another performance, a third readability, then combine the results for a complete review.
@@ -112,8 +104,6 @@ The orchestrator decides what needs to be done and in what order, so you don’t
 
 Press enter or click to view image in full size
 
-![](5%20AI%20Agent%20Workflows%20for%20Consistent%20Results%20(with%20Code)%20%20Data%20Science%20Collective/0e7n1iTO0suTWERji.png)
-
 **Examples**:
 
 -   **Writing** **content**: the orchestrator breaks a blog post into headline, outline, and sections. Workers generate each part, and the orchestrator assembles the complete post.
@@ -135,8 +125,6 @@ This workflow focuses on improving output quality by introducing a feedback loop
 One model generates content, and a separate evaluator model checks it against specific criteria. If the output doesn’t meet the standards, the generator revises it and the evaluator checks again. This process continues until the output passes.
 
 Press enter or click to view image in full size
-
-![](5%20AI%20Agent%20Workflows%20for%20Consistent%20Results%20(with%20Code)%20%20Data%20Science%20Collective/0AAtVEjFHN00VLeeo.png)
 
 **Examples**:
 

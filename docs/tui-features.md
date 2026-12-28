@@ -473,4 +473,4 @@ terraphim-agent
 terraphim-agent /help
 ```
 
-For more detailed troubleshooting, see the [main TUI documentation](docs/tui-usage.md).
+For more detailed troubleshooting, see the [main TUI documentation](tui-usage.md).
