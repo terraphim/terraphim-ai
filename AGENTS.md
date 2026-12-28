@@ -208,6 +208,7 @@ find crates/ -name "*.toml" -not -path "*/target/*"
 Every page of a published website must have a Markdown version linked from `llms.txt`.
 For docs.terraphim.ai, `.github/workflows/deploy-docs.yml` enforces this with `scripts/llms_md.py`.
 Do not exclude content pages; if the generated Markdown is wrong, fix the tool and add a test.
+Never add to `scripts/llms-known-broken.txt`; it lists old broken links and may only shrink.
 
 ## Documentation Management
 
