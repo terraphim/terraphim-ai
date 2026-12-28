@@ -51,9 +51,7 @@ jobs:
           cp "$RUNNER_TEMP/base/.sentrux/baseline.json" .sentrux/baseline.json
           sentrux gate . 2>&1 | tee "$RUNNER_TEMP/gate.txt"
 
-      # The repository has no rules file yet. Once maintainers add one, it is enforced.
       - name: Enforce architectural rules
-        if: hashFiles('.sentrux/rules.toml') != ''
         run: sentrux check .
 
       - name: Summarise result
