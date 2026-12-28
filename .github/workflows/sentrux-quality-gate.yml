@@ -133,33 +133,33 @@ jobs:
           
           COMMENT="## Sentrux Quality Gate $STATUS_ICON
 
-**Quality Signal:** $QUALITY / 10000
-**Violations:** $VIOLATIONS
-**Status:** $STATUS
-"
+          **Quality Signal:** $QUALITY / 10000
+          **Violations:** $VIOLATIONS
+          **Status:** $STATUS
+          "
           
           if [ "$DELTA" != "unknown" ]; then
             COMMENT="${COMMENT}**Delta:** $DELTA_ICON $DELTA points (baseline: $BASELINE)
-"
+          "
             if [ "$DEGRADED" = "true" ]; then
               COMMENT="${COMMENT}
-🔴 **Quality degraded by more than 100 points!**
-"
+          🔴 **Quality degraded by more than 100 points!**
+          "
             fi
           else
             COMMENT="${COMMENT}**Delta:** No baseline available
-"
+          "
           fi
           
           COMMENT="${COMMENT}
-<details>
-<summary>Full Report</summary>
+          <details>
+          <summary>Full Report</summary>
 
-\`\`\`
-${{ steps.sentrux.outputs.output }}
-\`\`\`
-</details>
-"
+          \`\`\`
+          ${{ steps.sentrux.outputs.output }}
+          \`\`\`
+          </details>
+          "
           
           # Post comment
           curl -s -X POST -H "Authorization: token $GITEA_TOKEN" \
