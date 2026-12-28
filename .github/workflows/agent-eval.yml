@@ -11,13 +11,17 @@ concurrency:
 jobs:
   eval:
     name: Evaluate agent changes
+    # Hosted and secret-free on purpose: this job runs pull request code.
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout base branch (baseline)
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.base_ref }}
+          ref: ${{ github.event.pull_request.base.sha }}
           path: baseline-repo
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -33,6 +37,30 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('baseline-repo/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
+      # Coverage gap: this job does not test or lint terraphim_rlm_firecracker,
+      # and no automatic GitHub workflow runs its integration tests.
+      # terraphim_rlm_firecracker is the only workspace member with a private
+      # registry dependency (fcctl-core). Leave it out of the evaluation so the
+      # workspace resolves without credentials. `cargo metadata` fails here if
+      # another private dependency appears, instead of evaluating nothing.
+      - name: Omit the private-registry crate (baseline)
+        working-directory: baseline-repo
+        run: |
+          rm -r crates/terraphim_rlm_firecracker
+          cargo metadata --format-version 1 >/dev/null
+
+      # Take the verdict engine and harness from the base revision, so ordinary
+      # edits to them do not change how their own PR is judged. This is not a
+      # security boundary: candidate build scripts and tests run as the same
+      # user and could overwrite these files or the metrics. The gate catches
+      # accidental regressions only; review catches hostile changes.
+      - name: Keep the base-revision harness
+        working-directory: baseline-repo
+        run: |
+          cargo build -p terraphim_eval_check --bin eval-check
+          install -D target/debug/eval-check "$RUNNER_TEMP/trusted/eval-check"
+          install -D -m 0755 scripts/evaluate-agent.sh "$RUNNER_TEMP/trusted/evaluate-agent.sh"
+
       - name: Capture baseline metrics
         working-directory: baseline-repo
         run: |
@@ -43,6 +71,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: candidate-repo
+          persist-credentials: false
 
       - name: Cache Cargo registry (candidate)
         uses: actions/cache@v4
@@ -53,13 +82,43 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('candidate-repo/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
+      # evaluate-agent.sh tolerates cargo failures; a baseline with no tests
+      # would make any candidate pass.
+      - name: Require a usable baseline
+        run: python3 -c "import json,sys; sys.exit(0 if json.load(open('.eval/baseline-metrics.json'))['test_count'] > 0 else 'baseline ran no tests')"
+
+      - name: Omit the private-registry crate (candidate)
+        working-directory: candidate-repo
+        run: |
+          rm -r crates/terraphim_rlm_firecracker
+          cargo metadata --format-version 1 >/dev/null
+
       - name: Capture candidate metrics and emit verdict
         working-directory: candidate-repo
         run: |
-          bash scripts/evaluate-agent.sh \
+          cp "$RUNNER_TEMP/trusted/evaluate-agent.sh" scripts/evaluate-agent.sh
+          PATH="$RUNNER_TEMP/trusted:$PATH" bash scripts/evaluate-agent.sh \
             --mode candidate \
             --output-dir ../.eval \
             --baseline-dir ../.eval
+
+      # A candidate that does not compile parses as zero tests and zero errors,
+      # which the verdict engine calls Neutral.
+      - name: Require a usable candidate
+        run: |
+          python3 - <<'PY'
+          import json, sys
+          base = json.load(open('.eval/baseline-metrics.json'))['test_count']
+          cand = json.load(open('.eval/candidate-metrics.json'))['test_count']
+          if cand == 0 or cand < base:
+              sys.exit(f'candidate ran {cand} tests, baseline ran {base}')
+          PY
+
+      # evaluate-agent.sh captures cargo's output, so show why nothing ran.
+      - name: Show the baseline build error
+        if: failure()
+        working-directory: baseline-repo
+        run: cargo test --workspace --no-run 2>&1 | grep -v '^ *Compiling ' | tail -60
 
       - name: Upload evaluation report
         if: always()

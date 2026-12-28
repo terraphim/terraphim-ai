@@ -54,7 +54,7 @@ parse_test_results() {
     _failures=0
     _count=0
     while IFS= read -r line; do
-        if [[ "$line" =~ ^"test result:".*([0-9]+)" passed".*([0-9]+)" failed" ]]; then
+        if [[ "$line" =~ ^"test result:"[^0-9]*([0-9]+)" passed; "([0-9]+)" failed" ]]; then
             _count=$(( _count + ${BASH_REMATCH[1]} + ${BASH_REMATCH[2]} ))
             _failures=$(( _failures + ${BASH_REMATCH[2]} ))
         fi

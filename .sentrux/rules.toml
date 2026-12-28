@@ -1,0 +1,9 @@
+# Ratchet, not a target: each limit is the worst value in the tree at the time
+# of writing (sentrux 0.5.7), so nothing may get worse. Lower them as code is
+# cleaned up. The cc and line-count maxima come from vendored/generated files.
+# Layer rules need a maintainer decision and are not defined yet.
+[constraints]
+max_cycles = 1
+max_cc = 332
+max_file_lines = 11432
+no_god_files = true

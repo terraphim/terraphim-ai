@@ -27,8 +27,12 @@ jobs:
 
       - name: Display disk usage
         run: |
-          echo "Target directory size after cleanup:"
-          du -sh target/
+          if [ -d target ]; then
+            echo "Target directory size after cleanup:"
+            du -sh target/
+          else
+            echo "No target/ directory present; nothing to measure."
+          fi
 
       - name: Summary
         run: |
