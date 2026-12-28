@@ -114,6 +114,12 @@ jobs:
               sys.exit(f'candidate ran {cand} tests, baseline ran {base}')
           PY
 
+      # evaluate-agent.sh captures cargo's output, so show why nothing ran.
+      - name: Show the baseline build error
+        if: failure()
+        working-directory: baseline-repo
+        run: cargo test --workspace --no-run 2>&1 | grep -v '^ *Compiling ' | tail -60
+
       - name: Upload evaluation report
         if: always()
         uses: actions/upload-artifact@v4
