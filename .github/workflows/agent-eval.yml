@@ -19,7 +19,7 @@ jobs:
       - name: Checkout base branch (baseline)
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.base_ref }}
+          ref: ${{ github.event.pull_request.base.sha }}
           path: baseline-repo
           persist-credentials: false
 
@@ -37,6 +37,8 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('baseline-repo/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
+      # Coverage gap: this job does not test or lint terraphim_rlm_firecracker,
+      # and no automatic GitHub workflow runs its integration tests.
       # terraphim_rlm_firecracker is the only workspace member with a private
       # registry dependency (fcctl-core). Leave it out of the evaluation so the
       # workspace resolves without credentials. `cargo metadata` fails here if
@@ -47,9 +49,11 @@ jobs:
           rm -r crates/terraphim_rlm_firecracker
           cargo metadata --format-version 1 >/dev/null
 
-      # Build the verdict engine and keep the harness from the base revision,
-      # before any pull request code runs, so the PR cannot swap either by
-      # editing them in its tree.
+      # Take the verdict engine and harness from the base revision, so ordinary
+      # edits to them do not change how their own PR is judged. This is not a
+      # security boundary: candidate build scripts and tests run as the same
+      # user and could overwrite these files or the metrics. The gate catches
+      # accidental regressions only; review catches hostile changes.
       - name: Keep the base-revision harness
         working-directory: baseline-repo
         run: |
