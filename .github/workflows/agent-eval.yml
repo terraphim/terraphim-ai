@@ -11,13 +11,17 @@ concurrency:
 jobs:
   eval:
     name: Evaluate agent changes
+    # Hosted and secret-free on purpose: this job runs pull request code.
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout base branch (baseline)
         uses: actions/checkout@v4
         with:
           ref: ${{ github.base_ref }}
           path: baseline-repo
+          persist-credentials: false
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -33,6 +37,16 @@ jobs:
           key: cargo-${{ runner.os }}-${{ hashFiles('baseline-repo/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
+      # terraphim_rlm_firecracker is the only workspace member with a private
+      # registry dependency (fcctl-core). Leave it out of the evaluation so the
+      # workspace resolves without credentials. `cargo metadata` fails here if
+      # another private dependency appears, instead of evaluating nothing.
+      - name: Omit the private-registry crate (baseline)
+        working-directory: baseline-repo
+        run: |
+          rm -r crates/terraphim_rlm_firecracker
+          cargo metadata --format-version 1 >/dev/null
+
       - name: Capture baseline metrics
         working-directory: baseline-repo
         run: |
@@ -43,6 +57,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: candidate-repo
+          persist-credentials: false
 
       - name: Cache Cargo registry (candidate)
         uses: actions/cache@v4
@@ -52,6 +67,17 @@ jobs:
             ~/.cargo/git
           key: cargo-${{ runner.os }}-${{ hashFiles('candidate-repo/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
+
+      # evaluate-agent.sh tolerates cargo failures; a baseline with no tests
+      # would make any candidate pass.
+      - name: Require a usable baseline
+        run: python3 -c "import json,sys; sys.exit(0 if json.load(open('.eval/baseline-metrics.json'))['test_count'] > 0 else 'baseline ran no tests')"
+
+      - name: Omit the private-registry crate (candidate)
+        working-directory: candidate-repo
+        run: |
+          rm -r crates/terraphim_rlm_firecracker
+          cargo metadata --format-version 1 >/dev/null
 
       - name: Capture candidate metrics and emit verdict
         working-directory: candidate-repo
