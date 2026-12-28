@@ -47,6 +47,16 @@ jobs:
           rm -r crates/terraphim_rlm_firecracker
           cargo metadata --format-version 1 >/dev/null
 
+      # Build the verdict engine and keep the harness from the base revision,
+      # before any pull request code runs, so the PR cannot swap either by
+      # editing them in its tree.
+      - name: Keep the base-revision harness
+        working-directory: baseline-repo
+        run: |
+          cargo build -p terraphim_eval_check --bin eval-check
+          install -D target/debug/eval-check "$RUNNER_TEMP/trusted/eval-check"
+          install -D -m 0755 scripts/evaluate-agent.sh "$RUNNER_TEMP/trusted/evaluate-agent.sh"
+
       - name: Capture baseline metrics
         working-directory: baseline-repo
         run: |
@@ -82,10 +92,23 @@ jobs:
       - name: Capture candidate metrics and emit verdict
         working-directory: candidate-repo
         run: |
-          bash scripts/evaluate-agent.sh \
+          cp "$RUNNER_TEMP/trusted/evaluate-agent.sh" scripts/evaluate-agent.sh
+          PATH="$RUNNER_TEMP/trusted:$PATH" bash scripts/evaluate-agent.sh \
             --mode candidate \
             --output-dir ../.eval \
             --baseline-dir ../.eval
+
+      # A candidate that does not compile parses as zero tests and zero errors,
+      # which the verdict engine calls Neutral.
+      - name: Require a usable candidate
+        run: |
+          python3 - <<'PY'
+          import json, sys
+          base = json.load(open('.eval/baseline-metrics.json'))['test_count']
+          cand = json.load(open('.eval/candidate-metrics.json'))['test_count']
+          if cand == 0 or cand < base:
+              sys.exit(f'candidate ran {cand} tests, baseline ran {base}')
+          PY
 
       - name: Upload evaluation report
         if: always()

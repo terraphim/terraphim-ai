@@ -51,8 +51,14 @@ jobs:
           cp "$RUNNER_TEMP/base/.sentrux/baseline.json" .sentrux/baseline.json
           sentrux gate . 2>&1 | tee "$RUNNER_TEMP/gate.txt"
 
+      # Rules come from the base revision when it has them, so a pull request
+      # cannot loosen the limits it is checked against.
       - name: Enforce architectural rules
-        run: sentrux check .
+        run: |
+          if [ -f "$RUNNER_TEMP/base/.sentrux/rules.toml" ]; then
+            cp "$RUNNER_TEMP/base/.sentrux/rules.toml" .sentrux/rules.toml
+          fi
+          sentrux check .
 
       - name: Summarise result
         if: always()
