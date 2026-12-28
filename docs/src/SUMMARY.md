@@ -57,7 +57,7 @@
 
 ## Symphony
 
-- [Symphony Orchestrator](./symphony/README.md)
+- [Symphony Orchestrator](./symphony/)
 - [AI Agent Workflows](./ai_agents_workflows.md)
 
 ## Automata
@@ -83,12 +83,12 @@
 ## Testing
 
 - [Testing Overview](./testing/testing-overview.md)
-- [Desktop Testing](./testing/desktop/README.md)
+- [Desktop Testing](./testing/desktop/)
 - [MCP Integration Testing](./testing/mcp-integration-testing.md)
 
 ## Knowledge Graph
 
-- [Example Knowledge Graph](./kg/README.md)
+- [Example Knowledge Graph](./kg/)
 - [Knowledge Graph](./kg/knowledge-graph.md)
 - [Knowledge Graph System](./kg/knowledge-graph-system.md)
 - [KG Case Studies](./kg/case-studies/kg-validation-workflows.md)
@@ -102,12 +102,12 @@
 
 ## Domains
 
-- [VM](./domains/vm/README.md)
-- [Security](./domains/security/README.md)
-- [CI/CD](./domains/ci/README.md)
-- [Release](./domains/release/README.md)
-- [Desktop](./domains/desktop/README.md)
-  - [Desktop App](./desktop/README.md)
+- [VM](./domains/vm/)
+- [Security](./domains/security/)
+- [CI/CD](./domains/ci/)
+- [Release](./domains/release/)
+- [Desktop](./domains/desktop/)
+  - [Desktop App](./desktop/)
 
 ## Research
 
@@ -116,12 +116,12 @@
 
 ## Case Studies
 
-- [Case Studies](./case-studies/README.md)
+- [Case Studies](./case-studies/)
 - [Symphony PageRank Viewer](./case-studies/symphony-pagerank-viewer.md)
 
 ## Artifacts
 
-- [Artifacts](./artifacts/README.md)
+- [Artifacts](./artifacts/)
 
 ## Changelog
 

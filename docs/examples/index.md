@@ -28,17 +28,17 @@ Comprehensive collection of examples, tutorials, and integration patterns for Te
 
 ## 🔬 Getting Started
 
-### [Quick Start Tutorial](agent-workflows/1-prompt-chaining/)
+### [Quick Start Tutorial](https://github.com/terraphim/terraphim-ai/tree/main/examples/agent-workflows/1-prompt-chaining)
 **Learn**: Step-by-step coding environment with 6-stage development pipeline
 **Time**: 15 minutes
 **Skills**: Basic CLI usage, AI interaction, workflow automation
 
-### [First Search](agent-workflows/2-routing/)
+### [First Search](https://github.com/terraphim/terraphim-ai/tree/main/examples/agent-workflows/2-routing)
 **Learn**: Lovable-style prototyping with intelligent model selection
 **Time**: 10 minutes  
 **Skills**: Model selection, cost optimization, prompt routing
 
-### [Basic AI Chat](agent-workflows/4-orchestrator-workers/)
+### [Basic AI Chat](https://github.com/terraphim/terraphim-ai/tree/main/examples/agent-workflows/4-orchestrator-workers)
 **Learn**: Multi-perspective analysis with 6 concurrent AI viewpoints
 **Time**: 20 minutes
 **Skills**: Parallel processing, synthesis, AI orchestration
@@ -47,7 +47,7 @@ Comprehensive collection of examples, tutorials, and integration patterns for Te
 
 ## 👨‍💻 Code Integration
 
-### [Claude Code Integration](claude-code-hooks/)
+### [Claude Code Integration](https://github.com/terraphim/terraphim-ai/tree/main/examples/claude-code-hooks)
 **Purpose**: Direct IDE integration with Claude Code
 **Features**: 
 - Real-time document search in IDE
@@ -64,7 +64,7 @@ npm install -g @terraphim/claude-code-hook
 terraphim-agent config set ide.claude.enabled true
 ```
 
-### [Cursor Integration](codebase-evaluation/)
+### [Cursor Integration](https://github.com/terraphim/terraphim-ai/tree/main/examples/codebase-evaluation)
 **Purpose**: Advanced codebase evaluation and analysis
 **Features**:
 - Comprehensive codebase analysis
@@ -81,7 +81,7 @@ terraphim-agent evaluate --path ~/my-project --depth 3 --security-scan
 terraphim-agent evaluate --path ~/my-project --report detailed
 ```
 
-### [Package Manager Integration](claude-skills/terraphim-package-manager/)
+### [Package Manager Integration](https://github.com/terraphim/terraphim-ai/tree/main/examples/claude-skills/terraphim-package-manager)
 **Purpose**: Package management and development workflow automation
 **Features**:
 - Multi-registry package management
@@ -105,7 +105,7 @@ terraphim-pm build --test && terraphim-pm publish
 
 ## 🌐 Web Development
 
-### [Autocomplete Engine](../terraphim_ai_nodejs/)
+### [Autocomplete Engine](https://github.com/terraphim/terraphim-ai/tree/main/terraphim_ai_nodejs)
 **Purpose**: Real-time search autocomplete for web applications
 **Features**:
 - Sub-millisecond search responses
@@ -126,7 +126,7 @@ const results = await engine.search('your query');
 console.log(results);
 ```
 
-### [React Integration](../terraphim_ai_nodejs/)
+### [React Integration](https://github.com/terraphim/terraphim-ai/tree/main/terraphim_ai_nodejs)
 **Purpose**: React components for AI-powered search
 **Features**:
 - Search input component with autocomplete
@@ -155,7 +155,7 @@ function App() {
 
 ## 🔍 Advanced Search
 
-### [Multi-Source Integration](agent-workflows/3-parallelization/)
+### [Multi-Source Integration](https://github.com/terraphim/terraphim-ai/tree/main/examples/agent-workflows/3-parallelization)
 **Purpose**: Search across multiple data sources simultaneously
 **Features**:
 - Parallel search execution
@@ -174,7 +174,7 @@ terraphim-agent add-source confluence --url "https://company.atlassian.net"
 terraphim-agent search --source local,github,confluence "query"
 ```
 
-### [Custom Scoring](../terraphim_service/src/score/)
+### Custom Scoring
 **Purpose**: Domain-specific search relevance optimization
 **Available Scorers**:
 - **BM25**: Best for technical documents and code
@@ -206,7 +206,7 @@ impl Scorer for CustomScorer {
 
 ## 🤖 Automation Workflows
 
-### [Advanced Orchestration](agent-workflows/5-evaluator-optimizer/)
+### [Advanced Orchestration](https://github.com/terraphim/terraphim-ai/tree/main/examples/agent-workflows/5-evaluator-optimizer)
 **Purpose**: Complex AI workflow management and optimization
 **Features**:
 - Multi-stage processing pipelines
@@ -237,7 +237,7 @@ stages:
     template: "research-analysis"
 ```
 
-### [Batch Processing](../scripts/)
+### [Batch Processing](https://github.com/terraphim/terraphim-ai/tree/main/scripts)
 **Purpose**: Large-scale document processing and analysis
 **Features**:
 - Parallel document indexing
@@ -258,7 +258,7 @@ terraphim-agent batch-search --input ./queries.txt --parallel 4
 
 ## 🏢 Enterprise Integration
 
-### [Jira Integration](../haystack_atlassian/)
+### [Jira Integration](https://github.com/terraphim/terraphim-ai/tree/main/crates/haystack_atlassian)
 **Purpose**: Search across Jira tickets and project documentation
 **Features**:
 - Real-time Jira ticket search
@@ -278,7 +278,7 @@ terraphim-agent add-source jira \
 terraphim-agent search --source jira "bug in authentication module"
 ```
 
-### [SharePoint Integration](../haystack_discourse/)
+### [SharePoint Integration](https://github.com/terraphim/terraphim-ai/tree/main/crates/haystack_discourse)
 **Purpose**: Enterprise document repository integration
 **Features**:
 - SharePoint document indexing
@@ -304,7 +304,7 @@ max_results = 50
 
 ## 🔧 Security Setup
 
-### [Enterprise Security](../terraphim_service/src/security/)
+### Enterprise Security
 **Purpose**: Security configuration for enterprise environments
 **Features**:
 - Advanced authentication methods
@@ -324,7 +324,7 @@ terraphim-agent config set auth.provider "saml"
 terraphim-agent config set auth.idp_url "https://company.idp.com"
 ```
 
-### [Access Control](../terraphim_settings/src/access_control/)
+### Access Control
 **Purpose**: Fine-grained access control for data and features
 **Features**:
 - Role-based permissions
@@ -354,7 +354,7 @@ restrictions = ["api_keys", "configuration"]
 
 ## 📊 Performance Tuning
 
-### [Large-Scale Optimization](../desktop/tests/performance/)
+### Large-Scale Optimization
 **Purpose**: Performance optimization for enterprise deployments
 **Metrics**:
 - Search latency and throughput
@@ -377,7 +377,7 @@ terraphim-agent config set network.connection_pool_size "16"
 terraphim-agent config set network.timeout_seconds "45"
 ```
 
-### [Monitoring Setup](../terraphim_agent/monitoring/)
+### Monitoring Setup
 **Purpose**: Production monitoring and observability
 **Features**:
 - Performance metrics collection
@@ -402,7 +402,7 @@ terraphim-agent metrics --export prometheus --format json
 
 ## 🔗 API Reference
 
-### [REST API Examples](../terraphim_server/)
+### [REST API Examples](https://github.com/terraphim/terraphim-ai/tree/main/terraphim_server)
 **Purpose**: HTTP API integration examples
 **Endpoints**:
 - `/api/v1/search` - Semantic search
@@ -428,7 +428,7 @@ const results = await response.json();
 console.log('Search results:', results);
 ```
 
-### [WebSocket Integration](../terraphim_server/)
+### [WebSocket Integration](https://github.com/terraphim/terraphim-ai/tree/main/terraphim_server)
 **Purpose**: Real-time search and chat updates
 **Features**:
 - Live search results streaming
@@ -457,7 +457,7 @@ ws.onmessage = function(event) {
 
 ## 🛠️ Debugging & Troubleshooting
 
-### [Common Issues](../troubleshooting/)
+### [Common Issues](../user-guide/troubleshooting.md)
 **Purpose**: Debug and resolve common integration issues
 
 **Connection Issues**:
@@ -488,15 +488,15 @@ terraphim-agent cache stats --verbose
 
 ## 🚀 Advanced Tutorials
 
-### [Custom Workflow Creation](../workflows/)
+### Custom Workflow Creation
 **Purpose**: Create custom automated workflows
 **Tutorial Path**:
-1. [Basic Workflow](agent-workflows/1-prompt-chaining/) - Learn fundamentals
-2. [Multi-Source Search](agent-workflows/3-parallelization/) - Add complexity
-3. [AI Integration](agent-workflows/2-routing/) - Add intelligence
-4. [Advanced Orchestration](agent-workflows/5-evaluator-optimizer/) - Production workflows
+1. [Basic Workflow](https://github.com/terraphim/terraphim-ai/tree/main/examples/agent-workflows/1-prompt-chaining) - Learn fundamentals
+2. [Multi-Source Search](https://github.com/terraphim/terraphim-ai/tree/main/examples/agent-workflows/3-parallelization) - Add complexity
+3. [AI Integration](https://github.com/terraphim/terraphim-ai/tree/main/examples/agent-workflows/2-routing) - Add intelligence
+4. [Advanced Orchestration](https://github.com/terraphim/terraphim-ai/tree/main/examples/agent-workflows/5-evaluator-optimizer) - Production workflows
 
-### [Domain-Specific Solutions](../domains/)
+### Domain-Specific Solutions
 **Purpose**: Industry-specific configurations and examples
 **Available Domains**:
 - **Software Development**: Code analysis, documentation search
@@ -505,7 +505,7 @@ terraphim-agent cache stats --verbose
 - **Healthcare**: Medical literature, clinical decision support
 - **Finance**: Regulation analysis, market research
 
-### [Performance Optimization](../performance/)
+### Performance Optimization
 **Purpose**: Optimize Terraphim for specific use cases
 **Topics**:
 - Large dataset handling
@@ -547,7 +547,7 @@ scoring, trust-level promotion.
 **Pairs with**:
 [`docs/architecture/terraphim-agent.md`](../architecture/terraphim-agent.md)
 and the
-[2026-09-01 hybrid-scoring handover](../handovers/2026-09-01-terraphim-agent-shared-learning-hybrid.md).
+2026-09-01 hybrid-scoring handover.
 
 ### [Hybrid scoring reference](terraphim-agent-shared-learning.md#6-hybrid-scoring-the-2026-09-refactor)
 The same page documents the hybrid scorer (weighted mean of node rank +
@@ -560,7 +560,7 @@ your own agent binary.
 ## 🎯 Choose Your Path
 
 ### 👨‍💻 For Developers
-1. Set up [IDE Integration](claude-code-hooks/)
+1. Set up [IDE Integration](https://github.com/terraphim/terraphim-ai/tree/main/examples/claude-code-hooks)
 2. Explore [API Examples](#api-examples)
 3. Build [Web Integration](#web-development)
 
@@ -580,8 +580,8 @@ your own agent binary.
 
 ### Documentation
 - [Full Documentation](https://docs.terraphim.ai) - Complete guides and API reference
-- [API Reference](../terraphim_server/) - Detailed API documentation
-- [Architecture Guide](../docs/developer-guide/architecture.md) - System design and components
+- [API Reference](https://github.com/terraphim/terraphim-ai/tree/main/terraphim_server) - Detailed API documentation
+- [Architecture Guide](../src/Architecture.md) - System design and components
 
 ### Community Support
 - **Discord**: [Join our Community](https://discord.gg/VPJXB6BGuY) for real-time help

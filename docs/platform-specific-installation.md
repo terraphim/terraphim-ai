@@ -507,7 +507,7 @@ xcode-select --install
 - [macOS Installation Guide](installation.md#macos)
 - [Windows Installation Guide](installation.md#windows)
 - [Docker Installation Guide](installation.md#docker)
-- [Platform-Specific Issues](troubleshooting.md)
+- [Platform-Specific Issues](user-guide/troubleshooting.md)
 
 ## 🤝 Getting Help
 

@@ -4,7 +4,7 @@
 **Date**: 2026-09-01
 **Owner**: terraphim-agent maintainers
 **Source of truth**: `terraphim-clients/crates/terraphim_agent/`
-**Related sweep**: [handover 2026-09-01](../handovers/2026-09-01-terraphim-agent-shared-learning-hybrid.md)
+**Related sweep**: handover 2026-09-01
 **Code references in this document** link back to the `terraphim-clients` repo at the commit current when this document was last refreshed (`8c245fd78`).
 
 ## 1. Purpose
@@ -409,7 +409,7 @@ out-performs pure BM25 on a thesaurus-enriched corpus. They require the
   walks through capture -> store -> suggest -> find_similar with code and
   CLI invocations.
 - **Session handover**:
-  [`docs-internal/handovers/2026-09-01-terraphim-agent-shared-learning-hybrid.md`](../handovers/2026-09-01-terraphim-agent-shared-learning-hybrid.md)
+  `docs-internal/handovers/2026-09-01-terraphim-agent-shared-learning-hybrid.md`
   records the 2026-09 hybrid-scoring refactor, the four P2 findings
   addressed in `85b1b8b`, and the verification, validation, and PR review
   artefacts produced during that cycle.

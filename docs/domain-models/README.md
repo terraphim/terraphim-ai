@@ -20,32 +20,32 @@ Terraphim AI is organised as a Cargo workspace with multiple specialised crates.
 
 ### Agent System Crates
 
-- [terraphim_agent_supervisor](./terraphim_agent_supervisor.md) - Agent lifecycle management
-- [terraphim_agent_registry](./terraphim_agent_registry.md) - Agent discovery and registration
-- [terraphim_agent_messaging](./terraphim_agent_messaging.md) - Inter-agent communication
-- [terraphim_agent_evolution](./terraphim_agent_evolution.md) - Agent learning and adaptation
-- [terraphim_goal_alignment](./terraphim_goal_alignment.md) - Goal-driven orchestration
-- [terraphim_task_decomposition](./terraphim_task_decomposition.md) - Task breakdown
-- [terraphim_multi_agent](./terraphim_multi_agent.md) - Multi-agent coordination
-- [terraphim_kg_agents](./terraphim_kg_agents.md) - Knowledge graph agents
-- [terraphim_kg_orchestration](./terraphim_kg_orchestration.md) - Knowledge graph workflows
+- terraphim_agent_supervisor - Agent lifecycle management
+- terraphim_agent_registry - Agent discovery and registration
+- terraphim_agent_messaging - Inter-agent communication
+- terraphim_agent_evolution - Agent learning and adaptation
+- terraphim_goal_alignment - Goal-driven orchestration
+- terraphim_task_decomposition - Task breakdown
+- terraphim_multi_agent - Multi-agent coordination
+- terraphim_kg_agents - Knowledge graph agents
+- terraphim_kg_orchestration - Knowledge graph workflows
 
 ### Haystack Integration Crates
 
-- [haystack_core](./haystack_core.md) - Core haystack abstraction
-- [haystack_atlassian](./haystack_atlassian.md) - Confluence and Jira integration
-- [haystack_discourse](./haystack_discourse.md) - Discourse forum integration
-- [haystack_jmap](./haystack_jmap.md) - Email integration via JMAP
+- haystack_core - Core haystack abstraction
+- haystack_atlassian - Confluence and Jira integration
+- haystack_discourse - Discourse forum integration
+- haystack_jmap - Email integration via JMAP
 
 ### Supporting Crates
 
-- [terraphim_settings](./terraphim_settings.md) - Device and server settings
-- [terraphim_mcp_server](./terraphim_mcp_server.md) - MCP server for AI tools
-- [terraphim_tui](./terraphim_tui.md) - Terminal UI implementation
-- [terraphim_atomic_client](./terraphim_atomic_client.md) - Atomic Data integration
-- [terraphim_onepassword_cli](./terraphim_onepassword_cli.md) - 1Password CLI integration
-- [terraphim-markdown-parser](./terraphim-markdown-parser.md) - Markdown parsing utilities
-- [terraphim_orchestrator](./terraphim_orchestrator.md) - Workflow orchestration
+- terraphim_settings - Device and server settings
+- terraphim_mcp_server - MCP server for AI tools
+- terraphim_tui - Terminal UI implementation
+- terraphim_atomic_client - Atomic Data integration
+- terraphim_onepassword_cli - 1Password CLI integration
+- terraphim-markdown-parser - Markdown parsing utilities
+- terraphim_orchestrator - Workflow orchestration
 
 ## Domain Model Concepts
 

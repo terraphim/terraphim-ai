@@ -14,4 +14,4 @@ checklist:: what belongs here, case studies
 
 ## Case studies
 
-See: [Case Studies](../../case-studies/README.md)
+See: [Case Studies](../../case-studies/)

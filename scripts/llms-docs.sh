@@ -12,5 +12,4 @@ python3 -B "$scripts/llms_md.py" build "$site" --base-url "$base" \
 # print.html is md-book's concatenation of every chapter. It does not rebase their
 # relative links, and each link is already checked on the chapter's own page.
 python3 -B "$scripts/llms_md.py" check "$site" --base-url "$base" \
-  --known-broken "$scripts/llms-known-broken.txt" \
   --aggregate-page print.html

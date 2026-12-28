@@ -462,6 +462,6 @@ For issues with LLM proxy configuration:
 ## Additional Resources
 
 - [Terraphim AI Documentation](https://docs.terraphim.ai)
-- [1Password Integration Guide](../README_1PASSWORD_INTEGRATION.md)
+- 1Password Integration Guide
 - [OpenRouter API Documentation](https://openrouter.ai/docs)
 - [z.ai Proxy Documentation](https://docs.z.ai)

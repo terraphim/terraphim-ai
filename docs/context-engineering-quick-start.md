@@ -423,8 +423,8 @@ See: [Context Collections](./context-collections.md)
 
 ### Documentation
 - [Conare Comparison](./conare-comparison.md) - Full feature comparison
-- [Vibe Rules Guide](./vibe-rules/README.md) - Creating coding rules
-- [Context Library](./context-library/README.md) - Reference docs
+- Vibe Rules Guide - Creating coding rules
+- [Context Library](./context-library/) - Reference docs
 - [MCP File Context](./mcp-file-context-tools.md) - File-based tools
 - [Context Collections](./context-collections.md) - Collection management
 

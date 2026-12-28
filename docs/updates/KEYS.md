@@ -266,7 +266,7 @@ Users verify that:
 - [Ed25519 Paper](https://ed25519.cr.yp.to/) - Cryptography paper by Bernstein et al.
 - [zipsign Documentation](https://github.com/Kijewski/zipsign) - Signing tool used
 - [Issue #421](https://github.com/terraphim/terraphim-ai/issues/421) - Original implementation issue
-- [SIGNATURE_VERIFICATION_PROGRESS.md](../SIGNATURE_VERIFICATION_PROGRESS.md) - Implementation progress
+- SIGNATURE_VERIFICATION_PROGRESS.md - Implementation progress
 
 ## Contact
 

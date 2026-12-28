@@ -242,5 +242,5 @@ Coverage signals provide quality governance:
 
 ## References
 
-- [Research Document](./research/dynamic_ontology_feature_gates.md)
-- [Implementation Plan](./research/dynamic_ontology_feature_gates_impl.md)
+- Research Document
+- Implementation Plan

@@ -22,9 +22,9 @@ source landing, CI verification, release creation, package production,
 approval/promotion, publication, and terminal verification. Standard release
 assets are published only by the coordinator, and its detached-signed manifest
 is the sole machine-readable BOM. See
-[`.github/workflows/README_RELEASE_COORDINATOR.md`](../../../../.github/workflows/README_RELEASE_COORDINATOR.md)
+[`.github/workflows/README_RELEASE_COORDINATOR.md`](https://github.com/terraphim/terraphim-ai/blob/main/.github/workflows/README_RELEASE_COORDINATOR.md)
 for the operator flow and recovery procedures, and
-[`.release/release-manifest.schema.json`](../../../../.release/release-manifest.schema.json)
+`.release/release-manifest.schema.json`
 for the manifest contract it validates against.
 
 Downstream repositories receive a versioned, correlation-bound dispatch and
@@ -40,4 +40,4 @@ targets; the workflow fails closed when those scopes or proofs are absent.
 ## Case studies
 
 - [v1.0.0 CI + Validation Case Study](https://terraphim.ai/posts/v1-0-0-ci-validation-case-study/)
-- [Case Studies Index](../../case-studies/README.md)
+- [Case Studies Index](../../case-studies/)

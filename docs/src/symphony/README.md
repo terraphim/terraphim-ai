@@ -128,7 +128,7 @@ cargo build --release --bin symphony
 ./target/release/symphony ./WORKFLOW.md
 ```
 
-See the [full Quickstart Guide](../../crates/terraphim_symphony/QUICKSTART.md) for detailed instructions, configuration reference, and troubleshooting.
+See the [full Quickstart Guide](https://github.com/terraphim/terraphim-ai/blob/main/crates/terraphim_symphony/QUICKSTART.md) for detailed instructions, configuration reference, and troubleshooting.
 
 ## Production Deployment
 

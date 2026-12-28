@@ -226,6 +226,24 @@ class LlmsMdTest(unittest.TestCase):
                          ["known-broken list: remove stale entry "
                           "(old.md: broken link https://example.test/gone)"])
 
+    def test_noscript_instructions_are_kept(self):
+        self.write("app.html", "<html><body><main><h1>App</h1><noscript><p>Run the installer "
+                   "from a terminal instead.</p></noscript></main></body></html>")
+        self.build()
+        self.assertIn("Run the installer from a terminal instead.",
+                      (self.site / "app.md").read_text())
+
+    def test_missing_anchor_fails(self):
+        self.write("anchor.html", '<html><body><main><h1>Anchor</h1><p><a href="/docs/#top">ok</a> '
+                   '<a href="/docs/start.html#setup">setup</a></p></main></body></html>')
+        self.build()
+        self.assertEqual(self.errors(),
+                         ["anchor.md: broken link https://example.test/docs/start.html#setup"])
+        start = self.site / "docs/start.html"
+        start.write_text(start.read_text().replace("<h1>", '<h1 id="setup">'))
+        self.build()
+        self.assertEqual(self.errors(), [])
+
     def test_new_page_without_markdown_fails(self):
         self.build()
         self.write("new/index.html", PAGE.format(title="New"))
@@ -317,11 +335,13 @@ class LlmsMdTest(unittest.TestCase):
         llms.write_text("\n".join(x for x in llms.read_text().split("\n") if "start.md" not in x))
         self.write("NOTES.md", "# Notes\n")
         self.assertEqual(self.errors(),
-                         ["docs/start.md: orphaned Markdown, its page no longer exists"])
+                         ["docs/start.md: orphaned Markdown, its page no longer exists",
+                          "NOTES.md: Markdown file is not linked in llms.txt"])
         self.build()
         self.assertFalse((self.site / "docs/start.md").exists())
         self.assertTrue((self.site / "NOTES.md").exists())
-        self.assertEqual(self.errors(), [])
+        self.assertEqual(self.errors(), ["NOTES.md: Markdown file is not linked in llms.txt"])
+        self.assertEqual(llms_md.check(self.site, BASE, ["NOTES.md"])[1], [])
 
     def test_literal_fence_in_page_text_does_not_open_a_code_block(self):
         # md-book can leave a fence as paragraph text; unescaped it would pair

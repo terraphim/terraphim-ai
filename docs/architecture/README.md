@@ -20,6 +20,6 @@ Terraphim stack.
 
 ## Design / dependency / metric data
 
-- [`dsm/`](dsm/) — workspace dependency graphs, reverse-dep reports,
+- [`dsm/`](https://github.com/terraphim/terraphim-ai/tree/main/docs/architecture/dsm) — workspace dependency graphs, reverse-dep reports,
   test index, and metric snapshots used during the dependency
   topology work.

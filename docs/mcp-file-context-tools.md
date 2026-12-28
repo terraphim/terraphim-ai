@@ -606,4 +606,4 @@ Planned improvements to file context tools:
 - [Conare Comparison](./conare-comparison.md) - Full feature comparison
 - [MCP Integration](./src/ClaudeDesktop.md) - Claude Desktop setup
 - [Knowledge Graph System](./src/kg/knowledge-graph-system.md) - How indexing works
-- [Vibe Rules](./vibe-rules/README.md) - Coding rules and patterns
+- Vibe Rules - Coding rules and patterns

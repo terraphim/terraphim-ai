@@ -25,7 +25,7 @@ Highlights:
 - **PageRank Viewer** -- First production deployment: Symphony built a complete web application from six Gitea issues using Claude Code agents
 
 Reference:
-- [Symphony QUICKSTART](../crates/terraphim_symphony/QUICKSTART.md)
+- [Symphony QUICKSTART](https://github.com/terraphim/terraphim-ai/blob/main/crates/terraphim_symphony/QUICKSTART.md)
 - [PageRank Viewer Case Study](./case-studies/symphony-pagerank-viewer.md)
 
 ### v1.9.0

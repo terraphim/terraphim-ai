@@ -18,4 +18,4 @@ Desktop test plans live under: [Testing](../../testing/testing-overview.md)
 
 ## Case studies
 
-See: [Case Studies](../../case-studies/README.md)
+See: [Case Studies](../../case-studies/)

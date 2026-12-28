@@ -272,7 +272,7 @@ terraphim-agent search "search term" --limit 50
 
 ### Need Help?
 - **Quick Help**: `terraphim-agent --help`
-- **Troubleshooting**: [Full Guide](user-guide/troubleshooting.md)
+- **Troubleshooting**: [Full Guide](troubleshooting.md)
 - **Community Support**: [Discord](https://discord.gg/VPJXB6BGuY) | [GitHub](https://github.com/terraphim/terraphim-ai/discussions)
 
 ---

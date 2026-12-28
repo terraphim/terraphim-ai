@@ -20,7 +20,7 @@ from urllib.parse import quote, unquote, urljoin, urlsplit
 
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
         "meta", "source", "track", "wbr"}
-DROP = {"script", "style", "nav", "noscript", "template", "svg", "iframe",
+DROP = {"script", "style", "nav", "template", "svg", "iframe",
         "head"}
 BLOCK = {"address", "article", "aside", "blockquote", "body", "dd", "details",
          "div", "dl", "dt", "figcaption", "figure", "footer", "h1", "h2", "h3",
@@ -528,6 +528,35 @@ def stale_markdown(site, base, current):
             and mark.search(p.read_text(encoding="utf-8", errors="replace"))]
 
 
+def unlisted_markdown(site, current, local, excludes):
+    """Every deployed Markdown file is a page's counterpart, listed, or excluded."""
+    for path in sorted(site.rglob("*.md")):
+        rel = path.relative_to(site).as_posix()
+        if rel not in current and rel not in local and not any(
+                fnmatch.fnmatch(rel, p) for p in excludes):
+            yield rel
+
+
+def anchors(path):
+    tree = Tree(path.read_text(encoding="utf-8", errors="replace")).root
+    return {value for n in walk(tree)
+            for value in (n.attrs.get("id"), n.attrs.get("name") if n.tag == "a" else None)
+            if value}
+
+
+def missing_anchor(site, base, url):
+    """Whether a link to an HTML page names a fragment that page does not have."""
+    parts = urlsplit(url)
+    fragment = unquote(parts.fragment)
+    if fragment in ("", "top") or fragment.startswith((":~:", "/", "!")):
+        return False
+    rel = unquote(parts.path).removeprefix(urlsplit(base).path).lstrip("/")
+    for option in (rel, f"{rel.rstrip('/')}/index.html".lstrip("/"), f"{rel.rstrip('/')}.html"):
+        if option.endswith(".html") and (site / option).is_file():
+            return fragment not in anchors(site / option)
+    return False
+
+
 def link_checker(site, base, external):
     redirects = redirect_sources(site)
     host = urlsplit(base).netloc
@@ -536,7 +565,8 @@ def link_checker(site, base, external):
         url = urljoin(parent, link)
         parts = urlsplit(url)
         return (parts.scheme in ("http", "https") and parts.netloc == host
-                and not resolves(site, base, url, external, redirects))
+                and (not resolves(site, base, url, external, redirects)
+                     or missing_anchor(site, base, url)))
 
     return broken
 
@@ -630,6 +660,9 @@ def check(site, base, excludes, authored=(), external=(), known=(), aggregate=()
         errors.append("no HTML pages found; wrong SITE_DIR?")
     errors += [f"{p.relative_to(site).as_posix()}: orphaned Markdown, its page no longer exists"
                for p in stale_markdown(site, base, current)]
+    stale = {p.relative_to(site).as_posix() for p in stale_markdown(site, base, current)}
+    errors += [f"{rel}: Markdown file is not linked in llms.txt"
+               for rel in unlisted_markdown(site, current, local, excludes) if rel not in stale]
     errors += sitemap_errors(site, base, urls)
     return len(urls), ratchet(errors, set(known)) if known else errors
 
