@@ -11,8 +11,30 @@ concurrency:
 jobs:
   eval:
     name: Evaluate agent changes
-    runs-on: ubuntu-latest
+    # Same-repository PRs only: fork code must never run on our runners.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    # The `terraphim` Cargo registry host resolves only on the Tailscale network.
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
+    timeout-minutes: 60
     steps:
+      - name: Configure Terraphim cargo registry token
+        env:
+          TOKEN: ${{ secrets.CARGO_REGISTRIES_TERRAPHIM_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::CARGO_REGISTRIES_TERRAPHIM_TOKEN is not available"
+            exit 1
+          fi
+          case "$TOKEN" in
+            "Bearer "*) ;;
+            *) TOKEN="Bearer $TOKEN" ;;
+          esac
+          echo "::add-mask::$TOKEN"
+          echo "CARGO_REGISTRIES_TERRAPHIM_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+
+      - name: Remove reports left by an earlier run
+        run: rm -f .eval/*.json
+
       - name: Checkout base branch (baseline)
         uses: actions/checkout@v4
         with:
@@ -24,15 +46,6 @@ jobs:
         with:
           toolchain: "1.99.0"
 
-      - name: Cache Cargo registry (baseline)
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ hashFiles('baseline-repo/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
-
       - name: Capture baseline metrics
         working-directory: baseline-repo
         run: |
@@ -43,15 +56,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: candidate-repo
-
-      - name: Cache Cargo registry (candidate)
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ hashFiles('candidate-repo/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
 
       - name: Capture candidate metrics and emit verdict
         working-directory: candidate-repo

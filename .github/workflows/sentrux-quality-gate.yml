@@ -1,5 +1,7 @@
 name: Sentrux Quality Gate
 on:
+  pull_request:
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 concurrency:
   group: sentrux-quality-${{ github.ref }}
@@ -12,7 +14,9 @@ env:
 jobs:
   quality-check:
     name: Structural Quality Check
-    runs-on: [self-hosted, bigbox]
+    # Same-repository PRs only: fork code must never run on our runners.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, linux-laptop-gpu]
     timeout-minutes: 5
     
     steps:
@@ -26,19 +30,20 @@ jobs:
         id: sentrux
         run: |
           # Run sentrux and capture output
-          OUTPUT=$(sentrux check . 2>&1)
+          RC=0
+          OUTPUT=$(sentrux check . 2>&1) || RC=$?
           echo "$OUTPUT"
           
           # Extract quality signal
-          QUALITY=$(echo "$OUTPUT" | grep "Quality:" | awk '{print $2}')
+          QUALITY=$(echo "$OUTPUT" | grep "Quality:" | awk '{print $2}' || true)
           echo "quality=$QUALITY" >> $GITHUB_OUTPUT
           
           # Count violations
-          VIOLATIONS=$(echo "$OUTPUT" | grep "violation(s) found" | awk '{print $2}')
+          VIOLATIONS=$(echo "$OUTPUT" | grep "violation(s) found" | awk '{print $2}' || true)
           echo "violations=$VIOLATIONS" >> $GITHUB_OUTPUT
           
           # Determine status
-          if echo "$OUTPUT" | grep -q "✗.*violation"; then
+          if [ "$RC" -ne 0 ] || echo "$OUTPUT" | grep -q "✗.*violation"; then
             echo "status=fail" >> $GITHUB_OUTPUT
           else
             echo "status=pass" >> $GITHUB_OUTPUT
@@ -105,67 +110,27 @@ jobs:
           
           echo "Baseline saved: $CURRENT"
 
-      - name: Post PR Comment
-        if: github.event_name == 'pull_request' && always()
+      - name: Summarise result
+        if: always()
+        env:
+          QUALITY: ${{ steps.sentrux.outputs.quality }}
+          VIOLATIONS: ${{ steps.sentrux.outputs.violations }}
+          STATUS: ${{ steps.sentrux.outputs.status }}
+          DELTA: ${{ steps.delta.outputs.delta }}
+          REPORT: ${{ steps.sentrux.outputs.output }}
         run: |
-          PR_NUMBER="${{ github.event.pull_request.number }}"
-          REPO="${{ github.repository }}"
-          QUALITY="${{ steps.sentrux.outputs.quality }}"
-          VIOLATIONS="${{ steps.sentrux.outputs.violations }}"
-          STATUS="${{ steps.sentrux.outputs.status }}"
-          DELTA="${{ steps.delta.outputs.delta }}"
-          DEGRADED="${{ steps.delta.outputs.degraded }}"
-          
-          # Build comment body
-          if [ "$STATUS" = "pass" ]; then
-            STATUS_ICON="✅"
-          else
-            STATUS_ICON="❌"
-          fi
-          
-          if [ "$DEGRADED" = "true" ]; then
-            DELTA_ICON="🔴"
-          elif [ "$DEGRADED" = "false" ] && [ "$DELTA" != "unknown" ]; then
-            DELTA_ICON="🟢"
-          else
-            DELTA_ICON="⚪"
-          fi
-          
-          COMMENT="## Sentrux Quality Gate $STATUS_ICON
-
-          **Quality Signal:** $QUALITY / 10000
-          **Violations:** $VIOLATIONS
-          **Status:** $STATUS
-          "
-          
-          if [ "$DELTA" != "unknown" ]; then
-            COMMENT="${COMMENT}**Delta:** $DELTA_ICON $DELTA points (baseline: $BASELINE)
-          "
-            if [ "$DEGRADED" = "true" ]; then
-              COMMENT="${COMMENT}
-          🔴 **Quality degraded by more than 100 points!**
-          "
-            fi
-          else
-            COMMENT="${COMMENT}**Delta:** No baseline available
-          "
-          fi
-          
-          COMMENT="${COMMENT}
-          <details>
-          <summary>Full Report</summary>
-
-          \`\`\`
-          ${{ steps.sentrux.outputs.output }}
-          \`\`\`
-          </details>
-          "
-          
-          # Post comment
-          curl -s -X POST -H "Authorization: token $GITEA_TOKEN" \
-            -H "Content-Type: application/json" \
-            -d "{\"body\":\"$COMMENT\"}" \
-            "$GITEA_URL/api/v1/repos/$REPO/issues/$PR_NUMBER/comments" > /dev/null
+          {
+            echo "## Sentrux Quality Gate"
+            echo
+            echo "- Quality signal: ${QUALITY:-not reported}"
+            echo "- Violations: ${VIOLATIONS:-not reported}"
+            echo "- Status: ${STATUS:-not run}"
+            echo "- Delta: ${DELTA:-not calculated}"
+            echo
+            echo '```'
+            printf '%s\n' "$REPORT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fail on Quality Degradation
         if: github.event_name == 'pull_request' && steps.delta.outputs.degraded == 'true'
