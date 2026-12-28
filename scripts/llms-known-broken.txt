@@ -60,11 +60,6 @@ installation.md	https://docs.terraphim.ai/troubleshooting.html
 llm-proxy-configuration.md	https://docs.terraphim.ai/README_1PASSWORD_INTEGRATION.html
 mcp-file-context-tools.md	https://docs.terraphim.ai/vibe-rules/README.html
 platform-specific-installation.md	https://docs.terraphim.ai/troubleshooting.html
-print.md	https://docs.terraphim.ai/.docs/guide-apple-developer-setup.html
-print.md	https://docs.terraphim.ai/adr/0002-polyrepo-github-publish-pipeline.html
-print.md	https://docs.terraphim.ai/dsm/
-print.md	https://docs.terraphim.ai/polyrepo-topology.html
-print.md	https://docs.terraphim.ai/terraphim-agent.html
 src/SUMMARY.md	https://docs.terraphim.ai/src/artifacts/README.html
 src/SUMMARY.md	https://docs.terraphim.ai/src/case-studies/README.html
 src/SUMMARY.md	https://docs.terraphim.ai/src/desktop/README.html

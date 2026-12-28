@@ -262,6 +262,87 @@ class LlmsMdTest(unittest.TestCase):
                                   f"<url><loc>{BASE}ghost/</loc></url></urlset>")
         self.assertEqual(self.errors(), [f"sitemap: {BASE}ghost/ has no built page"])
 
+    def test_empty_blockquote_and_other_block_tags_fail(self):
+        self.build()
+        llms = self.site / "llms.txt"
+        good = llms.read_text()
+        llms.write_text(good.replace("> An example.", ">"))
+        self.assertEqual(self.errors(), ["llms.txt: no blockquote summary after the title"])
+        llms.write_text(good)
+        md = self.site / "docs/start.md"
+        body = md.read_text()
+        for tag in ("aside", "dl", "figure", "details"):
+            md.write_text(f"{body}\n<{tag}>x</{tag}>\n")
+            self.assertEqual(self.errors(), ["docs/start.md: is HTML, not Markdown"], tag)
+
+    def test_wrapped_or_comment_prefixed_html_and_missing_page_link_fail(self):
+        self.build()
+        md = self.site / "docs/start.md"
+        body = md.read_text()
+        for wrapped in (f"<!-- c -->\n<html>\n{body}", f"<main><p>{body}</p></main>",
+                        f"<article>\n{body}", f"<p>{body}"):
+            md.write_text(wrapped)
+            self.assertEqual(self.errors(), ["docs/start.md: is HTML, not Markdown"], wrapped[:20])
+        md.write_text(f"{body}\n[Gone](missing/index.md)\n")
+        self.assertEqual(self.errors(), ["docs/start.md: broken link missing/index.md"])
+
+    def test_any_html_tag_fails_whatever_the_provenance(self):
+        self.build()
+        md = self.site / "docs/start.md"
+        good = md.read_text()
+        for tag in ("aside", "details", "canvas", "dialog", "time", "my-widget"):
+            md.write_text(good.replace("# Start", f"# Start\n\n<{tag}>x</{tag}>"))
+            self.assertIn("docs/start.md: is HTML, not Markdown", self.errors(), tag)
+            self.assertIn("docs/start.md: is HTML, not Markdown",
+                          llms_md.check(self.site, BASE, [], authored=["docs/*"])[1], tag)
+
+    def test_llms_sections_hold_only_link_items(self):
+        self.build()
+        llms = self.site / "llms.txt"
+        good = llms.read_text()
+        for line in ("Not a list.", "### Nested", "<div>x</div>"):
+            llms.write_text(good + line + "\n")
+            self.assertTrue(any("not a link item" in e for e in self.errors()), line)
+
+    def test_missing_autolink_target_fails(self):
+        self.write("auto.html", "<html><body><main><h1>Auto</h1>"
+                   '<a href="/gone/"><div>Card without heading</div></a></main></body></html>')
+        self.build()
+        self.assertEqual(self.errors(), ["auto.md: broken link https://example.test/gone/"])
+
+    def test_orphaned_generated_markdown_fails_and_rebuild_removes_it(self):
+        self.build()
+        (self.site / "docs/start.html").unlink()
+        llms = self.site / "llms.txt"
+        llms.write_text("\n".join(x for x in llms.read_text().split("\n") if "start.md" not in x))
+        self.write("NOTES.md", "# Notes\n")
+        self.assertEqual(self.errors(),
+                         ["docs/start.md: orphaned Markdown, its page no longer exists"])
+        self.build()
+        self.assertFalse((self.site / "docs/start.md").exists())
+        self.assertTrue((self.site / "NOTES.md").exists())
+        self.assertEqual(self.errors(), [])
+
+    def test_literal_fence_in_page_text_does_not_open_a_code_block(self):
+        # md-book can leave a fence as paragraph text; unescaped it would pair
+        # with a later real fence and turn the code inside into prose.
+        self.write("fence.html", "<html><body><main><h1>Fence</h1>"
+                                 "<p>```schema\nname: search</p><p>~~~</p><h2>Code</h2>"
+                                 "<pre><code>let a: Vec&lt;f64&gt; = b;\n&lt;div x&gt;</code></pre>"
+                                 '<p><a href="/docs/">Docs</a></p></main></body></html>')
+        self.build()
+        self.assertIn("\\`\\`\\`schema", (self.site / "fence.md").read_text())
+        self.assertEqual(self.errors(), [])
+
+    def test_aggregate_page_skips_only_link_resolution(self):
+        self.write("print.html", "<html><body><main><h1>All</h1><p>Start here.</p>"
+                                 '<a href="start.html">Start</a></main></body></html>')
+        self.build()
+        self.assertEqual(self.errors(), ["print.md: broken link https://example.test/start.html"])
+        args = ["check", str(self.site), "--base-url", BASE, "--aggregate-page", "print.html"]
+        self.assertEqual(llms_md.main(args), 0)
+        (self.site / "print.md").write_text("# All\n")
+        self.assertEqual(llms_md.main(args), 1)
 
 if __name__ == "__main__":
     unittest.main()
