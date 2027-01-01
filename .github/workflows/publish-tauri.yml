@@ -89,7 +89,7 @@ jobs:
         # This deprecated workflow must never claim the coordinator-owned
         # bare vX.Y.Z release, even when manually dispatched from that ref.
         if: startsWith(github.ref, 'refs/tags/app-v') || startsWith(github.ref, 'refs/tags/desktop-v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             desktop/target/release/bundle/**/*.dmg
