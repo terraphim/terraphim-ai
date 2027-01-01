@@ -36,7 +36,7 @@ jobs:
         components: rustfmt, clippy
 
     - name: Cache cargo dependencies
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ~/.cargo/bin/
@@ -141,7 +141,7 @@ jobs:
           curl
 
     - name: Cache cargo dependencies
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ~/.cargo/bin/
@@ -244,7 +244,7 @@ jobs:
         toolchain: "1.99.0"
 
     - name: Cache cargo dependencies
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ~/.cargo/bin/
@@ -319,7 +319,7 @@ jobs:
         toolchain: "1.99.0"
 
     - name: Cache cargo dependencies
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ~/.cargo/bin/
@@ -409,7 +409,7 @@ jobs:
         toolchain: "1.99.0"
 
     - name: Cache cargo dependencies
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ~/.cargo/bin/
@@ -499,7 +499,7 @@ jobs:
         toolchain: "1.99.0"
 
     - name: Cache cargo dependencies
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ~/.cargo/bin/
@@ -642,7 +642,7 @@ jobs:
         sudo mv grcov /usr/local/bin/
 
     - name: Cache cargo dependencies
-      uses: actions/cache@v4
+      uses: actions/cache@v6
       with:
         path: |
           ~/.cargo/bin/

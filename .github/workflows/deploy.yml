@@ -135,7 +135,7 @@ jobs:
 
       - name: Cache Cargo (self-hosted)
         if: steps.download.outcome == 'failure'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /opt/cargo-cache/registry

@@ -55,7 +55,7 @@ jobs:
           echo "sha=$(git -C /tmp/md-book rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Cache the md-book build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry

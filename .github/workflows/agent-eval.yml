@@ -25,7 +25,7 @@ jobs:
           toolchain: "1.99.0"
 
       - name: Cache Cargo registry (baseline)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -45,7 +45,7 @@ jobs:
           path: candidate-repo
 
       - name: Cache Cargo registry (candidate)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry

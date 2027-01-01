@@ -134,7 +134,7 @@ jobs:
           node-version: '20'
 
       - name: Cache frontend dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             desktop/node_modules
@@ -145,7 +145,7 @@ jobs:
 
       - name: Cache frontend build
         id: frontend-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: desktop/dist
           key: ${{ runner.os }}-frontend-dist-${{ hashFiles('desktop/src/**', 'desktop/package.json', 'desktop/vite.config.ts') }}
@@ -277,7 +277,7 @@ jobs:
           /home/alex/.local/bin/sccache --zero-stats
 
       - name: Cache Cargo registry and index
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -353,7 +353,7 @@ jobs:
           /home/alex/.local/bin/sccache --zero-stats
 
       - name: Cache Cargo registry and index
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -426,7 +426,7 @@ jobs:
           /home/alex/.local/bin/sccache --zero-stats
 
       - name: Cache Cargo registry and index
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -555,7 +555,7 @@ jobs:
           /home/alex/.local/bin/sccache --zero-stats
 
       - name: Cache Cargo registry and index
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -647,7 +647,7 @@ jobs:
           /home/alex/.local/bin/sccache --zero-stats
 
       - name: Cache Cargo registry and index
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -734,7 +734,7 @@ jobs:
           /home/alex/.local/bin/sccache --zero-stats
 
       - name: Cache Cargo registry and index
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
