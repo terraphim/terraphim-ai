@@ -1147,7 +1147,7 @@ jobs:
           echo "title=$TITLE" >> "$GITHUB_OUTPUT"
 
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: ${{ steps.release-notes.outputs.title }}
           tag_name: ${{ needs.resolve-release-source.outputs.release_tag }}
